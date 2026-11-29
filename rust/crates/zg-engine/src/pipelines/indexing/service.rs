@@ -5159,6 +5159,46 @@ mod tests {
         models.close();
     }
 
+    /// A follow-up run has nothing to do and the rewritten content is actually
+    /// searchable from the seeded index (not merely counted).
+    async fn assert_target_current_and_searchable(
+        service: &WorkspaceIndexService,
+        models: &ModelRuntimeManager,
+        worktree: &Path,
+    ) {
+        let follow_up = service
+            .index(models, empty_index_options(worktree))
+            .await
+            .expect("follow-up target index");
+        assert_eq!(follow_up.files_added, 0);
+        assert_eq!(follow_up.files_modified, 0);
+        assert_eq!(follow_up.files_deleted, 0);
+        assert_eq!(follow_up.files_failed, 0);
+        let context = crate::pipelines::indexed_search::service::context(
+            service,
+            models,
+            &crate::api::context::ContextOptions {
+                root: Some(worktree.to_path_buf()),
+                routes: vec![crate::api::context::options::ContextRoute {
+                    mode: crate::api::context::options::ContextRouteMode::Fts,
+                    query: "irrigation".into(),
+                }],
+                ..crate::api::context::ContextOptions::default()
+            },
+            None,
+            false,
+        )
+        .await
+        .expect("the seeded index serves the rewritten content");
+        assert!(
+            context
+                .items
+                .iter()
+                .any(|item| item.content.contains("rewritten irrigation note")),
+            "the rewritten file is in the seeded index"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_adoption_and_donor_rebuild_overlap_deterministically() {
         let directory = tempdir().expect("repository parent");
@@ -5179,6 +5219,7 @@ mod tests {
             .index(&models, empty_index_options(&main))
             .await
             .expect("donor index");
+        let donor_generation = manifest_at(&main).storage_generation;
         // The target shares 19 files and rewrites one, so adoption is real
         // work and the re-embedded count proves the delta.
         for index in 0..20 {
@@ -5213,6 +5254,9 @@ mod tests {
             })
             .await
             .expect("adoption and the donor rebuild must not deadlock");
+        // Disarm the gate: it is a one-shot barrier and a later adoption on
+        // this service must not park forever.
+        target_service.adoption_gate = None;
         let target = target_result.expect("the target is never blocked by the donor");
         let donor = donor_result.expect("the donor rebuild completes while adoption is parked");
         assert_eq!(donor.files_failed, 0, "the donor rebuild is consistent");
@@ -5225,45 +5269,25 @@ mod tests {
             1,
             "only the rewritten file is re-embedded"
         );
+        assert_eq!(
+            target.files_unchanged, 19,
+            "the other 19 files come from the donor generation"
+        );
         let report = target.seed.as_ref().expect("seed report");
         assert_eq!(
             report.donor_root.canonicalize().ok(),
             main.canonicalize().ok(),
             "the report names the rebuilt donor"
         );
-        // The target ends current: a follow-up run has nothing to do, and the
-        // rewritten content is actually searchable (not merely counted).
-        let follow_up = target_service
-            .index(&models, empty_index_options(&worktree))
-            .await
-            .expect("follow-up target index");
-        assert_eq!(follow_up.files_added, 0);
-        assert_eq!(follow_up.files_modified, 0);
-        assert_eq!(follow_up.files_deleted, 0);
-        assert_eq!(follow_up.files_failed, 0);
-        let context = crate::pipelines::indexed_search::service::context(
-            &target_service,
-            &models,
-            &crate::api::context::ContextOptions {
-                root: Some(worktree.clone()),
-                routes: vec![crate::api::context::options::ContextRoute {
-                    mode: crate::api::context::options::ContextRouteMode::Fts,
-                    query: "irrigation".into(),
-                }],
-                ..crate::api::context::ContextOptions::default()
-            },
-            None,
-            false,
-        )
-        .await
-        .expect("the seeded index serves the rewritten content");
-        assert!(
-            context
-                .items
-                .iter()
-                .any(|item| item.content.contains("rewritten irrigation note")),
-            "the rewritten file is in the seeded index"
+        // The rebuild publishes a new generation, so the re-inspect cannot
+        // have been served by the stale selection (its generation is gone).
+        assert_ne!(
+            manifest_at(&main).storage_generation,
+            donor_generation,
+            "the rebuild replaced the donor generation"
         );
+        // The target ends current and serves the rewritten content.
+        assert_target_current_and_searchable(&target_service, &models, &worktree).await;
         models.close();
     }
 

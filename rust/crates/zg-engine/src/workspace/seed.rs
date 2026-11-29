@@ -953,7 +953,9 @@ mod tests {
             divergence: Divergence {
                 target_files: 100,
                 matched,
-                added_or_modified: 0,
+                // Keep the fixture consistent with the measured invariant:
+                // added_or_modified = target - matched.
+                added_or_modified: 100 - matched,
                 deleted: 0,
                 ratio,
             },

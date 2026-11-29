@@ -31,6 +31,17 @@ pub(super) fn initialize() -> EngineResult<()> {
 /// to seconds); it is never reached on a hot path.
 const LOCK_RELEASE_RETRIES: u32 = 10;
 
+/// Test-only observability of the retry loop, so the positive retry test can
+/// release the holder exactly when the first retry happens instead of racing a
+/// sleep against the budget.
+#[cfg(test)]
+pub(super) static LOCK_RETRY_ATTEMPTS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+/// Test-only budget override: 0 keeps the production budget.
+#[cfg(test)]
+pub(super) static LOCK_RETRY_BUDGET_OVERRIDE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
 pub(super) fn open_collection(
     path: &Path,
     schema: &CollectionSchema,
@@ -45,9 +56,20 @@ pub(super) fn open_collection(
     // Capture the intent once: a failed create may leave the directory behind,
     // and the reported operation must stay the one that was attempted.
     let existed = path.exists();
+    #[cfg(test)]
+    let budget = match LOCK_RETRY_BUDGET_OVERRIDE.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => LOCK_RELEASE_RETRIES,
+        override_budget => override_budget,
+    };
+    #[cfg(not(test))]
+    let budget = LOCK_RELEASE_RETRIES;
     let mut attempt = 0;
     loop {
-        let result = if existed {
+        // Re-evaluate per attempt: a create race the retry is meant to absorb
+        // usually leaves the directory behind, and the next attempt must open
+        // it rather than create it again.
+        let path_exists = path.exists();
+        let result = if path_exists {
             Collection::open(text, Some(&options))
         } else if read_only {
             return Err(EngineError::not_found(format!(
@@ -58,11 +80,11 @@ pub(super) fn open_collection(
             Collection::create_and_open(text, schema, Some(&options))
         };
         match result {
-            Err(error)
-                if attempt < LOCK_RELEASE_RETRIES && error.message.contains("Can't lock") =>
-            {
+            Err(error) if attempt < budget && error.message.contains("Can't lock") => {
                 // Bounded, capped backoff: 2ms, 4ms, … up to 10ms per try.
                 attempt += 1;
+                #[cfg(test)]
+                LOCK_RETRY_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 std::thread::sleep(std::time::Duration::from_millis(
                     u64::from(attempt.min(5)) * 2,
                 ));
@@ -244,26 +266,39 @@ mod tests {
             started.elapsed()
         );
 
-        // Positive case: the holder releases while open_collection is still
-        // retrying, so only a working retry loop can reopen here.
+        // Positive case: the holder releases exactly when the retry loop has
+        // started (observed through the test-only counter), so only a working
+        // retry can reopen — no wall-clock race against the budget.
         let second = directory.path().join("collection-retry");
         let held = Collection::create_and_open(second.to_str().expect("utf-8 path"), &schema, None)
             .expect("create second held collection");
+        LOCK_RETRY_ATTEMPTS.store(0, std::sync::atomic::Ordering::SeqCst);
+        LOCK_RETRY_BUDGET_OVERRIDE.store(1_000, std::sync::atomic::Ordering::SeqCst);
         let releaser = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            // The budget override makes this observation guaranteed to happen
+            // long before the retries run out, even on a loaded runner. The
+            // spin is bounded so a broken retry loop fails the test instead of
+            // hanging it.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while LOCK_RETRY_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst) == 0
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             drop(held);
         });
         let started = std::time::Instant::now();
         let reopened = open_collection(&second, &schema, false)
             .expect("the retry reopens once the holder releases");
         let latency = started.elapsed();
+        LOCK_RETRY_BUDGET_OVERRIDE.store(0, std::sync::atomic::Ordering::SeqCst);
         assert!(
-            latency >= std::time::Duration::from_millis(20),
-            "the open must have waited for the release, not failed fast: {latency:?}"
+            LOCK_RETRY_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the open must have retried, not failed fast"
         );
         assert!(
-            latency < std::time::Duration::from_millis(500),
-            "the positive case stays within the same budget: {latency:?}"
+            latency < std::time::Duration::from_secs(30),
+            "the positive case stays bounded: {latency:?}"
         );
         releaser.join().expect("releaser thread");
         drop(reopened);
