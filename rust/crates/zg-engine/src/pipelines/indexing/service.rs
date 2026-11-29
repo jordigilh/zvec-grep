@@ -5153,8 +5153,11 @@ mod tests {
         );
         let report = result.seed.as_ref().expect("seed report");
         assert_eq!(
-            report.donor_root.canonicalize().ok(),
-            main.canonicalize().ok()
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            main.canonicalize().expect("donor root")
         );
         models.close();
     }
@@ -5232,7 +5235,8 @@ mod tests {
         }
         // Deterministic overlap: adoption parks between selection and the
         // copy-time re-check, and the rebuild completes inside that window, so
-        // adoption must re-inspect and re-measure the new generation.
+        // adoption must re-inspect the donor (the published generation differs
+        // from the one selection saw).
         let gate = Arc::new(AdoptionGate::default());
         target_service.adoption_gate = Some(Arc::clone(&gate));
         let target = Box::pin(target_service.index(&models, empty_index_options(&worktree)));
@@ -5326,8 +5330,11 @@ mod tests {
         );
         let report = result.seed.as_ref().expect("seed report");
         assert_eq!(
-            report.donor_root.canonicalize().ok(),
-            main.canonicalize().ok()
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            main.canonicalize().expect("donor root")
         );
         assert_eq!(
             result.files_added + result.files_modified,

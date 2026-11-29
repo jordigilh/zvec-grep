@@ -948,6 +948,12 @@ mod tests {
             reason = "the fixture ratio is confined to [0, 1]"
         )]
         let matched = 100 - (ratio * 100.0).round() as usize;
+        // The fixture bakes the measured invariant into whole percentages
+        // (added = target - matched); callers must use hundredths.
+        assert!(
+            (ratio * 100.0 - (ratio * 100.0).round()).abs() < 1e-9,
+            "fixture ratios are whole percentages"
+        );
         RankedSeed {
             manifest,
             divergence: Divergence {

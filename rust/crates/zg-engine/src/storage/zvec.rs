@@ -26,9 +26,11 @@ pub(super) fn initialize() -> EngineResult<()> {
 /// same path intermittently fails with "Can't lock". Only that refusal is
 /// retried, and the backoff stays small: the sequence is ~80ms per collection
 /// (a full `IndexStore::open` opens four), which keeps a genuinely live
-/// handle's refusal prompt. This is deliberate blocking I/O in an
-/// already-synchronous storage layer (the home-lock wait it follows sleeps up
-/// to seconds); it is never reached on a hot path.
+/// handle's refusal prompt. This is deliberate blocking I/O on the refusal
+/// path of an already-synchronous storage layer: `IndexStore::open` runs
+/// synchronously from async callers and performs other blocking file I/O
+/// directly, and the retry is reached only when a collection lock is
+/// contended — never on the happy path.
 const LOCK_RELEASE_RETRIES: u32 = 10;
 
 /// Test-only, path-scoped observability of the retry loop, so the positive
@@ -47,29 +49,29 @@ pub(super) struct RetryObserver {
 type RetrySlot = (std::path::PathBuf, std::sync::Arc<RetryObserver>);
 
 #[cfg(test)]
-static RETRY_OBSERVER: std::sync::Mutex<Option<RetrySlot>> = std::sync::Mutex::new(None);
+static RETRY_OBSERVER: std::sync::Mutex<Vec<RetrySlot>> = std::sync::Mutex::new(Vec::new());
 
-/// Installs the observer for `path` and clears it on drop (also on panic).
+/// Installs the observer for `path` and removes it on drop (also on panic).
 #[cfg(test)]
+#[must_use = "the observer is removed when the guard drops"]
 pub(super) struct RetryGuard(std::path::PathBuf);
 
 #[cfg(test)]
 impl Drop for RetryGuard {
     fn drop(&mut self) {
-        let mut slot = RETRY_OBSERVER
+        RETRY_OBSERVER
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot.as_ref().is_some_and(|(path, _)| *path == self.0) {
-            *slot = None;
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(path, _)| *path != self.0);
     }
 }
 
 #[cfg(test)]
 pub(super) fn observe_retries(path: &Path, observer: std::sync::Arc<RetryObserver>) -> RetryGuard {
-    *RETRY_OBSERVER
+    RETRY_OBSERVER
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((path.to_path_buf(), observer));
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((path.to_path_buf(), observer));
     RetryGuard(path.to_path_buf())
 }
 
@@ -78,8 +80,9 @@ fn retry_observer(path: &Path) -> Option<std::sync::Arc<RetryObserver>> {
     RETRY_OBSERVER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .filter(|(observed, _)| observed == path)
+        .iter()
+        .rev()
+        .find(|(observed, _)| observed == path)
         .map(|(_, observer)| std::sync::Arc::clone(observer))
 }
 
@@ -367,11 +370,14 @@ mod tests {
         drop(reopened);
     }
 
-    /// The production phenomenon the retry exists for: closing a collection
-    /// and reopening the same path immediately must succeed, not trip over the
-    /// native library's lock-release lag.
+    /// Validates the production phenomenon the retry exists for: closing a
+    /// collection and reopening the same path immediately must succeed. The
+    /// native lock-release lag is platform- and load-dependent, so on a
+    /// platform that never exhibits it this test passes without exercising the
+    /// retry; the regression guard for the retry itself is the live-handle
+    /// test above.
     #[test]
-    fn an_immediate_reopen_after_close_always_succeeds() {
+    fn an_immediate_reopen_after_close_succeeds() {
         initialize().expect("initialize zvec");
         let directory = tempfile::tempdir().expect("temporary directory");
         let path = directory.path().join("collection");
@@ -380,9 +386,10 @@ mod tests {
             .expect("create collection")
             .close()
             .expect("close collection");
+        let observer = std::sync::Arc::new(RetryObserver::default());
+        let _observer_guard = observe_retries(&path, std::sync::Arc::clone(&observer));
         for iteration in 0..50 {
-            // Each open immediately follows the previous close: the native
-            // lock-release lag the retry absorbs would fail this without it.
+            // Each open immediately follows the previous close.
             open_collection(&path, &schema, false)
                 .unwrap_or_else(|error| {
                     panic!("iteration {iteration}: immediate reopen failed: {error}")
@@ -390,5 +397,11 @@ mod tests {
                 .close()
                 .expect("close reopened collection");
         }
+        // Surface whether this platform exhibited the lag; not asserted,
+        // because the lag is not reproducible on every platform.
+        println!(
+            "immediate reopen retries observed: {}",
+            observer.attempts.load(std::sync::atomic::Ordering::SeqCst)
+        );
     }
 }
