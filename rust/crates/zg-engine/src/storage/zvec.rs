@@ -31,16 +31,57 @@ pub(super) fn initialize() -> EngineResult<()> {
 /// to seconds); it is never reached on a hot path.
 const LOCK_RELEASE_RETRIES: u32 = 10;
 
-/// Test-only observability of the retry loop, so the positive retry test can
-/// release the holder exactly when the first retry happens instead of racing a
-/// sleep against the budget.
+/// Test-only, path-scoped observability of the retry loop, so the positive
+/// retry test releases its holder exactly when *its own* open starts retrying
+/// (never when an unrelated test's open does), and the budget override cannot
+/// leak past the test.
 #[cfg(test)]
-pub(super) static LOCK_RETRY_ATTEMPTS: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
-/// Test-only budget override: 0 keeps the production budget.
+#[derive(Default)]
+pub(super) struct RetryObserver {
+    pub(super) attempts: std::sync::atomic::AtomicU32,
+    /// 0 keeps the production budget.
+    pub(super) budget: std::sync::atomic::AtomicU32,
+}
+
 #[cfg(test)]
-pub(super) static LOCK_RETRY_BUDGET_OVERRIDE: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
+type RetrySlot = (std::path::PathBuf, std::sync::Arc<RetryObserver>);
+
+#[cfg(test)]
+static RETRY_OBSERVER: std::sync::Mutex<Option<RetrySlot>> = std::sync::Mutex::new(None);
+
+/// Installs the observer for `path` and clears it on drop (also on panic).
+#[cfg(test)]
+pub(super) struct RetryGuard(std::path::PathBuf);
+
+#[cfg(test)]
+impl Drop for RetryGuard {
+    fn drop(&mut self) {
+        let mut slot = RETRY_OBSERVER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.as_ref().is_some_and(|(path, _)| *path == self.0) {
+            *slot = None;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn observe_retries(path: &Path, observer: std::sync::Arc<RetryObserver>) -> RetryGuard {
+    *RETRY_OBSERVER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((path.to_path_buf(), observer));
+    RetryGuard(path.to_path_buf())
+}
+
+#[cfg(test)]
+fn retry_observer(path: &Path) -> Option<std::sync::Arc<RetryObserver>> {
+    RETRY_OBSERVER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|(observed, _)| observed == path)
+        .map(|(_, observer)| std::sync::Arc::clone(observer))
+}
 
 pub(super) fn open_collection(
     path: &Path,
@@ -57,10 +98,14 @@ pub(super) fn open_collection(
     // and the reported operation must stay the one that was attempted.
     let existed = path.exists();
     #[cfg(test)]
-    let budget = match LOCK_RETRY_BUDGET_OVERRIDE.load(std::sync::atomic::Ordering::SeqCst) {
-        0 => LOCK_RELEASE_RETRIES,
-        override_budget => override_budget,
-    };
+    let observer = retry_observer(path);
+    #[cfg(test)]
+    let budget = observer.as_ref().map_or(LOCK_RELEASE_RETRIES, |observer| {
+        match observer.budget.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => LOCK_RELEASE_RETRIES,
+            override_budget => override_budget,
+        }
+    });
     #[cfg(not(test))]
     let budget = LOCK_RELEASE_RETRIES;
     let mut attempt = 0;
@@ -84,7 +129,11 @@ pub(super) fn open_collection(
                 // Bounded, capped backoff: 2ms, 4ms, … up to 10ms per try.
                 attempt += 1;
                 #[cfg(test)]
-                LOCK_RETRY_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(observer) = &observer {
+                    observer
+                        .attempts
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 std::thread::sleep(std::time::Duration::from_millis(
                     u64::from(attempt.min(5)) * 2,
                 ));
@@ -237,8 +286,9 @@ mod tests {
     }
 
     /// The close→open lock retry (a) is bounded for a genuinely live handle,
-    /// and (b) actually reopens when the holder releases while the retries are
-    /// running — so the test fails if the retry loop is removed.
+    /// (b) retries the exact budget, and (c) actually reopens when the holder
+    /// releases while the retries are running — so the test fails if the retry
+    /// loop is removed.
     #[test]
     fn a_live_native_handle_is_refused_within_the_retry_budget() {
         initialize().expect("initialize zvec");
@@ -249,6 +299,8 @@ mod tests {
         // process or a leaked handle would.
         let _held = Collection::create_and_open(path.to_str().expect("utf-8 path"), &schema, None)
             .expect("create held collection");
+        let observer = std::sync::Arc::new(RetryObserver::default());
+        let _observer_guard = observe_retries(&path, std::sync::Arc::clone(&observer));
         let started = std::time::Instant::now();
         let Err(blocked) = open_collection(&path, &schema, false) else {
             panic!("a live native handle blocks a second open");
@@ -260,27 +312,39 @@ mod tests {
             "the refusal names the native lock: {}",
             blocked.message()
         );
+        assert_eq!(
+            observer.attempts.load(std::sync::atomic::Ordering::SeqCst),
+            LOCK_RELEASE_RETRIES,
+            "the bounded refusal consumes exactly the retry budget"
+        );
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(300),
+            started.elapsed() < std::time::Duration::from_secs(2),
             "the retry budget is bounded: {:?}",
             started.elapsed()
         );
 
-        // Positive case: the holder releases exactly when the retry loop has
-        // started (observed through the test-only counter), so only a working
-        // retry can reopen — no wall-clock race against the budget.
+        // Positive case: the holder releases exactly when this path's own
+        // retry loop starts (path-scoped observer), so only a working retry
+        // can reopen — no wall-clock race against the budget.
         let second = directory.path().join("collection-retry");
         let held = Collection::create_and_open(second.to_str().expect("utf-8 path"), &schema, None)
             .expect("create second held collection");
-        LOCK_RETRY_ATTEMPTS.store(0, std::sync::atomic::Ordering::SeqCst);
-        LOCK_RETRY_BUDGET_OVERRIDE.store(1_000, std::sync::atomic::Ordering::SeqCst);
+        let observer = std::sync::Arc::new(RetryObserver::default());
+        observer
+            .budget
+            .store(1_000, std::sync::atomic::Ordering::SeqCst);
+        let _observer_guard = observe_retries(&second, std::sync::Arc::clone(&observer));
+        let releaser_observer = std::sync::Arc::clone(&observer);
         let releaser = std::thread::spawn(move || {
             // The budget override makes this observation guaranteed to happen
             // long before the retries run out, even on a loaded runner. The
             // spin is bounded so a broken retry loop fails the test instead of
             // hanging it.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while LOCK_RETRY_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst) == 0
+            while releaser_observer
+                .attempts
+                .load(std::sync::atomic::Ordering::SeqCst)
+                == 0
                 && std::time::Instant::now() < deadline
             {
                 std::thread::sleep(std::time::Duration::from_millis(1));
@@ -291,9 +355,8 @@ mod tests {
         let reopened = open_collection(&second, &schema, false)
             .expect("the retry reopens once the holder releases");
         let latency = started.elapsed();
-        LOCK_RETRY_BUDGET_OVERRIDE.store(0, std::sync::atomic::Ordering::SeqCst);
         assert!(
-            LOCK_RETRY_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            observer.attempts.load(std::sync::atomic::Ordering::SeqCst) > 0,
             "the open must have retried, not failed fast"
         );
         assert!(
@@ -302,5 +365,30 @@ mod tests {
         );
         releaser.join().expect("releaser thread");
         drop(reopened);
+    }
+
+    /// The production phenomenon the retry exists for: closing a collection
+    /// and reopening the same path immediately must succeed, not trip over the
+    /// native library's lock-release lag.
+    #[test]
+    fn an_immediate_reopen_after_close_always_succeeds() {
+        initialize().expect("initialize zvec");
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("collection");
+        let schema = minimal_schema();
+        Collection::create_and_open(path.to_str().expect("utf-8 path"), &schema, None)
+            .expect("create collection")
+            .close()
+            .expect("close collection");
+        for iteration in 0..50 {
+            // Each open immediately follows the previous close: the native
+            // lock-release lag the retry absorbs would fail this without it.
+            open_collection(&path, &schema, false)
+                .unwrap_or_else(|error| {
+                    panic!("iteration {iteration}: immediate reopen failed: {error}")
+                })
+                .close()
+                .expect("close reopened collection");
+        }
     }
 }

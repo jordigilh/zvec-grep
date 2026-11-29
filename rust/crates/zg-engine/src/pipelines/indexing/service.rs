@@ -5275,12 +5275,16 @@ mod tests {
         );
         let report = target.seed.as_ref().expect("seed report");
         assert_eq!(
-            report.donor_root.canonicalize().ok(),
-            main.canonicalize().ok(),
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            main.canonicalize().expect("donor root"),
             "the report names the rebuilt donor"
         );
-        // The rebuild publishes a new generation, so the re-inspect cannot
-        // have been served by the stale selection (its generation is gone).
+        // The rebuild published a new generation. The re-inspect is not gated
+        // on the generation (it always re-measures), but this pins that the
+        // rebuild really landed before adoption resumed.
         assert_ne!(
             manifest_at(&main).storage_generation,
             donor_generation,
