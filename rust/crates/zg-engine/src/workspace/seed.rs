@@ -435,34 +435,7 @@ pub(crate) async fn select_seed(
     if measured.is_empty() {
         return Ok(None);
     }
-    // Closest first: relation, then measured divergence, then freshness,
-    // with the repository root breaking final ties (issue #105).
-    measured.sort_by(|left, right| {
-        left.relation
-            .rank()
-            .cmp(&right.relation.rank())
-            .then(
-                left.divergence
-                    .ratio
-                    .partial_cmp(&right.divergence.ratio)
-                    .unwrap_or(std::cmp::Ordering::Equal),
-            )
-            .then_with(|| {
-                right
-                    .manifest
-                    .workspace
-                    .updated_epoch_ms
-                    .cmp(&left.manifest.workspace.updated_epoch_ms)
-            })
-            .then_with(|| {
-                let rooted = |manifest: &super::manifest::WorkspaceManifest| {
-                    repo_root
-                        .as_ref()
-                        .is_some_and(|repo_root| *repo_root == manifest.workspace.root)
-                };
-                rooted(&right.manifest).cmp(&rooted(&left.manifest))
-            })
-    });
+    rank_donors(&mut measured, repo_root.as_deref());
     // Delta-ratio guard (issue #105): a donor whose estimated re-embed exceeds
     // the measured threshold is worse than a clean build — the copy is paid
     // and nearly everything re-embeds anyway.
@@ -482,6 +455,37 @@ pub(crate) async fn select_seed(
         donors,
         refused,
     }))
+}
+
+/// Rank measured donors by preference (issue #105): relation to the target's
+/// commit first, then the measured divergence, then freshness, with the
+/// repository-root checkout breaking final ties. Pulled out of selection so
+/// the ordering is testable at registry scale without measuring real donors.
+pub(crate) fn rank_donors(donors: &mut [RankedSeed], repo_root: Option<&Path>) {
+    donors.sort_by(|left, right| {
+        left.relation
+            .rank()
+            .cmp(&right.relation.rank())
+            .then(
+                left.divergence
+                    .ratio
+                    .partial_cmp(&right.divergence.ratio)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then_with(|| {
+                right
+                    .manifest
+                    .workspace
+                    .updated_epoch_ms
+                    .cmp(&left.manifest.workspace.updated_epoch_ms)
+            })
+            .then_with(|| {
+                let rooted = |manifest: &super::manifest::WorkspaceManifest| {
+                    repo_root.is_some_and(|repo_root| repo_root == manifest.workspace.root)
+                };
+                rooted(&right.manifest).cmp(&rooted(&left.manifest))
+            })
+    });
 }
 
 /// The reported reason a donor was declined by the divergence guard.
@@ -891,6 +895,189 @@ mod tests {
         assert!(!destination.exists());
     }
 
+    /// A manifest fixture for ranking and refusal tests (issue #105).
+    fn ranked_donor(
+        index: usize,
+        relation: CommitRelation,
+        ratio: f64,
+        updated: u64,
+        root: &Path,
+    ) -> RankedSeed {
+        use crate::domain::{
+            IndexDescriptor, IndexState, ScanRules, Workspace,
+            model::{EmbeddingModelInfo, Metric, ModelConfig},
+        };
+
+        let embedding = EmbeddingModelInfo {
+            model: crate::domain::model::ModelInfo {
+                provider: "local".into(),
+                name: "fixture".into(),
+                endpoint: None,
+            },
+            dimension: 8,
+            metric: Metric::Cosine,
+            max_batch_size: 32,
+            max_input_tokens: None,
+            max_image_bytes: None,
+            backend: Some("fixture".into()),
+            dtype: Some("fp32".into()),
+        };
+        let manifest = crate::workspace::manifest::WorkspaceManifest::new(
+            Workspace {
+                name: format!("donor-{index}"),
+                root: root.to_path_buf(),
+                scan: ScanRules::default(),
+                index: IndexState::Enabled(IndexDescriptor::single(embedding)),
+                created_epoch_ms: 1,
+                updated_epoch_ms: updated,
+            },
+            root.join(".zvec-grep"),
+            Some(crate::workspace::CURRENT_INDEX_VERSION),
+            std::collections::BTreeMap::<String, ModelConfig>::new(),
+        )
+        .expect("donor manifest");
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the fixture ratio is confined to [0, 1]"
+        )]
+        let matched = 100 - (ratio * 100.0).round() as usize;
+        RankedSeed {
+            manifest,
+            divergence: Divergence {
+                target_files: 100,
+                matched,
+                added_or_modified: 0,
+                deleted: 0,
+                ratio,
+            },
+            relation,
+            commits_behind: None,
+        }
+    }
+
+    /// Ranking at registry scale (issue #105 hardening): the order is total
+    /// and permutation-independent, and a same-commit donor wins no matter
+    /// where it appears in the registry.
+    #[test]
+    fn rank_donors_is_total_and_permutation_independent_at_registry_scale() {
+        let repo_root = Path::new("/repo");
+        let mut donors = Vec::new();
+        let relations = [CommitRelation::Ancestor, CommitRelation::Unrelated];
+        // 200 synthetic donors: every relation, 50 divergence values, varying
+        // freshness, only some rooted at the repository root.
+        for index in 0..200_usize {
+            let relation = relations[index % relations.len()];
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "index is below 200, exactly representable"
+            )]
+            let ratio = ((index * 37) % 100) as f64 / 100.0;
+            let updated = (index as u64 * 13) % 1_000;
+            let root = if index % 17 == 0 {
+                repo_root.to_path_buf()
+            } else {
+                PathBuf::from(format!("/repo/wt-{index}"))
+            };
+            donors.push(ranked_donor(index, relation, ratio, updated, &root));
+        }
+        // The last entry is the only same-commit donor: it must move to the
+        // front even though a cheap pre-rank by name would never surface it.
+        donors.push(ranked_donor(
+            999,
+            CommitRelation::Same,
+            0.42,
+            1,
+            Path::new("/repo/wt-same"),
+        ));
+
+        let mut first = donors.clone();
+        rank_donors(&mut first, Some(repo_root));
+        assert_eq!(
+            first[0].manifest.workspace.name, "donor-999",
+            "the same-commit donor wins from any registry position"
+        );
+        for window in first.windows(2) {
+            let (left, right) = (&window[0], &window[1]);
+            let same_ratio = (left.divergence.ratio - right.divergence.ratio).abs() < f64::EPSILON;
+            assert!(
+                left.relation.rank() < right.relation.rank()
+                    || (left.relation.rank() == right.relation.rank()
+                        && (left.divergence.ratio < right.divergence.ratio
+                            || (same_ratio
+                                && left.manifest.workspace.updated_epoch_ms
+                                    >= right.manifest.workspace.updated_epoch_ms))),
+                "ordering broke between {} and {}",
+                left.manifest.workspace.name,
+                right.manifest.workspace.name
+            );
+        }
+
+        // Determinism: a different input permutation ranks identically.
+        donors.reverse();
+        donors.rotate_left(77);
+        let mut second = donors;
+        rank_donors(&mut second, Some(repo_root));
+        let names = |ranked: &[RankedSeed]| {
+            ranked
+                .iter()
+                .map(|donor| donor.manifest.workspace.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&first),
+            names(&second),
+            "ranking is permutation-independent"
+        );
+    }
+
+    /// Among fully equal keys, the repository-root checkout ranks first.
+    #[test]
+    fn rank_donors_breaks_equal_keys_with_the_repository_root() {
+        let repo_root = Path::new("/repo");
+        let mut donors = vec![
+            ranked_donor(
+                1,
+                CommitRelation::Unrelated,
+                0.2,
+                50,
+                Path::new("/repo/wt-a"),
+            ),
+            ranked_donor(
+                3,
+                CommitRelation::Unrelated,
+                0.2,
+                50,
+                Path::new("/repo/wt-b"),
+            ),
+            ranked_donor(2, CommitRelation::Unrelated, 0.2, 50, repo_root),
+        ];
+        rank_donors(&mut donors, Some(repo_root));
+        assert_eq!(donors[0].manifest.workspace.name, "donor-2");
+    }
+
+    #[test]
+    fn divergence_guard_refusal_reason_names_the_measurement() {
+        // Pins the empty-target wording that produced "0 of 0 files" before
+        // review, without needing a real workspace.
+        let donor = RankedSeed {
+            manifest: ranked_donor(1, CommitRelation::Unrelated, 1.0, 1, Path::new("/repo"))
+                .manifest,
+            divergence: Divergence {
+                target_files: 0,
+                matched: 0,
+                added_or_modified: 0,
+                deleted: 0,
+                ratio: 1.0,
+            },
+            relation: CommitRelation::Unrelated,
+            commits_behind: None,
+        };
+        let reason = refusal_reason(&donor);
+        assert!(reason.contains("selects no files to reuse"), "{reason}");
+        assert!(!reason.contains("0 of 0"), "{reason}");
+    }
+
     /// Divergence measurement units (issue #105): the ranking and guard both
     /// build on `measure_divergence`, so its matching, lazy hashing and
     /// scan-rule scoping are pinned here without a workspace.
@@ -1150,6 +1337,102 @@ mod tests {
                 "the excluded Python file is not a deletion"
             );
             assert!((divergence.ratio - 0.0).abs() < 1e-9);
+        }
+
+        #[test]
+        fn divergence_invariants_hold_across_random_file_sets() {
+            // Deterministic xorshift: no new dependency, reproducible failures.
+            fn advance(state: &mut u64) -> u64 {
+                *state ^= *state << 13;
+                *state ^= *state >> 7;
+                *state ^= *state << 17;
+                *state
+            }
+            fn bounded(state: &mut u64, bound: usize) -> usize {
+                usize::try_from(advance(state) % bound as u64).unwrap_or(0)
+            }
+            let mut state = 0x2545_F491_4F6C_DD1D_u64;
+            for iteration in 0..300 {
+                let target_count = bounded(&mut state, 40);
+                let donor_count = bounded(&mut state, 40);
+                // Target files: "file-{i}" with random content from a small
+                // alphabet so same-size collisions are possible.
+                let mut entries: Vec<(String, String)> = Vec::new();
+                for index in 0..target_count {
+                    let length = bounded(&mut state, 24);
+                    let contents: String = (0..length)
+                        .map(|_| {
+                            char::from(b'a' + u8::try_from(bounded(&mut state, 6)).unwrap_or(0))
+                        })
+                        .collect();
+                    entries.push((format!("file-{index}"), contents));
+                }
+                let borrowed: Vec<(&str, &str)> = entries
+                    .iter()
+                    .map(|(name, contents)| (name.as_str(), contents.as_str()))
+                    .collect();
+                let (directory, mut target) = snapshot(&borrowed);
+                let donor: Vec<FileRecord> = (0..donor_count)
+                    .map(|index| {
+                        let name = format!("file-{index}");
+                        let contents = match entries.get(index) {
+                            Some((_, contents)) if index % 3 != 0 => contents.clone(),
+                            Some((_, contents)) => {
+                                // Same size, different bytes when possible.
+                                let mut changed = contents.clone();
+                                if !changed.is_empty() {
+                                    let first = changed.remove(0);
+                                    changed.insert(0, if first == 'z' { 'a' } else { 'z' });
+                                }
+                                changed
+                            }
+                            None => "donor-only".to_owned(),
+                        };
+                        record(&name, contents.as_bytes(), true)
+                    })
+                    .collect();
+                let selection = matcher(directory.path());
+                let divergence = measure(&donor, &mut target, directory.path(), &selection);
+
+                let in_scope = donor.len(); // all donor paths match the default scan
+                assert!(
+                    divergence.matched <= divergence.target_files,
+                    "iteration {iteration}: matched exceeds the target set"
+                );
+                assert!(
+                    divergence.matched <= in_scope,
+                    "iteration {iteration}: matched exceeds the donor set"
+                );
+                assert_eq!(
+                    divergence.added_or_modified,
+                    divergence.target_files - divergence.matched,
+                    "iteration {iteration}: added_or_modified is the target remainder"
+                );
+                assert!(
+                    divergence.deleted + divergence.matched <= in_scope,
+                    "iteration {iteration}: deleted and matched exceed the donor set"
+                );
+                assert!(
+                    (0.0..=1.0).contains(&divergence.ratio),
+                    "iteration {iteration}: ratio outside [0, 1]"
+                );
+                if divergence.target_files == 0 {
+                    assert!(
+                        (divergence.ratio - 1.0).abs() < 1e-9,
+                        "iteration {iteration}: an empty target is never seeded"
+                    );
+                } else {
+                    let union = divergence.target_files + divergence.deleted;
+                    let expected = f64::from(
+                        u32::try_from(divergence.added_or_modified + divergence.deleted)
+                            .expect("small counts"),
+                    ) / f64::from(u32::try_from(union).expect("small counts"));
+                    assert!(
+                        (divergence.ratio - expected).abs() < 1e-9,
+                        "iteration {iteration}: ratio must be (added+deleted)/union"
+                    );
+                }
+            }
         }
 
         #[test]

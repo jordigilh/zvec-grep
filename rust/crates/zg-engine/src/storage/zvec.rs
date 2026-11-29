@@ -19,6 +19,15 @@ pub(super) fn initialize() -> EngineResult<()> {
     }
 }
 
+/// How long a close→open handoff may keep retrying while the native engine
+/// finishes releasing a collection's lock. The C library releases the lock
+/// when the handle closes, but on macOS the release can be observed a beat
+/// after `zvec_collection_close` returns, so an immediate reopen of the same
+/// path intermittently fails with "Can't lock". The window is small and only
+/// the lock refusal is retried, so a genuinely live handle still refuses after
+/// at most this budget.
+const LOCK_RELEASE_RETRIES: u32 = 20;
+
 pub(super) fn open_collection(
     path: &Path,
     schema: &CollectionSchema,
@@ -30,21 +39,39 @@ pub(super) fn open_collection(
         options.set_read_only(read_only),
         "set collection access mode",
     )?;
-    if path.exists() {
-        native(
-            Collection::open(text, Some(&options)),
-            &format!("open collection {}", path.display()),
-        )
-    } else if read_only {
-        Err(EngineError::not_found(format!(
-            "index collection does not exist: {}",
-            path.display()
-        )))
-    } else {
-        native(
-            Collection::create_and_open(text, schema, Some(&options)),
-            &format!("create collection {}", path.display()),
-        )
+    let mut attempt = 0;
+    loop {
+        let result = if path.exists() {
+            Collection::open(text, Some(&options))
+        } else if read_only {
+            return Err(EngineError::not_found(format!(
+                "index collection does not exist: {}",
+                path.display()
+            )));
+        } else {
+            Collection::create_and_open(text, schema, Some(&options))
+        };
+        match result {
+            Err(error)
+                if attempt < LOCK_RELEASE_RETRIES && error.message.contains("Can't lock") =>
+            {
+                // Bounded, capped backoff: 2ms, 4ms, … up to 20ms per try.
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(
+                    u64::from(attempt.min(10)) * 2,
+                ));
+            }
+            other => {
+                return native(
+                    other,
+                    &format!(
+                        "{} collection {}",
+                        if path.exists() { "open" } else { "create" },
+                        path.display()
+                    ),
+                );
+            }
+        }
     }
 }
 
@@ -169,4 +196,46 @@ pub(super) fn corrupt(message: impl std::fmt::Display) -> EngineError {
 #[track_caller]
 pub(super) fn native<T>(result: zvec_rust::Result<T>, operation: &str) -> EngineResult<T> {
     result.map_err(|error| EngineError::storage_failure(format!("zvec {operation}: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_schema() -> CollectionSchema {
+        let mut schema = CollectionSchema::new("retry_probe").expect("schema");
+        scalar(&mut schema, "id", DataType::String, false, true).expect("field");
+        schema
+    }
+
+    /// The close→open lock retry is bounded: a genuinely live native handle
+    /// on the same path must still be refused, within the retry budget, rather
+    /// than hanging or silently succeeding.
+    #[test]
+    fn a_live_native_handle_is_refused_within_the_retry_budget() {
+        initialize().expect("initialize zvec");
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("collection");
+        let schema = minimal_schema();
+        // Hold a handle outside the engine's own registry, like another
+        // process or a leaked handle would.
+        let held = Collection::create_and_open(path.to_str().expect("utf-8 path"), &schema, None)
+            .expect("create held collection");
+        let started = std::time::Instant::now();
+        let Err(blocked) = open_collection(&path, &schema, false) else {
+            panic!("a live native handle blocks a second open");
+        };
+        assert!(
+            blocked.message().contains("lock"),
+            "the refusal names the native lock: {}",
+            blocked.message()
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the retry budget is bounded"
+        );
+        drop(held);
+        // Once the holder is gone, a plain reopen succeeds (no stuck lock).
+        open_collection(&path, &schema, false).expect("reopen after release");
+    }
 }

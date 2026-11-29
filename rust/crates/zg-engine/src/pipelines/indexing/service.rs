@@ -122,6 +122,16 @@ impl WorkspaceIndexService {
         }
     }
 
+    /// A service sharing an explicit registry path, so tests can run two
+    /// operations against one registry from independent services or the same
+    /// one (issue #105 hardening).
+    #[cfg(test)]
+    pub(crate) fn with_registry_at(path: PathBuf) -> Self {
+        let mut service = Self::new();
+        service.registry = Some(WorkspaceRegistry::at(path).expect("registry path"));
+        service
+    }
+
     fn registry(&self) -> Result<WorkspaceRegistry, EngineError> {
         self.registry
             .clone()
@@ -1901,6 +1911,7 @@ mod tests {
     use zg_host_native::{ScanRequest, TaskControl, WorkspaceScannerPort};
 
     use super::provenance_advances;
+    use crate::EngineError;
     use crate::api::index::result::SeedRelation;
     use crate::pipelines::indexing::service::DonorMutationAfterSelection;
     use crate::workspace::lock::LockMode;
@@ -5097,6 +5108,79 @@ mod tests {
             report.donor_root.canonicalize().ok(),
             main.canonicalize().ok()
         );
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn concurrent_adoption_and_donor_rebuild_never_fails_the_target() {
+        let directory = tempdir().expect("repository parent");
+        let registry = tempdir().expect("registry parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        for index in 0..20 {
+            std::fs::write(
+                main.join(format!("file{index}.txt")),
+                format!("orchard source {index}"),
+            )
+            .expect("donor source");
+        }
+        let service =
+            WorkspaceIndexService::with_registry_at(registry.path().join("workspaces.json"));
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        // The target shares 19 files and rewrites one, so adoption is real
+        // work that overlaps the donor's rebuild window.
+        for index in 0..20 {
+            let contents = if index == 0 {
+                "rewritten irrigation note".to_owned()
+            } else {
+                format!("orchard source {index}")
+            };
+            std::fs::write(worktree.join(format!("file{index}.txt")), contents).expect("target");
+        }
+        // The two operations hold different workspace home locks, so they run
+        // concurrently. The target must never be blocked by the donor: it
+        // either adopts the old generation, the new one, or falls back to a
+        // full build. The donor rebuild may be refused with RESOURCE_BUSY
+        // while its storage is shared, which is the engine's documented
+        // non-blocking contract.
+        let target = Box::pin(service.index(&models, empty_index_options(&worktree)));
+        let rebuild = Box::pin(service.index(&models, {
+            let mut options = empty_index_options(&main);
+            options.rebuild = true;
+            options
+        }));
+        let (target_result, donor_result) = tokio::join!(target, rebuild);
+        let target = target_result.expect("the target is never blocked by the donor");
+        assert_eq!(target.files_failed, 0);
+        match donor_result {
+            Ok(donor) => assert_eq!(donor.files_failed, 0, "the donor rebuild is consistent"),
+            Err(error) => assert_eq!(
+                error.code(),
+                EngineError::RESOURCE_BUSY,
+                "a refused donor rebuild must be the non-blocking busy refusal: {error}"
+            ),
+        }
+        // The target ends current: a follow-up incremental run has nothing to
+        // do, whichever path the race took.
+        let follow_up = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("follow-up target index");
+        assert_eq!(follow_up.files_failed, 0);
+        // The index covers every target file (the rewritten one included).
+        let info = service
+            .info(InfoOptions {
+                root: Some(worktree.clone()),
+                include_status: true,
+            })
+            .await
+            .expect("target status");
+        let stats = info.status.expect("indexed status");
+        assert_eq!(stats.files_pending, 0);
+        assert_eq!(stats.files_failed, 0);
         models.close();
     }
 
