@@ -459,19 +459,17 @@ pub(crate) async fn select_seed(
 
 /// Rank measured donors by preference (issue #105): relation to the target's
 /// commit first, then the measured divergence, then freshness, with the
-/// repository-root checkout breaking final ties. Pulled out of selection so
-/// the ordering is testable at registry scale without measuring real donors.
+/// repository-root checkout breaking final ties and the unique workspace name
+/// making the order total and deterministic. Pulled out of selection so the
+/// ordering is testable at registry scale without measuring real donors.
 pub(crate) fn rank_donors(donors: &mut [RankedSeed], repo_root: Option<&Path>) {
     donors.sort_by(|left, right| {
         left.relation
             .rank()
             .cmp(&right.relation.rank())
-            .then(
-                left.divergence
-                    .ratio
-                    .partial_cmp(&right.divergence.ratio)
-                    .unwrap_or(std::cmp::Ordering::Equal),
-            )
+            // total_cmp keeps the order total even if a NaN ratio ever
+            // reaches ranking (sort_by requires a total order).
+            .then_with(|| left.divergence.ratio.total_cmp(&right.divergence.ratio))
             .then_with(|| {
                 right
                     .manifest
@@ -484,6 +482,14 @@ pub(crate) fn rank_donors(donors: &mut [RankedSeed], repo_root: Option<&Path>) {
                     repo_root.is_some_and(|repo_root| repo_root == manifest.workspace.root)
                 };
                 rooted(&right.manifest).cmp(&rooted(&left.manifest))
+            })
+            // Registry names are unique per workspace, so the order is
+            // deterministic even when every preference key ties.
+            .then_with(|| {
+                left.manifest
+                    .workspace
+                    .name
+                    .cmp(&right.manifest.workspace.name)
             })
     });
 }
@@ -964,8 +970,9 @@ mod tests {
         let repo_root = Path::new("/repo");
         let mut donors = Vec::new();
         let relations = [CommitRelation::Ancestor, CommitRelation::Unrelated];
-        // 200 synthetic donors: every relation, 50 divergence values, varying
-        // freshness, only some rooted at the repository root.
+        // 200 synthetic donors: both relations, 100 divergence values (each
+        // appearing twice), partial freshness ties, and only some rooted at
+        // the repository root — so every tie-break key is exercised.
         for index in 0..200_usize {
             let relation = relations[index % relations.len()];
             #[expect(
@@ -973,7 +980,7 @@ mod tests {
                 reason = "index is below 200, exactly representable"
             )]
             let ratio = ((index * 37) % 100) as f64 / 100.0;
-            let updated = (index as u64 * 13) % 1_000;
+            let updated = (index as u64 * 13) % 50;
             let root = if index % 17 == 0 {
                 repo_root.to_path_buf()
             } else {
@@ -1057,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn divergence_guard_refusal_reason_names_the_measurement() {
+    fn refusal_reason_for_an_empty_target_names_the_empty_scan() {
         // Pins the empty-target wording that produced "0 of 0 files" before
         // review, without needing a real workspace.
         let donor = RankedSeed {
@@ -1084,7 +1091,7 @@ mod tests {
     mod divergence {
         use crate::domain::{FileId, FileIndexStatus, FileRecord, FileSnapshot, SourcePath};
 
-        use super::super::{GitProvenance, TargetFile, TargetSnapshot};
+        use super::super::{Divergence, GitProvenance, TargetFile, TargetSnapshot};
         use crate::domain::ScanRules;
         use crate::utils::sha256_hex;
 
@@ -1339,6 +1346,57 @@ mod tests {
             assert!((divergence.ratio - 0.0).abs() < 1e-9);
         }
 
+        /// Assert one measured set against the generator's own expectation.
+        fn assert_divergence(
+            iteration: usize,
+            divergence: Divergence,
+            expected_matched: usize,
+            expected_deleted: usize,
+            expected_added: usize,
+            in_scope: usize,
+        ) {
+            assert_eq!(
+                divergence.matched, expected_matched,
+                "iteration {iteration}: matched must equal the same-bytes paths"
+            );
+            assert_eq!(
+                divergence.deleted, expected_deleted,
+                "iteration {iteration}: deleted must equal the donor-only paths"
+            );
+            assert_eq!(
+                divergence.added_or_modified, expected_added,
+                "iteration {iteration}: added_or_modified must equal the changed target paths"
+            );
+            assert!(
+                divergence.matched <= divergence.target_files && divergence.matched <= in_scope,
+                "iteration {iteration}: matched bounds"
+            );
+            assert!(
+                divergence.deleted + divergence.matched <= in_scope,
+                "iteration {iteration}: deleted and matched exceed the donor set"
+            );
+            assert!(
+                (0.0..=1.0).contains(&divergence.ratio),
+                "iteration {iteration}: ratio outside [0, 1]"
+            );
+            if divergence.target_files == 0 {
+                assert!(
+                    (divergence.ratio - 1.0).abs() < 1e-9,
+                    "iteration {iteration}: an empty target is never seeded"
+                );
+            } else {
+                let union = divergence.target_files + divergence.deleted;
+                let expected = f64::from(
+                    u32::try_from(divergence.added_or_modified + divergence.deleted)
+                        .expect("small counts"),
+                ) / f64::from(u32::try_from(union).expect("small counts"));
+                assert!(
+                    (divergence.ratio - expected).abs() < 1e-9,
+                    "iteration {iteration}: ratio must be (added+deleted)/union"
+                );
+            }
+        }
+
         #[test]
         fn divergence_invariants_hold_across_random_file_sets() {
             // Deterministic xorshift: no new dependency, reproducible failures.
@@ -1352,6 +1410,8 @@ mod tests {
                 usize::try_from(advance(state) % bound as u64).unwrap_or(0)
             }
             let mut state = 0x2545_F491_4F6C_DD1D_u64;
+            let mut hash_matches = 0_usize;
+            let mut hash_mismatches = 0_usize;
             for iteration in 0..300 {
                 let target_count = bounded(&mut state, 40);
                 let donor_count = bounded(&mut state, 40);
@@ -1372,67 +1432,58 @@ mod tests {
                     .map(|(name, contents)| (name.as_str(), contents.as_str()))
                     .collect();
                 let (directory, mut target) = snapshot(&borrowed);
+                // Independent expectations: every third shared path keeps the
+                // target bytes (a hash match); the others get same-size
+                // different bytes when non-empty (a hash mismatch); donor-only
+                // paths are deletions.
+                let mut expected_matched = 0_usize;
                 let donor: Vec<FileRecord> = (0..donor_count)
                     .map(|index| {
                         let name = format!("file-{index}");
-                        let contents = match entries.get(index) {
-                            Some((_, contents)) if index % 3 != 0 => contents.clone(),
+                        let (contents, matched) = match entries.get(index) {
+                            Some((_, contents)) if index % 3 != 0 => (contents.clone(), true),
                             Some((_, contents)) => {
-                                // Same size, different bytes when possible.
                                 let mut changed = contents.clone();
-                                if !changed.is_empty() {
+                                if changed.is_empty() {
+                                    // Cannot make an empty file differ in size
+                                    // and changing bytes is impossible, so it
+                                    // stays a hash match of empty content.
+                                    (changed, true)
+                                } else {
+                                    hash_mismatches += 1;
                                     let first = changed.remove(0);
                                     changed.insert(0, if first == 'z' { 'a' } else { 'z' });
+                                    (changed, false)
                                 }
-                                changed
                             }
-                            None => "donor-only".to_owned(),
+                            None => ("donor-only".to_owned(), false),
                         };
+                        if matched {
+                            hash_matches += 1;
+                            expected_matched += 1;
+                        }
                         record(&name, contents.as_bytes(), true)
                     })
                     .collect();
+                let expected_deleted = donor_count.saturating_sub(target_count);
+                let expected_added = target_count - expected_matched;
                 let selection = matcher(directory.path());
                 let divergence = measure(&donor, &mut target, directory.path(), &selection);
-
-                let in_scope = donor.len(); // all donor paths match the default scan
-                assert!(
-                    divergence.matched <= divergence.target_files,
-                    "iteration {iteration}: matched exceeds the target set"
+                assert_divergence(
+                    iteration,
+                    divergence,
+                    expected_matched,
+                    expected_deleted,
+                    expected_added,
+                    donor.len(),
                 );
-                assert!(
-                    divergence.matched <= in_scope,
-                    "iteration {iteration}: matched exceeds the donor set"
-                );
-                assert_eq!(
-                    divergence.added_or_modified,
-                    divergence.target_files - divergence.matched,
-                    "iteration {iteration}: added_or_modified is the target remainder"
-                );
-                assert!(
-                    divergence.deleted + divergence.matched <= in_scope,
-                    "iteration {iteration}: deleted and matched exceed the donor set"
-                );
-                assert!(
-                    (0.0..=1.0).contains(&divergence.ratio),
-                    "iteration {iteration}: ratio outside [0, 1]"
-                );
-                if divergence.target_files == 0 {
-                    assert!(
-                        (divergence.ratio - 1.0).abs() < 1e-9,
-                        "iteration {iteration}: an empty target is never seeded"
-                    );
-                } else {
-                    let union = divergence.target_files + divergence.deleted;
-                    let expected = f64::from(
-                        u32::try_from(divergence.added_or_modified + divergence.deleted)
-                            .expect("small counts"),
-                    ) / f64::from(u32::try_from(union).expect("small counts"));
-                    assert!(
-                        (divergence.ratio - expected).abs() < 1e-9,
-                        "iteration {iteration}: ratio must be (added+deleted)/union"
-                    );
-                }
             }
+            // The generator must exercise both hash outcomes, or the match
+            // assertion above proves nothing about content comparison.
+            assert!(
+                hash_matches > 0 && hash_mismatches > 0,
+                "the generator covers both same-bytes and same-size-different-bytes paths"
+            );
         }
 
         #[test]

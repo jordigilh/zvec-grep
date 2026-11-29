@@ -73,6 +73,10 @@ pub(crate) struct WorkspaceIndexService {
     /// exercising the copy-time freshness check (issue #105 failure matrix).
     #[cfg(test)]
     donor_mutation_after_selection: Option<DonorMutationAfterSelection>,
+    /// Test hook: park adoption between selection and the copy-time re-check
+    /// so a concurrent donor rebuild overlaps deterministically.
+    #[cfg(test)]
+    adoption_gate: Option<Arc<AdoptionGate>>,
 }
 
 /// What a test hook does to the selected donor after selection (issue #105).
@@ -86,6 +90,39 @@ pub(crate) enum DonorMutationAfterSelection {
     Update,
     /// Disable indexing on the donor, invalidating the selection invariants.
     Disable,
+}
+
+/// Test-only gate that parks adoption between selection and the copy-time
+/// re-check, so a concurrent donor rebuild overlaps that window
+/// deterministically. It is async (a `Notify`), so both futures in a
+/// `tokio::join!` keep interleaving at the await point instead of blocking a
+/// runtime worker.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct AdoptionGate {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl AdoptionGate {
+    /// Resolves once adoption reaches the gate.
+    pub(crate) async fn wait_until_entered(&self) {
+        self.entered.notified().await;
+    }
+
+    /// Parks the adopting future until `release` is called.
+    pub(crate) async fn wait_for_release(&self) {
+        self.release.notified().await;
+    }
+
+    pub(crate) fn release(&self) {
+        self.release.notify_one();
+    }
+
+    fn signal_entered(&self) {
+        self.entered.notify_one();
+    }
 }
 
 impl WorkspaceIndexService {
@@ -102,6 +139,8 @@ impl WorkspaceIndexService {
             fail_seed_copy: false,
             #[cfg(test)]
             donor_mutation_after_selection: None,
+            #[cfg(test)]
+            adoption_gate: None,
         }
     }
 
@@ -119,12 +158,13 @@ impl WorkspaceIndexService {
             fail_index_completion: false,
             fail_seed_copy: false,
             donor_mutation_after_selection: None,
+            adoption_gate: None,
         }
     }
 
-    /// A service sharing an explicit registry path, so tests can run two
-    /// operations against one registry from independent services or the same
-    /// one (issue #105 hardening).
+    /// A service sharing an explicit registry path. The caller owns the
+    /// registry directory; the concurrency test runs two independent services
+    /// against one registry this way.
     #[cfg(test)]
     pub(crate) fn with_registry_at(path: PathBuf) -> Self {
         let mut service = Self::new();
@@ -663,6 +703,13 @@ impl WorkspaceIndexService {
         // A donor that exceeded the guard only at re-measurement time: kept
         // for a reported refusal when no other donor is adopted.
         let mut remeasured_refusal: Option<crate::workspace::seed::RankedSeed> = None;
+        // Test hook: park adoption here so a concurrent donor rebuild lands
+        // between selection and the copy-time re-check deterministically.
+        #[cfg(test)]
+        if let Some(gate) = self.adoption_gate.clone() {
+            gate.signal_entered();
+            gate.wait_for_release().await;
+        }
         for donor in compatible {
             // The donor may have been rebuilt since selection: re-inspect its
             // manifest and re-measure when the generation moved. A donor that
@@ -1906,12 +1953,13 @@ fn moved_registration_for(
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     use tempfile::tempdir;
     use zg_host_native::{ScanRequest, TaskControl, WorkspaceScannerPort};
 
+    use super::AdoptionGate;
     use super::provenance_advances;
-    use crate::EngineError;
     use crate::api::index::result::SeedRelation;
     use crate::pipelines::indexing::service::DonorMutationAfterSelection;
     use crate::workspace::lock::LockMode;
@@ -5111,8 +5159,8 @@ mod tests {
         models.close();
     }
 
-    #[tokio::test]
-    async fn concurrent_adoption_and_donor_rebuild_never_fails_the_target() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_adoption_and_donor_rebuild_overlap_deterministically() {
         let directory = tempdir().expect("repository parent");
         let registry = tempdir().expect("registry parent");
         let (main, worktree) = git_repo_fixture(directory.path());
@@ -5123,15 +5171,16 @@ mod tests {
             )
             .expect("donor source");
         }
-        let service =
-            WorkspaceIndexService::with_registry_at(registry.path().join("workspaces.json"));
+        let registry_path = registry.path().join("workspaces.json");
+        let mut target_service = WorkspaceIndexService::with_registry_at(registry_path.clone());
+        let donor_service = WorkspaceIndexService::with_registry_at(registry_path);
         let models = ModelRuntimeManager::new();
-        service
+        target_service
             .index(&models, empty_index_options(&main))
             .await
             .expect("donor index");
         // The target shares 19 files and rewrites one, so adoption is real
-        // work that overlaps the donor's rebuild window.
+        // work and the re-embedded count proves the delta.
         for index in 0..20 {
             let contents = if index == 0 {
                 "rewritten irrigation note".to_owned()
@@ -5140,47 +5189,81 @@ mod tests {
             };
             std::fs::write(worktree.join(format!("file{index}.txt")), contents).expect("target");
         }
-        // The two operations hold different workspace home locks, so they run
-        // concurrently. The target must never be blocked by the donor: it
-        // either adopts the old generation, the new one, or falls back to a
-        // full build. The donor rebuild may be refused with RESOURCE_BUSY
-        // while its storage is shared, which is the engine's documented
-        // non-blocking contract.
-        let target = Box::pin(service.index(&models, empty_index_options(&worktree)));
-        let rebuild = Box::pin(service.index(&models, {
-            let mut options = empty_index_options(&main);
-            options.rebuild = true;
-            options
-        }));
-        let (target_result, donor_result) = tokio::join!(target, rebuild);
+        // Deterministic overlap: adoption parks between selection and the
+        // copy-time re-check, and the rebuild completes inside that window, so
+        // adoption must re-inspect and re-measure the new generation.
+        let gate = Arc::new(AdoptionGate::default());
+        target_service.adoption_gate = Some(Arc::clone(&gate));
+        let target = Box::pin(target_service.index(&models, empty_index_options(&worktree)));
+        let rebuild = Box::pin(async {
+            gate.wait_until_entered().await;
+            let result = donor_service
+                .index(&models, {
+                    let mut options = empty_index_options(&main);
+                    options.rebuild = true;
+                    options
+                })
+                .await;
+            gate.release();
+            result
+        });
+        let (target_result, donor_result) =
+            tokio::time::timeout(std::time::Duration::from_secs(120), async {
+                tokio::join!(target, rebuild)
+            })
+            .await
+            .expect("adoption and the donor rebuild must not deadlock");
         let target = target_result.expect("the target is never blocked by the donor");
-        assert_eq!(target.files_failed, 0);
-        match donor_result {
-            Ok(donor) => assert_eq!(donor.files_failed, 0, "the donor rebuild is consistent"),
-            Err(error) => assert_eq!(
-                error.code(),
-                EngineError::RESOURCE_BUSY,
-                "a refused donor rebuild must be the non-blocking busy refusal: {error}"
-            ),
-        }
-        // The target ends current: a follow-up incremental run has nothing to
-        // do, whichever path the race took.
-        let follow_up = service
+        let donor = donor_result.expect("the donor rebuild completes while adoption is parked");
+        assert_eq!(donor.files_failed, 0, "the donor rebuild is consistent");
+        assert!(
+            target.seeded,
+            "the target adopts across the rebuild instead of falling back"
+        );
+        assert_eq!(
+            target.files_added + target.files_modified,
+            1,
+            "only the rewritten file is re-embedded"
+        );
+        let report = target.seed.as_ref().expect("seed report");
+        assert_eq!(
+            report.donor_root.canonicalize().ok(),
+            main.canonicalize().ok(),
+            "the report names the rebuilt donor"
+        );
+        // The target ends current: a follow-up run has nothing to do, and the
+        // rewritten content is actually searchable (not merely counted).
+        let follow_up = target_service
             .index(&models, empty_index_options(&worktree))
             .await
             .expect("follow-up target index");
+        assert_eq!(follow_up.files_added, 0);
+        assert_eq!(follow_up.files_modified, 0);
+        assert_eq!(follow_up.files_deleted, 0);
         assert_eq!(follow_up.files_failed, 0);
-        // The index covers every target file (the rewritten one included).
-        let info = service
-            .info(InfoOptions {
+        let context = crate::pipelines::indexed_search::service::context(
+            &target_service,
+            &models,
+            &crate::api::context::ContextOptions {
                 root: Some(worktree.clone()),
-                include_status: true,
-            })
-            .await
-            .expect("target status");
-        let stats = info.status.expect("indexed status");
-        assert_eq!(stats.files_pending, 0);
-        assert_eq!(stats.files_failed, 0);
+                routes: vec![crate::api::context::options::ContextRoute {
+                    mode: crate::api::context::options::ContextRouteMode::Fts,
+                    query: "irrigation".into(),
+                }],
+                ..crate::api::context::ContextOptions::default()
+            },
+            None,
+            false,
+        )
+        .await
+        .expect("the seeded index serves the rewritten content");
+        assert!(
+            context
+                .items
+                .iter()
+                .any(|item| item.content.contains("rewritten irrigation note")),
+            "the rewritten file is in the seeded index"
+        );
         models.close();
     }
 

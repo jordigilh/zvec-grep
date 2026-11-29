@@ -19,14 +19,17 @@ pub(super) fn initialize() -> EngineResult<()> {
     }
 }
 
-/// How long a close→open handoff may keep retrying while the native engine
-/// finishes releasing a collection's lock. The C library releases the lock
-/// when the handle closes, but on macOS the release can be observed a beat
-/// after `zvec_collection_close` returns, so an immediate reopen of the same
-/// path intermittently fails with "Can't lock". The window is small and only
-/// the lock refusal is retried, so a genuinely live handle still refuses after
-/// at most this budget.
-const LOCK_RELEASE_RETRIES: u32 = 20;
+/// How many lock-refusal retries a collection open may make while the native
+/// engine finishes releasing a collection's lock. The C library releases the
+/// lock when the handle closes, but on macOS the release can be observed a
+/// beat after `zvec_collection_close` returns, so an immediate reopen of the
+/// same path intermittently fails with "Can't lock". Only that refusal is
+/// retried, and the backoff stays small: the sequence is ~80ms per collection
+/// (a full `IndexStore::open` opens four), which keeps a genuinely live
+/// handle's refusal prompt. This is deliberate blocking I/O in an
+/// already-synchronous storage layer (the home-lock wait it follows sleeps up
+/// to seconds); it is never reached on a hot path.
+const LOCK_RELEASE_RETRIES: u32 = 10;
 
 pub(super) fn open_collection(
     path: &Path,
@@ -39,9 +42,12 @@ pub(super) fn open_collection(
         options.set_read_only(read_only),
         "set collection access mode",
     )?;
+    // Capture the intent once: a failed create may leave the directory behind,
+    // and the reported operation must stay the one that was attempted.
+    let existed = path.exists();
     let mut attempt = 0;
     loop {
-        let result = if path.exists() {
+        let result = if existed {
             Collection::open(text, Some(&options))
         } else if read_only {
             return Err(EngineError::not_found(format!(
@@ -55,10 +61,10 @@ pub(super) fn open_collection(
             Err(error)
                 if attempt < LOCK_RELEASE_RETRIES && error.message.contains("Can't lock") =>
             {
-                // Bounded, capped backoff: 2ms, 4ms, … up to 20ms per try.
+                // Bounded, capped backoff: 2ms, 4ms, … up to 10ms per try.
                 attempt += 1;
                 std::thread::sleep(std::time::Duration::from_millis(
-                    u64::from(attempt.min(10)) * 2,
+                    u64::from(attempt.min(5)) * 2,
                 ));
             }
             other => {
@@ -66,7 +72,7 @@ pub(super) fn open_collection(
                     other,
                     &format!(
                         "{} collection {}",
-                        if path.exists() { "open" } else { "create" },
+                        if existed { "open" } else { "create" },
                         path.display()
                     ),
                 );
@@ -208,9 +214,9 @@ mod tests {
         schema
     }
 
-    /// The close→open lock retry is bounded: a genuinely live native handle
-    /// on the same path must still be refused, within the retry budget, rather
-    /// than hanging or silently succeeding.
+    /// The close→open lock retry (a) is bounded for a genuinely live handle,
+    /// and (b) actually reopens when the holder releases while the retries are
+    /// running — so the test fails if the retry loop is removed.
     #[test]
     fn a_live_native_handle_is_refused_within_the_retry_budget() {
         initialize().expect("initialize zvec");
@@ -219,23 +225,47 @@ mod tests {
         let schema = minimal_schema();
         // Hold a handle outside the engine's own registry, like another
         // process or a leaked handle would.
-        let held = Collection::create_and_open(path.to_str().expect("utf-8 path"), &schema, None)
+        let _held = Collection::create_and_open(path.to_str().expect("utf-8 path"), &schema, None)
             .expect("create held collection");
         let started = std::time::Instant::now();
         let Err(blocked) = open_collection(&path, &schema, false) else {
             panic!("a live native handle blocks a second open");
         };
+        // Pin the exact refusal the production guard matches: if the native
+        // text drifts, the retry becomes dead code and this fails.
         assert!(
-            blocked.message().contains("lock"),
+            blocked.message().contains("Can't lock"),
             "the refusal names the native lock: {}",
             blocked.message()
         );
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "the retry budget is bounded"
+            started.elapsed() < std::time::Duration::from_millis(300),
+            "the retry budget is bounded: {:?}",
+            started.elapsed()
         );
-        drop(held);
-        // Once the holder is gone, a plain reopen succeeds (no stuck lock).
-        open_collection(&path, &schema, false).expect("reopen after release");
+
+        // Positive case: the holder releases while open_collection is still
+        // retrying, so only a working retry loop can reopen here.
+        let second = directory.path().join("collection-retry");
+        let held = Collection::create_and_open(second.to_str().expect("utf-8 path"), &schema, None)
+            .expect("create second held collection");
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let reopened = open_collection(&second, &schema, false)
+            .expect("the retry reopens once the holder releases");
+        let latency = started.elapsed();
+        assert!(
+            latency >= std::time::Duration::from_millis(20),
+            "the open must have waited for the release, not failed fast: {latency:?}"
+        );
+        assert!(
+            latency < std::time::Duration::from_millis(500),
+            "the positive case stays within the same budget: {latency:?}"
+        );
+        releaser.join().expect("releaser thread");
+        drop(reopened);
     }
 }
