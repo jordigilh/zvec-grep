@@ -77,6 +77,11 @@ pub(crate) struct WorkspaceIndexService {
     /// so a concurrent donor rebuild overlaps deterministically.
     #[cfg(test)]
     adoption_gate: Option<Arc<AdoptionGate>>,
+    /// Test hook: override the copy-on-write probe (issue #108) so adoption
+    /// tests do not depend on the filesystem the suite runs on. `None` uses
+    /// the real probe.
+    #[cfg(test)]
+    cow_copy_capability: Option<crate::workspace::seed::CowCapability>,
 }
 
 /// What a test hook does to the selected donor after selection (issue #105).
@@ -141,6 +146,8 @@ impl WorkspaceIndexService {
             donor_mutation_after_selection: None,
             #[cfg(test)]
             adoption_gate: None,
+            #[cfg(test)]
+            cow_copy_capability: None,
         }
     }
 
@@ -159,6 +166,12 @@ impl WorkspaceIndexService {
             fail_seed_copy: false,
             donor_mutation_after_selection: None,
             adoption_gate: None,
+            // Seed-flow tests exercise the adoption protocol, not the host
+            // filesystem: force a supported probe so an ext4 CI run does not
+            // turn every model2vec adoption into a copy-on-write refusal. The
+            // real probe is covered in `workspace::seed` and by the
+            // end-to-end test that clears this override.
+            cow_copy_capability: Some(crate::workspace::seed::CowCapability::Supported),
         }
     }
 
@@ -169,6 +182,7 @@ impl WorkspaceIndexService {
     pub(crate) fn with_registry_at(path: PathBuf) -> Self {
         let mut service = Self::new();
         service.registry = Some(WorkspaceRegistry::at(path).expect("registry path"));
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Supported);
         service
     }
 
@@ -710,6 +724,17 @@ impl WorkspaceIndexService {
             gate.signal_entered();
             gate.wait_for_release().await;
         }
+        // Issue #108: a static-lookup model re-embeds the corpus faster than a
+        // plain full copy, so its donor is only adoptable when the generation
+        // can actually be cloned into this workspace's filesystem.
+        let mut cow_probe = crate::workspace::seed::CowProbe::new(&target.path);
+        // The best-ranked gate refusal, kept for reporting when no donor is
+        // adopted (donors arrive best-first, so the first refusal is the
+        // closest one).
+        let mut cow_refusal: Option<(
+            crate::workspace::seed::RankedSeed,
+            crate::workspace::seed::CowCapability,
+        )> = None;
         for donor in compatible {
             // The donor may have been rebuilt since selection: re-inspect its
             // manifest and re-measure when the generation moved. A donor that
@@ -721,7 +746,7 @@ impl WorkspaceIndexService {
             {
                 crate::workspace::seed::Remeasured::Usable(donor) => donor,
                 crate::workspace::seed::Remeasured::OverThreshold(donor) => {
-                    remeasured_refusal = Some(donor);
+                    remeasured_refusal.get_or_insert(donor);
                     continue;
                 }
                 crate::workspace::seed::Remeasured::Unavailable => continue,
@@ -743,6 +768,46 @@ impl WorkspaceIndexService {
             else {
                 continue;
             };
+            // Issue #108: static-lookup models pay a full-tree write on a
+            // filesystem without copy-on-write, which costs more than their
+            // near-free re-embedding. Probe the actual donor/target filesystem
+            // pair before paying that copy; transformer and unknown models are
+            // unaffected. The seed's read lock is held for the probe too, so a
+            // concurrent drop or rebuild cannot move the bytes being probed.
+            // Cancellation exits here just like selection does.
+            if crate::workspace::seed::is_static_lookup(&capsule.model.reference()) {
+                let capability = self.cow_capability(
+                    &mut cow_probe,
+                    &seed.storage_home(),
+                    options.signal.as_ref(),
+                );
+                match capability {
+                    crate::workspace::seed::CowCapability::Supported
+                    | crate::workspace::seed::CowCapability::NothingToCopy => {}
+                    crate::workspace::seed::CowCapability::Cancelled => {
+                        if let Err(error) = seed.close() {
+                            tracing::warn!(
+                                code = error.code(),
+                                "closing the cancelled seed: {}",
+                                error.message()
+                            );
+                        }
+                        return Ok(None);
+                    }
+                    crate::workspace::seed::CowCapability::Unsupported
+                    | crate::workspace::seed::CowCapability::Unknown => {
+                        if let Err(error) = seed.close() {
+                            tracing::warn!(
+                                code = error.code(),
+                                "closing the declined seed: {}",
+                                error.message()
+                            );
+                        }
+                        cow_refusal.get_or_insert((donor.clone(), capability));
+                        continue;
+                    }
+                }
+            }
             // The adopted manifest keeps the seed's index descriptor (identical
             // capsule and identity) while this workspace owns the root, name and
             // scan rules the caller resolved. Adoption is an optimization: a
@@ -750,17 +815,28 @@ impl WorkspaceIndexService {
             // index request.
             let mut adopted = target.clone();
             adopted.workspace.index = seed.manifest.workspace.index.clone();
+            // Capture the copy outcome for the report. The cell is created
+            // after the last await and read only on a successful build: a
+            // copy followed by a failed sync must not attach a seed report.
+            let copied = std::cell::Cell::new(None::<crate::workspace::seed::CowCopy>);
             #[cfg(test)]
             let copy: &dyn Fn(&Path, &Path) -> Result<(), EngineError> = if self.fail_seed_copy {
                 &|_source, _destination| {
                     Err(EngineError::storage_failure("injected seed copy failure"))
                 }
             } else {
-                &crate::workspace::seed::copy_tree_cow
+                &|source, destination| {
+                    let outcome = crate::workspace::seed::copy_tree_cow(source, destination)?;
+                    copied.set(Some(outcome));
+                    Ok(())
+                }
             };
             #[cfg(not(test))]
-            let copy: &dyn Fn(&Path, &Path) -> Result<(), EngineError> =
-                &crate::workspace::seed::copy_tree_cow;
+            let copy: &dyn Fn(&Path, &Path) -> Result<(), EngineError> = &|source, destination| {
+                let outcome = crate::workspace::seed::copy_tree_cow(source, destination)?;
+                copied.set(Some(outcome));
+                Ok(())
+            };
             let build = crate::workspace::build::prepare_adopted_build(
                 adopted,
                 live,
@@ -778,7 +854,8 @@ impl WorkspaceIndexService {
             }
             match build {
                 Ok(build) => {
-                    *seed_report = Some(SeedReport::adopted(&donor));
+                    let outcome = copied.get().unwrap_or_default();
+                    *seed_report = Some(SeedReport::adopted(&donor, outcome));
                     return Ok(Some(build));
                 }
                 Err(error) => {
@@ -792,14 +869,47 @@ impl WorkspaceIndexService {
             }
         }
         // No donor matched: report why. An over-threshold re-measurement is
-        // the freshest evidence, then the selection-time guard refusal, then
-        // a capsule mismatch (issue #105, CodeRabbit review).
-        if seed_report.is_none()
-            && let Some(donor) = remeasured_refusal.or(selection.refused)
-        {
-            *seed_report = Some(SeedReport::refused(&donor));
+        // the freshest content evidence, then the copy-on-write refusal
+        // (issue #108), then the selection-time guard refusal (issue #105,
+        // CodeRabbit review).
+        if seed_report.is_none() {
+            if let Some(donor) = remeasured_refusal {
+                *seed_report = Some(SeedReport::refused(&donor));
+            } else if let Some((donor, capability)) = cow_refusal {
+                let reason = crate::workspace::seed::static_lookup_refusal_reason(
+                    &donor,
+                    &capsule.model.reference(),
+                    capability,
+                );
+                *seed_report = Some(SeedReport::from_donor(&donor, Some(reason)));
+            } else if let Some(donor) = selection.refused {
+                *seed_report = Some(SeedReport::refused(&donor));
+            }
         }
         Ok(None)
+    }
+
+    /// The copy-on-write capability for a donor's storage (issue #108). Test
+    /// builds may override the probe; production always probes the real
+    /// donor/target filesystem pair.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "production reads no fields; the test hook reads self"
+        )
+    )]
+    fn cow_capability(
+        &self,
+        probe: &mut crate::workspace::seed::CowProbe,
+        donor_storage: &Path,
+        signal: Option<&tokio_util::sync::CancellationToken>,
+    ) -> crate::workspace::seed::CowCapability {
+        #[cfg(test)]
+        if let Some(capability) = self.cow_copy_capability {
+            return capability;
+        }
+        probe.capability(donor_storage, signal)
     }
 
     /// Re-inspect and re-measure a donor that may have changed since
@@ -1386,12 +1496,18 @@ impl SeedReport {
             files_re_embedded: donor.divergence.added_or_modified,
             files_deleted: donor.divergence.deleted,
             divergence_permille: donor.divergence.permille(),
+            copy_on_write: None,
             refusal,
         }
     }
 
-    fn adopted(donor: &crate::workspace::seed::RankedSeed) -> Self {
-        Self::from_donor(donor, None)
+    fn adopted(
+        donor: &crate::workspace::seed::RankedSeed,
+        copy: crate::workspace::seed::CowCopy,
+    ) -> Self {
+        let mut report = Self::from_donor(donor, None);
+        report.copy_on_write = Some(copy.is_copy_on_write());
+        report
     }
 
     fn refused(donor: &crate::workspace::seed::RankedSeed) -> Self {
@@ -1960,7 +2076,7 @@ mod tests {
 
     use super::AdoptionGate;
     use super::provenance_advances;
-    use crate::api::index::result::SeedRelation;
+    use crate::api::index::result::{SeedRelation, SeedReport};
     use crate::pipelines::indexing::service::DonorMutationAfterSelection;
     use crate::workspace::lock::LockMode;
     use crate::workspace::manifest::WorkspaceManifest;
@@ -4585,6 +4701,10 @@ mod tests {
             !result.seeded,
             "the copy failure falls back to a full build"
         );
+        assert!(
+            result.seed.is_none(),
+            "a failed copy publishes no seed report: the outcome is unknown"
+        );
         assert_eq!(result.files_added, 1);
         let home = worktree.join(".zvec-grep");
         // The discarded adoption left no build state behind.
@@ -5168,6 +5288,350 @@ mod tests {
         models.close();
     }
 
+    /// First regular file under a directory, for the test-side clone oracle.
+    fn first_regular_file_in(root: &Path) -> Option<std::path::PathBuf> {
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
+                    continue;
+                };
+                if metadata.is_file() {
+                    return Some(entry.path());
+                }
+                if metadata.is_dir() {
+                    pending.push(entry.path());
+                }
+            }
+        }
+        None
+    }
+
+    /// Issue #108: with a static-lookup model (the default fixture is
+    /// model2vec) a non-copy-on-write filesystem must refuse the seed before
+    /// paying the full-tree copy, and report it like the divergence guard.
+    #[tokio::test]
+    async fn a_static_lookup_seed_is_refused_without_copy_on_write() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Unsupported);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(!result.seeded, "a non-CoW static-lookup seed is declined");
+        assert_eq!(result.files_added, 1, "the fresh build indexes the file");
+        let report = result.seed.as_ref().expect("refusal report");
+        assert_eq!(
+            report.copy_on_write, None,
+            "a refusal never reports a copy mode"
+        );
+        let refusal = report.refusal.as_deref().expect("refusal reason");
+        assert!(refusal.contains("copy-on-write"), "{refusal}");
+        assert!(refusal.contains("static-lookup"), "{refusal}");
+        assert!(refusal.contains("potion"), "{refusal}");
+        models.close();
+    }
+
+    /// An undecidable probe is not evidence of copy-on-write: a static-lookup
+    /// seed is declined with its own reason.
+    #[tokio::test]
+    async fn an_unknown_copy_on_write_probe_refuses_a_static_lookup_seed() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Unknown);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(!result.seeded);
+        let refusal = result
+            .seed
+            .as_ref()
+            .and_then(|report| report.refusal.as_deref())
+            .expect("refusal reason");
+        assert!(refusal.contains("could not be confirmed"), "{refusal}");
+        models.close();
+    }
+
+    /// A static-lookup seed on a copy-on-write filesystem is adopted as before
+    /// and reports the achieved copy mode (the assertion is only that it is
+    /// present: the suite may itself run on ext4).
+    #[tokio::test]
+    async fn a_static_lookup_seed_is_adopted_on_copy_on_write() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Supported);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(result.seeded);
+        let report = result.seed.as_ref().expect("seed report");
+        assert!(
+            report.copy_on_write.is_some(),
+            "an adopted seed reports whether the copy was copy-on-write"
+        );
+        models.close();
+    }
+
+    /// An empty donor has nothing to copy, so the probe's `NothingToCopy`
+    /// outcome keeps the seed adoptable for a static-lookup model.
+    #[tokio::test]
+    async fn a_static_lookup_seed_with_nothing_to_copy_is_adopted() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::NothingToCopy);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(result.seeded);
+        models.close();
+    }
+
+    /// A cancellation observed by the probe exits adoption without a copy and
+    /// without inventing a refusal report, matching selection cancellation.
+    #[tokio::test]
+    async fn a_cancelled_copy_on_write_probe_exits_adoption_cleanly() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Cancelled);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(!result.seeded);
+        assert!(result.seed.is_none(), "cancellation is not a refusal");
+        models.close();
+    }
+
+    /// A transformer model embeds slowly enough that a full copy still wins:
+    /// the static-lookup gate must not touch it.
+    #[tokio::test]
+    async fn a_transformer_seed_is_adopted_without_copy_on_write() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let models = ModelRuntimeManager::with_factory(|_reference, _options, _compute| {
+            Ok(std::sync::Arc::new(PersistentCpuFallbackStub {
+                info: crate::domain::model::EmbeddingModelInfo {
+                    model: crate::domain::model::ModelInfo {
+                        provider: "local".into(),
+                        name: "multilingual-e5-small".into(),
+                        endpoint: None,
+                    },
+                    dimension: 8,
+                    metric: crate::domain::model::Metric::Cosine,
+                    max_batch_size: 32,
+                    max_input_tokens: Some(64),
+                    max_image_bytes: None,
+                    backend: Some("stub-transformer".into()),
+                    dtype: Some("q8".into()),
+                },
+            }))
+        });
+        let options = || {
+            let mut options = empty_index_options(&main);
+            options.embedding.as_mut().expect("model").reference =
+                "local/multilingual-e5-small".into();
+            options
+        };
+        let mut service = WorkspaceIndexService::with_test_registry();
+        service
+            .index(&models, options())
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Unsupported);
+        let mut worktree_options = options();
+        worktree_options.root = Some(worktree.clone());
+        let result = service
+            .index(&models, worktree_options)
+            .await
+            .expect("worktree index");
+        assert!(
+            result.seeded,
+            "a transformer seed adopts even without copy-on-write: {:?}",
+            result.seed
+        );
+        models.close();
+    }
+
+    /// When a `CoW` refusal falls back to a fresh build, the workspace keeps
+    /// the donor-derived model it already resolved; moving model resolution is
+    /// out of scope, and the recorded capsule stays deterministic.
+    #[tokio::test]
+    async fn a_refused_static_lookup_seed_keeps_the_donor_model() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Unsupported);
+        let options = IndexOptions {
+            root: Some(worktree.clone()),
+            embedding: None,
+            ..IndexOptions::default()
+        };
+        let result = service
+            .index(&models, options)
+            .await
+            .expect("worktree index");
+        assert!(!result.seeded);
+        assert_eq!(
+            manifest_at(&worktree)
+                .embedding()
+                .expect("embedding")
+                .model
+                .reference(),
+            "local/potion-code-16m-v2",
+            "the donor model resolved before the gate is still recorded"
+        );
+        models.close();
+    }
+
+    /// The real probe (no test override) decides adoption on the current
+    /// filesystem. The expectation comes from a direct clone call that bypasses
+    /// `CowProbe`'s walk, cache and state machine; the achieved copy mode must
+    /// then agree with that same decision.
+    #[tokio::test]
+    async fn seed_adoption_follows_the_real_copy_on_write_probe() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        service.cow_copy_capability = None;
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        let generations = worktree.join(".zvec-grep/generations");
+        std::fs::create_dir_all(&generations).expect("staging parent");
+        let donor_file = first_regular_file_in(&manifest_at(&main).storage_home())
+            .expect("the donor generation has a file");
+        let oracle_path = generations.join("oracle-clone");
+        let cloned = crate::workspace::seed::try_clone_file(&donor_file, &oracle_path)
+            .expect("clone attempt");
+        let _ = std::fs::remove_file(&oracle_path);
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert_eq!(
+            result.seeded, cloned,
+            "the static-lookup gate follows the real donor/target clone capability"
+        );
+        if result.seeded {
+            assert_eq!(
+                result.seed.as_ref().expect("seed report").copy_on_write,
+                Some(cloned),
+                "the reported mode matches the clone capability that admitted the seed"
+            );
+        }
+        models.close();
+    }
+
+    #[test]
+    fn seed_report_copy_on_write_is_backward_compatible() {
+        let report = SeedReport {
+            donor_root: std::path::PathBuf::from("/repo/main"),
+            donor_commit: None,
+            donor_branch: None,
+            relation: crate::api::index::result::SeedRelation::SameCommit,
+            commits_behind: Some(0),
+            files_matched: 1,
+            files_re_embedded: 0,
+            files_deleted: 0,
+            divergence_permille: 0,
+            copy_on_write: None,
+            refusal: None,
+        };
+        let encoded = serde_json::to_value(&report).expect("encode");
+        let mut without = encoded.clone();
+        without
+            .as_object_mut()
+            .expect("object")
+            .remove("copy_on_write");
+        let old: SeedReport = serde_json::from_value(without).expect("old report decodes");
+        assert_eq!(
+            old.copy_on_write, None,
+            "a pre-#108 report has no copy mode"
+        );
+        let with = SeedReport {
+            copy_on_write: Some(true),
+            ..report
+        };
+        let round_tripped: SeedReport =
+            serde_json::from_value(serde_json::to_value(&with).expect("encode"))
+                .expect("new report decodes");
+        assert_eq!(round_tripped.copy_on_write, Some(true));
+    }
+
+    /// A `Cell` used to capture the copy outcome must not make the index
+    /// future non-`Send`: a regression to holding it across an await fails
+    /// this compile-time assertion.
+    #[test]
+    fn the_index_future_is_send() {
+        fn assert_send<T: Send>(_: T) {}
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        assert_send(service.index(
+            &models,
+            empty_index_options(Path::new("/nonexistent-test-root")),
+        ));
+    }
+
     /// A follow-up run has nothing to do and the rewritten content is actually
     /// searchable from the seeded index (not merely counted).
     async fn assert_target_current_and_searchable(
@@ -5391,6 +5855,9 @@ mod tests {
         }
         std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
         service.donor_mutation_after_selection = Some(DonorMutationAfterSelection::Update);
+        // Force the probe to refuse: the re-measured over-threshold refusal
+        // must still win because it runs before the copy-on-write gate.
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Unsupported);
         let result = service
             .index(&models, empty_index_options(&worktree))
             .await
