@@ -73,6 +73,10 @@ pub(crate) struct WorkspaceIndexService {
     /// exercising the copy-time freshness check (issue #105 failure matrix).
     #[cfg(test)]
     donor_mutation_after_selection: Option<DonorMutationAfterSelection>,
+    /// Test hook: park adoption between selection and the copy-time re-check
+    /// so a concurrent donor rebuild overlaps deterministically.
+    #[cfg(test)]
+    adoption_gate: Option<Arc<AdoptionGate>>,
 }
 
 /// What a test hook does to the selected donor after selection (issue #105).
@@ -86,6 +90,39 @@ pub(crate) enum DonorMutationAfterSelection {
     Update,
     /// Disable indexing on the donor, invalidating the selection invariants.
     Disable,
+}
+
+/// Test-only gate that parks adoption between selection and the copy-time
+/// re-check, so a concurrent donor rebuild overlaps that window
+/// deterministically. It is async (a `Notify`), so both futures in a
+/// `tokio::join!` keep interleaving at the await point instead of blocking a
+/// runtime worker.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct AdoptionGate {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl AdoptionGate {
+    /// Resolves once adoption reaches the gate.
+    pub(crate) async fn wait_until_entered(&self) {
+        self.entered.notified().await;
+    }
+
+    /// Parks the adopting future until `release` is called.
+    pub(crate) async fn wait_for_release(&self) {
+        self.release.notified().await;
+    }
+
+    pub(crate) fn release(&self) {
+        self.release.notify_one();
+    }
+
+    fn signal_entered(&self) {
+        self.entered.notify_one();
+    }
 }
 
 impl WorkspaceIndexService {
@@ -102,6 +139,8 @@ impl WorkspaceIndexService {
             fail_seed_copy: false,
             #[cfg(test)]
             donor_mutation_after_selection: None,
+            #[cfg(test)]
+            adoption_gate: None,
         }
     }
 
@@ -119,7 +158,18 @@ impl WorkspaceIndexService {
             fail_index_completion: false,
             fail_seed_copy: false,
             donor_mutation_after_selection: None,
+            adoption_gate: None,
         }
+    }
+
+    /// A service sharing an explicit registry path. The caller owns the
+    /// registry directory; the concurrency test runs two independent services
+    /// against one registry this way.
+    #[cfg(test)]
+    pub(crate) fn with_registry_at(path: PathBuf) -> Self {
+        let mut service = Self::new();
+        service.registry = Some(WorkspaceRegistry::at(path).expect("registry path"));
+        service
     }
 
     fn registry(&self) -> Result<WorkspaceRegistry, EngineError> {
@@ -653,6 +703,13 @@ impl WorkspaceIndexService {
         // A donor that exceeded the guard only at re-measurement time: kept
         // for a reported refusal when no other donor is adopted.
         let mut remeasured_refusal: Option<crate::workspace::seed::RankedSeed> = None;
+        // Test hook: park adoption here so a concurrent donor rebuild lands
+        // between selection and the copy-time re-check deterministically.
+        #[cfg(test)]
+        if let Some(gate) = self.adoption_gate.clone() {
+            gate.signal_entered();
+            gate.wait_for_release().await;
+        }
         for donor in compatible {
             // The donor may have been rebuilt since selection: re-inspect its
             // manifest and re-measure when the generation moved. A donor that
@@ -1896,10 +1953,12 @@ fn moved_registration_for(
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     use tempfile::tempdir;
     use zg_host_native::{ScanRequest, TaskControl, WorkspaceScannerPort};
 
+    use super::AdoptionGate;
     use super::provenance_advances;
     use crate::api::index::result::SeedRelation;
     use crate::pipelines::indexing::service::DonorMutationAfterSelection;
@@ -4436,8 +4495,11 @@ mod tests {
         assert!(result.seeded);
         let report = result.seed.as_ref().expect("seed report");
         assert_eq!(
-            report.donor_root.canonicalize().ok(),
-            main.canonicalize().ok(),
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            main.canonicalize().expect("donor root"),
             "the closest content wins even when a fresher donor exists"
         );
         assert_eq!(
@@ -4831,8 +4893,11 @@ mod tests {
         assert!(seeded.seeded);
         let report = seeded.seed.as_ref().expect("seed report");
         assert_eq!(
-            report.donor_root.canonicalize().ok(),
-            release.canonicalize().ok(),
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            release.canonicalize().expect("donor root"),
             "the release donor wins over a fresher, more divergent main checkout"
         );
         assert_eq!(report.relation, SeedRelation::SameCommit);
@@ -5094,9 +5159,165 @@ mod tests {
         );
         let report = result.seed.as_ref().expect("seed report");
         assert_eq!(
-            report.donor_root.canonicalize().ok(),
-            main.canonicalize().ok()
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            main.canonicalize().expect("donor root")
         );
+        models.close();
+    }
+
+    /// A follow-up run has nothing to do and the rewritten content is actually
+    /// searchable from the seeded index (not merely counted).
+    async fn assert_target_current_and_searchable(
+        service: &WorkspaceIndexService,
+        models: &ModelRuntimeManager,
+        worktree: &Path,
+    ) {
+        let follow_up = service
+            .index(models, empty_index_options(worktree))
+            .await
+            .expect("follow-up target index");
+        assert_eq!(follow_up.files_added, 0);
+        assert_eq!(follow_up.files_modified, 0);
+        assert_eq!(follow_up.files_deleted, 0);
+        assert_eq!(follow_up.files_failed, 0);
+        let context = crate::pipelines::indexed_search::service::context(
+            service,
+            models,
+            &crate::api::context::ContextOptions {
+                root: Some(worktree.to_path_buf()),
+                routes: vec![crate::api::context::options::ContextRoute {
+                    mode: crate::api::context::options::ContextRouteMode::Fts,
+                    query: "irrigation".into(),
+                }],
+                ..crate::api::context::ContextOptions::default()
+            },
+            None,
+            false,
+        )
+        .await
+        .expect("the seeded index serves the rewritten content");
+        assert!(
+            context
+                .items
+                .iter()
+                .any(|item| item.content.contains("rewritten irrigation note")),
+            "the rewritten file is in the seeded index"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_adoption_and_donor_rebuild_overlap_deterministically() {
+        let directory = tempdir().expect("repository parent");
+        let registry = tempdir().expect("registry parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        for index in 0..20 {
+            std::fs::write(
+                main.join(format!("file{index}.txt")),
+                format!("orchard source {index}"),
+            )
+            .expect("donor source");
+        }
+        let registry_path = registry.path().join("workspaces.json");
+        let mut target_service = WorkspaceIndexService::with_registry_at(registry_path.clone());
+        let donor_service = WorkspaceIndexService::with_registry_at(registry_path);
+        let models = ModelRuntimeManager::new();
+        target_service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        let donor_generation = manifest_at(&main).storage_generation;
+        // The target shares 19 files and rewrites one, so adoption is real
+        // work and the re-embedded count proves the delta.
+        for index in 0..20 {
+            let contents = if index == 0 {
+                "rewritten irrigation note".to_owned()
+            } else {
+                format!("orchard source {index}")
+            };
+            std::fs::write(worktree.join(format!("file{index}.txt")), contents).expect("target");
+        }
+        // Deterministic overlap: adoption parks between selection and the
+        // copy-time re-check, and the rebuild completes inside that window, so
+        // adoption must re-inspect the donor (the published generation differs
+        // from the one selection saw).
+        let gate = Arc::new(AdoptionGate::default());
+        target_service.adoption_gate = Some(Arc::clone(&gate));
+        let target = Box::pin(target_service.index(&models, empty_index_options(&worktree)));
+        let rebuild = Box::pin(async {
+            gate.wait_until_entered().await;
+            // Change donor content only now: selection measured the donor
+            // before this point, so a stale measurement and the fresh one
+            // differ, and the report proves which one adoption used.
+            std::fs::write(main.join("file1.txt"), "donor changed one")
+                .expect("donor change during the rebuild");
+            let result = donor_service
+                .index(&models, {
+                    let mut options = empty_index_options(&main);
+                    options.rebuild = true;
+                    options
+                })
+                .await;
+            gate.release();
+            result
+        });
+        let (target_result, donor_result) =
+            tokio::time::timeout(std::time::Duration::from_secs(120), async {
+                tokio::join!(target, rebuild)
+            })
+            .await
+            .expect("adoption and the donor rebuild must not deadlock");
+        // Disarm the gate: it is a one-shot barrier and a later adoption on
+        // this service must not park forever.
+        target_service.adoption_gate = None;
+        let target = target_result.expect("the target is never blocked by the donor");
+        let donor = donor_result.expect("the donor rebuild completes while adoption is parked");
+        assert_eq!(donor.files_failed, 0, "the donor rebuild is consistent");
+        assert!(
+            target.seeded,
+            "the target adopts across the rebuild instead of falling back"
+        );
+        // The target rewrote file0 and the donor changed file1 mid-rebuild, so
+        // a fresh measurement matches 18 files; the pre-rebuild selection
+        // measured 19. The report proves the re-measurement actually happened.
+        assert_eq!(
+            target.files_added + target.files_modified,
+            2,
+            "the rewritten target file and the donor-changed file are re-embedded"
+        );
+        assert_eq!(
+            target.files_unchanged, 18,
+            "the other 18 files come from the donor generation"
+        );
+        let report = target.seed.as_ref().expect("seed report");
+        assert_eq!(
+            report.files_matched, 18,
+            "the report carries the post-rebuild measurement, not the selection-time one"
+        );
+        assert_eq!(
+            report.divergence_permille, 100,
+            "2 of 20 files re-embed after the donor change"
+        );
+        assert_eq!(
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            main.canonicalize().expect("donor root"),
+            "the report names the rebuilt donor"
+        );
+        // The rebuild published a new generation. The re-inspect is not gated
+        // on the generation (it always re-measures), but this pins that the
+        // rebuild really landed before adoption resumed.
+        assert_ne!(
+            manifest_at(&main).storage_generation,
+            donor_generation,
+            "the rebuild replaced the donor generation"
+        );
+        // The target ends current and serves the rewritten content.
+        assert_target_current_and_searchable(&target_service, &models, &worktree).await;
         models.close();
     }
 
@@ -5131,8 +5352,11 @@ mod tests {
         );
         let report = result.seed.as_ref().expect("seed report");
         assert_eq!(
-            report.donor_root.canonicalize().ok(),
-            main.canonicalize().ok()
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            main.canonicalize().expect("donor root")
         );
         assert_eq!(
             result.files_added + result.files_modified,

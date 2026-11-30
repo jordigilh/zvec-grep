@@ -373,7 +373,14 @@ fn maintenance_does_not_recreate_removed_lock_files() {
     drop(home_lock);
     let lock_file = fixture.home.join("locks/home");
     fs::remove_file(&lock_file).expect("remove workspace lock");
-    cache.owner.inner.reap(Instant::now());
+    // `reap` takes each entry with `try_lock`, which a concurrent cache worker
+    // may hold; the invariant is eventual release, not release on this exact
+    // call.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.strong_count() > 0 && Instant::now() < deadline {
+        cache.owner.inner.reap(Instant::now());
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(
         !lock_file.exists(),
         "maintenance must not recreate deleted workspace paths"
