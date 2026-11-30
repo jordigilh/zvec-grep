@@ -4495,8 +4495,11 @@ mod tests {
         assert!(result.seeded);
         let report = result.seed.as_ref().expect("seed report");
         assert_eq!(
-            report.donor_root.canonicalize().ok(),
-            main.canonicalize().ok(),
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            main.canonicalize().expect("donor root"),
             "the closest content wins even when a fresher donor exists"
         );
         assert_eq!(
@@ -4890,8 +4893,11 @@ mod tests {
         assert!(seeded.seeded);
         let report = seeded.seed.as_ref().expect("seed report");
         assert_eq!(
-            report.donor_root.canonicalize().ok(),
-            release.canonicalize().ok(),
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            release.canonicalize().expect("donor root"),
             "the release donor wins over a fresher, more divergent main checkout"
         );
         assert_eq!(report.relation, SeedRelation::SameCommit);
