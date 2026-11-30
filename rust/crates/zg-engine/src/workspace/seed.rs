@@ -321,9 +321,12 @@ impl SeedSelection {
 /// transformer-class model on the same corpus, embedding takes minutes
 /// against a seconds-long copy, so adoption wins on ext4 as well. The guard
 /// is calibrated for the transformer case, where seeding exists to save
-/// embedding work; the static-lookup-on-plain-copy corner is a bounded
-/// pessimization (a wasted copy, never a correctness issue) tracked as a
-/// follow-up.
+/// embedding work. The static-lookup-on-plain-copy corner is closed
+/// separately by the copy-on-write probe in [`CowProbe`] (issue #108): a
+/// static-lookup model is declined when the one-file probe reports
+/// `Unsupported` or `Unknown`. A successful probe admits the seed even if
+/// individual files of the generation later fall back to a plain copy; the
+/// report's `copy_on_write` records that partial fallback as `false`.
 pub(crate) const SEED_MAX_DIVERGENCE_RATIO: f64 = 0.85;
 
 /// Scan the target working tree once for seed selection: the discovered file
@@ -632,15 +635,339 @@ pub(crate) fn open_seed(
     None
 }
 
+/// How much of a copied generation was actually copy-on-write (issue #108).
+/// `cloned_files` were reflinked (`clonefile`/`FICLONE`); `copied_files` paid
+/// a full write. Directories and symlinks are not counted: they hold no file
+/// content to clone.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct CowCopy {
+    pub cloned_files: usize,
+    pub copied_files: usize,
+}
+
+impl CowCopy {
+    /// Whether the tree copy was fully copy-on-write. A tree without regular
+    /// files (only directories or symlinks) reports `false`: no clone
+    /// happened, even though the copy itself was trivial.
+    pub(crate) fn is_copy_on_write(self) -> bool {
+        self.cloned_files > 0 && self.copied_files == 0
+    }
+
+    fn merge(self, other: Self) -> Self {
+        Self {
+            cloned_files: self.cloned_files + other.cloned_files,
+            copied_files: self.copied_files + other.copied_files,
+        }
+    }
+}
+
+/// Whether a donor generation can be copied to the target filesystem without
+/// writing its file contents (issue #108).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CowCapability {
+    /// A file from the donor filesystem cloned into the target filesystem.
+    Supported,
+    /// The pair of filesystems has no working clone operation.
+    Unsupported,
+    /// The donor has no regular file to clone, so the copy is trivial in any
+    /// case. Never cached: it is a property of one donor, not of the device.
+    NothingToCopy,
+    /// The probe could not decide (unreadable tree, exhausted budget, a
+    /// symlink, an unexpected file type, or a failed clone call).
+    Unknown,
+    /// The caller's cancellation token fired while probing.
+    Cancelled,
+}
+
+const PROBE_PREFIX: &str = ".seed-probe-";
+
+/// Probes and caches whether a donor generation can be cloned into this
+/// workspace's staging filesystem (issue #108).
+///
+/// The probe is one real clone of one donor file into the actual staging
+/// parent, removed immediately: it answers the cross-filesystem question
+/// (same volume, both filesystems support reflinks) rather than a proxy. The
+/// result is cached per `(donor device, destination device)` pair, so a
+/// selection with several donors on one filesystem probes once. Only decided
+/// outcomes (`Supported`/`Unsupported`) are cached.
+pub(crate) struct CowProbe {
+    generations: PathBuf,
+    cache: HashMap<(u64, u64), CowCapability>,
+    swept: bool,
+}
+
+impl CowProbe {
+    /// `home` is the target workspace's `.zvec-grep` directory; the probe
+    /// destination is its `generations` container, which is the direct parent
+    /// of the generation a seed copy would create.
+    pub(crate) fn new(home: &Path) -> Self {
+        Self {
+            generations: home.join("generations"),
+            cache: HashMap::new(),
+            swept: false,
+        }
+    }
+
+    /// The clone capability for a donor's generation storage, or `Cancelled`
+    /// when the token fired before or during the probe.
+    pub(crate) fn capability(
+        &mut self,
+        donor_storage: &Path,
+        signal: Option<&tokio_util::sync::CancellationToken>,
+    ) -> CowCapability {
+        if signal.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+            return CowCapability::Cancelled;
+        }
+        // The destination must exist before its device can key the cache; the
+        // probe creates it anyway, so this is also the single creation point.
+        if ensure_generations(&self.generations).is_err() {
+            return CowCapability::Unknown;
+        }
+        let key = device_pair(donor_storage, &self.generations);
+        // Cache only decided outcomes. The key is the donor *root's* device:
+        // a donor tree that mounts another device below its root — or one
+        // generation whose subtree is such a mount — can reuse a decision
+        // from the wrong pair, but the copy outcome remains truthful
+        // (`Some(false)` on a partial fallback), so this is only a lost
+        // optimization, never a wrong report.
+        if let Some(key) = key
+            && let Some(cached) = self.cache.get(&key)
+        {
+            return *cached;
+        }
+        let capability = self.probe(donor_storage, signal);
+        if let Some(key) = key
+            && matches!(
+                capability,
+                CowCapability::Supported | CowCapability::Unsupported
+            )
+        {
+            self.cache.insert(key, capability);
+        }
+        capability
+    }
+
+    fn probe(
+        &mut self,
+        donor_storage: &Path,
+        signal: Option<&tokio_util::sync::CancellationToken>,
+    ) -> CowCapability {
+        if ensure_generations(&self.generations).is_err() {
+            return CowCapability::Unknown;
+        }
+        if !self.swept {
+            sweep_stale_probes(&self.generations);
+            self.swept = true;
+        }
+        let source = match first_regular_file(donor_storage, signal) {
+            ProbeSource::File(path) => path,
+            ProbeSource::Empty => return CowCapability::NothingToCopy,
+            ProbeSource::Unknown => return CowCapability::Unknown,
+            ProbeSource::Cancelled => return CowCapability::Cancelled,
+        };
+        let probe_path = self
+            .generations
+            .join(format!("{PROBE_PREFIX}{}", uuid::Uuid::new_v4()));
+        // The guard removes the probe on every path, including early returns;
+        // a crash between create and remove is swept by the next adoption.
+        let guard = ProbeFile(probe_path.clone());
+        let Ok(cloned) = try_clone_file(&source, &probe_path) else {
+            return CowCapability::Unknown;
+        };
+        drop(guard);
+        if signal.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+            return CowCapability::Cancelled;
+        }
+        if cloned {
+            CowCapability::Supported
+        } else {
+            CowCapability::Unsupported
+        }
+    }
+}
+
+enum ProbeSource {
+    File(PathBuf),
+    Empty,
+    Unknown,
+    Cancelled,
+}
+
+/// The first regular file of a donor generation, with a bounded walk that
+/// never follows symlinks. A symlink or unexpected entry yields `Unknown`:
+/// the probe cannot vouch for a tree it cannot read as plain files. Sorting
+/// the directories keeps the choice deterministic.
+fn first_regular_file(
+    root: &Path,
+    signal: Option<&tokio_util::sync::CancellationToken>,
+) -> ProbeSource {
+    const BUDGET: usize = 256;
+    let cancelled = || signal.is_some_and(tokio_util::sync::CancellationToken::is_cancelled);
+    let mut pending = vec![root.to_path_buf()];
+    let mut remaining = BUDGET;
+    while let Some(directory) = pending.pop() {
+        if cancelled() {
+            return ProbeSource::Cancelled;
+        }
+        let Ok(entries) = fs::read_dir(&directory) else {
+            return ProbeSource::Unknown;
+        };
+        let mut children = Vec::new();
+        for entry in entries {
+            if cancelled() {
+                return ProbeSource::Cancelled;
+            }
+            if remaining == 0 {
+                return ProbeSource::Unknown;
+            }
+            remaining -= 1;
+            let Ok(entry) = entry else {
+                return ProbeSource::Unknown;
+            };
+            let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+                return ProbeSource::Unknown;
+            };
+            if metadata.file_type().is_symlink() {
+                // A seed generation must be plain files; reporting Unknown
+                // keeps a symlinked tree out of the static-lookup shortcut.
+                return ProbeSource::Unknown;
+            }
+            if metadata.is_dir() {
+                children.push(entry.path());
+            } else if metadata.is_file() {
+                return ProbeSource::File(entry.path());
+            } else {
+                return ProbeSource::Unknown;
+            }
+        }
+        children.sort();
+        pending.extend(children);
+    }
+    ProbeSource::Empty
+}
+
+/// Removes the probe file on every exit path. Errors are ignored: the next
+/// adoption sweeps the container.
+struct ProbeFile(PathBuf);
+
+impl Drop for ProbeFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Best-effort removal of probe files left by a crashed adoption. Runs under
+/// the target workspace's write lock, so no live adoption owns these names.
+/// Also called from workspace recovery and drop (issue #108 review): a crash
+/// between the probe's clone and its cleanup leaves a regular file in
+/// `generations` that generation cleanup (directories only) would otherwise
+/// keep — and with it the donor's extents.
+pub(crate) fn sweep_stale_probes(generations: &Path) {
+    let Ok(entries) = fs::read_dir(generations) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(PROBE_PREFIX)
+        {
+            continue;
+        }
+        // Never delete a directory: only the probe's regular files carry the
+        // prefix, and a directory with it is not ours to remove.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            continue;
+        }
+        let _ = fs::remove_file(entry.path());
+    }
+}
+
+/// Create the generation container, applying `0700` only to directories this
+/// call creates; an existing container keeps its mode.
+fn ensure_generations(generations: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(generations)
+}
+
+#[cfg(unix)]
+fn device_pair(donor: &Path, destination: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let donor = fs::metadata(donor).ok()?.dev();
+    let destination = fs::metadata(destination).ok()?.dev();
+    Some((donor, destination))
+}
+
+#[cfg(not(unix))]
+fn device_pair(_donor: &Path, _destination: &Path) -> Option<(u64, u64)> {
+    // No device identity to key a cache on; platforms without a clone
+    // primitive report `Unsupported` from `try_clone_file`.
+    None
+}
+
+/// Whether a model reference embeds by static table lookup rather than a
+/// transformer pass (issue #108). Restricted to `Model2Vec`, the measured case:
+/// on a non-copy-on-write filesystem its near-free re-embedding costs less
+/// than copying a whole generation. Unknown or custom references keep the
+/// previous adoption behavior.
+pub(crate) fn is_static_lookup(reference: &str) -> bool {
+    matches!(
+        crate::models::get_embedding_model_catalog_entry(reference),
+        Some(crate::models::EmbeddingCatalogEntry::Model2Vec(_))
+    )
+}
+
+/// The reported reason a static-lookup donor was declined because its
+/// generation cannot be copied copy-on-write (issue #108).
+pub(crate) fn static_lookup_refusal_reason(
+    donor: &RankedSeed,
+    reference: &str,
+    capability: CowCapability,
+) -> String {
+    debug_assert!(
+        matches!(
+            capability,
+            CowCapability::Unsupported | CowCapability::Unknown
+        ),
+        "only a declined probe has a refusal reason"
+    );
+    let cause = match capability {
+        CowCapability::Unknown => "copy-on-write support could not be confirmed",
+        _ => "the filesystem does not support copy-on-write",
+    };
+    format!(
+        "seed donor {}: {cause} for its generation, and static-lookup model {reference} re-embeds faster than the full copy; building fresh",
+        donor.manifest.workspace.root.display(),
+    )
+}
+
 /// Copy a directory tree copy-on-write where the filesystem supports it
 /// (APFS `clonefile`, Linux `FICLONE`), falling back to a full copy. Never
 /// hardlinks: the destination is writable and must not alias the seed's
-/// blocks. Symlinks are recreated as symlinks, never dereferenced.
-pub(crate) fn copy_tree_cow(source: &Path, destination: &Path) -> EngineResult<()> {
+/// blocks. Symlinks are recreated as symlinks, never dereferenced. Returns
+/// how many regular files were cloned and how many were fully copied.
+pub(crate) fn copy_tree_cow(source: &Path, destination: &Path) -> EngineResult<CowCopy> {
     copy_entry(source, destination)
 }
 
-fn copy_entry(source: &Path, destination: &Path) -> EngineResult<()> {
+fn copy_entry(source: &Path, destination: &Path) -> EngineResult<CowCopy> {
+    copy_entry_with(source, destination, &cow_copy_file)
+}
+
+fn copy_entry_with(
+    source: &Path,
+    destination: &Path,
+    clone_file: &dyn Fn(&Path, &Path) -> io::Result<bool>,
+) -> EngineResult<CowCopy> {
     let metadata =
         fs::symlink_metadata(source).map_err(|error| seed_io("inspect", source, &error))?;
     let file_type = metadata.file_type();
@@ -656,7 +983,7 @@ fn copy_entry(source: &Path, destination: &Path) -> EngineResult<()> {
                 "symlinks inside workspace storage cannot be copied on this platform",
             ));
         }
-        return Ok(());
+        return Ok(CowCopy::default());
     }
     if file_type.is_dir() {
         let mut builder = fs::DirBuilder::new();
@@ -671,16 +998,25 @@ fn copy_entry(source: &Path, destination: &Path) -> EngineResult<()> {
             .map_err(|error| seed_io("create directory", destination, &error))?;
         let entries =
             fs::read_dir(source).map_err(|error| seed_io("read directory", source, &error))?;
+        let mut outcome = CowCopy::default();
         for entry in entries {
             let entry = entry.map_err(|error| seed_io("read directory", source, &error))?;
-            copy_entry(&entry.path(), &destination.join(entry.file_name()))?;
+            let child = copy_entry_with(
+                &entry.path(),
+                &destination.join(entry.file_name()),
+                clone_file,
+            )?;
+            outcome = outcome.merge(child);
         }
-        return Ok(());
+        return Ok(outcome);
     }
     if file_type.is_file() {
-        cow_copy_file(source, destination)
+        let cloned = clone_file(source, destination)
             .map_err(|error| seed_io("copy file", destination, &error))?;
-        return Ok(());
+        return Ok(CowCopy {
+            cloned_files: usize::from(cloned),
+            copied_files: usize::from(!cloned),
+        });
     }
     Err(EngineError::unsupported(format!(
         "unexpected file type inside workspace storage: {}",
@@ -688,7 +1024,9 @@ fn copy_entry(source: &Path, destination: &Path) -> EngineResult<()> {
     )))
 }
 
-fn cow_copy_file(source: &Path, destination: &Path) -> io::Result<()> {
+/// Copy one file, reporting whether it was cloned. A failed clone falls back
+/// to a plain copy.
+fn cow_copy_file(source: &Path, destination: &Path) -> io::Result<bool> {
     if let Some(parent) = destination.parent() {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
@@ -699,36 +1037,101 @@ fn cow_copy_file(source: &Path, destination: &Path) -> io::Result<()> {
         }
         builder.create(parent)?;
     }
+    match try_clone_file(source, destination) {
+        Ok(true) => return Ok(true),
+        Ok(false) => {}
+        Err(_) => {
+            // The clone failed for a reason other than "unsupported" (I/O,
+            // permissions, quota). Remove any partial destination and let the
+            // plain copy report its own error if the file is truly unreadable.
+            let _ = fs::remove_file(destination);
+        }
+    }
+    fs::copy(source, destination)?;
+    Ok(false)
+}
+
+/// Whether a clone syscall error means the filesystem pair has no working
+/// reflink, as opposed to a transient or environmental failure. Only the
+/// former may be cached as `Unsupported`; anything else must degrade to
+/// `Unknown` (probe) or a plain-copy fallback (adoption).
+#[cfg(unix)]
+fn clone_unsupported(error: rustix::io::Errno) -> bool {
+    matches!(
+        error,
+        rustix::io::Errno::NOTSUP
+            | rustix::io::Errno::XDEV
+            | rustix::io::Errno::INVAL
+            | rustix::io::Errno::NOSYS
+    )
+}
+
+/// Attempt only the clone/reflink syscall, never a fallback copy. `Ok(true)`
+/// means the destination is a clone of the source; `Ok(false)` means the
+/// filesystem pair does not support it. The destination's parent must exist;
+/// a partially created destination is removed on failure.
+pub(crate) fn try_clone_file(source: &Path, destination: &Path) -> io::Result<bool> {
     #[cfg(target_os = "macos")]
     {
         // APFS clonefile: the destination must not exist and both paths must
-        // be on the same volume; any failure falls back to a plain copy.
-        if let Ok(input) = fs::File::open(source)
-            && let Some(parent) = destination.parent()
-            && let Ok(directory) = fs::File::open(parent)
-            && let Some(name) = destination.file_name()
-            && rustix::fs::fclonefileat(&input, &directory, name, rustix::fs::CloneFlags::empty())
-                .is_ok()
-        {
-            return Ok(());
+        // be on the same volume. A missing parent or file name is an error
+        // like any other failed clone; callers already created the parent.
+        let input = fs::File::open(source)?;
+        let parent = destination.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "clone destination has no parent",
+            )
+        })?;
+        let directory = fs::File::open(parent)?;
+        let name = destination.file_name().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "clone destination has no file name",
+            )
+        })?;
+        match rustix::fs::fclonefileat(&input, &directory, name, rustix::fs::CloneFlags::empty()) {
+            Ok(()) => Ok(true),
+            Err(error) if clone_unsupported(error) => Ok(false),
+            Err(error) => Err(io::Error::from_raw_os_error(error.raw_os_error())),
         }
     }
     #[cfg(target_os = "linux")]
     {
-        // Reflink on XFS/btrfs/ZFS; falls back to a full copy on ext4 and on
-        // architectures whose ioctl encoding the quarantined call does not
-        // cover. The ioctl does not carry the source's mode bits, so apply
-        // them after.
+        // Reflink on XFS/btrfs/ZFS. The ioctl does not carry the source's
+        // mode bits, so apply them after a successful clone.
         let input = fs::File::open(source)?;
-        let output = fs::File::create(destination)?;
-        if zg_ficlone::ficlone(&output, &input).is_ok() {
-            drop(output);
-            fs::set_permissions(destination, fs::metadata(source)?.permissions())?;
-            return Ok(());
+        let output = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+        {
+            Ok(output) => output,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let cloned = zg_ficlone::ficlone(&output, &input);
+        drop(output);
+        match cloned {
+            Ok(()) => {
+                fs::set_permissions(destination, fs::metadata(source)?.permissions())?;
+                Ok(true)
+            }
+            Err(error) => {
+                let _ = fs::remove_file(destination);
+                let unsupported = error
+                    .raw_os_error()
+                    .map(rustix::io::Errno::from_raw_os_error)
+                    .is_some_and(clone_unsupported);
+                if unsupported { Ok(false) } else { Err(error) }
+            }
         }
     }
-    fs::copy(source, destination)?;
-    Ok(())
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (source, destination);
+        Ok(false)
+    }
 }
 
 fn seed_io(operation: &str, path: &Path, error: &io::Error) -> EngineError {
@@ -899,6 +1302,278 @@ mod tests {
             .expect_err("missing source");
         assert!(error.message().contains("seed copy"));
         assert!(!destination.exists());
+    }
+
+    /// A deterministic clone decision: every file is written by a plain copy.
+    fn plain_clone(source: &Path, destination: &Path) -> io::Result<bool> {
+        fs::copy(source, destination)?;
+        Ok(false)
+    }
+
+    #[test]
+    fn copy_outcome_counts_cloned_and_plain_files() {
+        let directory = tempdir().expect("temporary directory");
+        let source = directory.path().join("generation");
+        sample_tree(&source);
+        let plain = copy_entry_with(&source, &directory.path().join("plain"), &plain_clone)
+            .expect("plain copy");
+        assert_eq!(plain.cloned_files, 0);
+        assert_eq!(plain.copied_files, 3, "three regular files in the fixture");
+        assert!(!plain.is_copy_on_write());
+
+        // Clone only the top-level file; the nested files still fall back.
+        let selective = |source: &Path, destination: &Path| {
+            fs::copy(source, destination)?;
+            Ok(source.file_name() == Some(std::ffi::OsStr::new("top.bin")))
+        };
+        let mixed = copy_entry_with(&source, &directory.path().join("mixed"), &selective)
+            .expect("mixed copy");
+        assert_eq!(mixed.cloned_files, 1);
+        assert_eq!(mixed.copied_files, 2);
+        assert!(
+            !mixed.is_copy_on_write(),
+            "a partially cloned tree is not fully copy-on-write"
+        );
+
+        let cloned = copy_entry_with(
+            &source,
+            &directory.path().join("cloned"),
+            &|source, destination| {
+                fs::copy(source, destination)?;
+                Ok(true)
+            },
+        )
+        .expect("cloned copy");
+        assert_eq!(cloned.cloned_files, 3);
+        assert_eq!(cloned.copied_files, 0);
+        assert!(cloned.is_copy_on_write());
+    }
+
+    #[test]
+    fn a_tree_without_regular_files_is_not_reported_as_copy_on_write() {
+        let directory = tempdir().expect("temporary directory");
+        let source = directory.path().join("generation");
+        fs::create_dir_all(source.join("empty/nested")).expect("directories");
+        let outcome = copy_tree_cow(&source, &directory.path().join("copy")).expect("copy");
+        assert_eq!(outcome, CowCopy::default());
+        assert!(
+            !outcome.is_copy_on_write(),
+            "no clone happened, so the run cannot claim copy-on-write"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copied_files_keep_the_source_mode_bits() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let directory = tempdir().expect("temporary directory");
+        let source = directory.path().join("source.bin");
+        fs::write(&source, b"mode").expect("source");
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o640)).expect("mode");
+        let destination = directory.path().join("copy/source.bin");
+        let _ = copy_tree_cow(&source, &destination).expect("copy file");
+        assert_eq!(
+            fs::metadata(&destination).expect("copy metadata").mode() & 0o777,
+            0o640,
+            "the mode step runs on the clone path and the fallback path; this host exercises one"
+        );
+    }
+
+    fn probe_fixture(parent: &Path) -> (PathBuf, PathBuf) {
+        let source = parent.join("donor-storage");
+        fs::create_dir_all(&source).expect("donor storage");
+        fs::write(source.join("data.bin"), b"clone me").expect("donor file");
+        let home = parent.join("target/.zvec-grep");
+        (source, home)
+    }
+
+    fn probe_files(generations: &Path) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = fs::read_dir(generations)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(PROBE_PREFIX)
+                    })
+                    .map(|entry| entry.path())
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn recovery_and_drop_sweep_stale_probe_files() {
+        let directory = tempdir().expect("temporary directory");
+        let home = directory.path().join("target/.zvec-grep");
+        let generations = home.join("generations");
+        fs::create_dir_all(&generations).expect("generations");
+        let stale = generations.join(format!("{PROBE_PREFIX}crashed"));
+        fs::write(&stale, b"donor extents").expect("stale probe file");
+        // Recovery without a build record must still sweep the probe: a crash
+        // between the probe's clone and its cleanup leaves no build.json.
+        crate::workspace::build::recover_build(&home).expect("recovery sweeps probes");
+        assert!(!stale.exists(), "recovery removes the stale probe file");
+        fs::write(&stale, b"donor extents").expect("stale probe file again");
+        crate::workspace::build::drop_build_storage(&home).expect("drop sweeps probes");
+        assert!(
+            !stale.exists(),
+            "drop removes the stale probe file with the index"
+        );
+    }
+
+    #[test]
+    fn the_probe_matches_a_direct_clone_and_leaves_no_file_behind() {
+        let directory = tempdir().expect("temporary directory");
+        let (source, home) = probe_fixture(directory.path());
+        let mut probe = CowProbe::new(&home);
+        let capability = probe.capability(&source, None);
+        // Independent oracle: clone one donor file into the same container. A
+        // clone *error* is the probe's `Unknown` (CodeRabbit review): a host
+        // may allow ordinary file operations while refusing the clone syscall.
+        let generations = home.join("generations");
+        let oracle_path = generations.join("oracle-clone");
+        let expected = match try_clone_file(&source.join("data.bin"), &oracle_path) {
+            Ok(true) => CowCapability::Supported,
+            Ok(false) => CowCapability::Unsupported,
+            Err(_) => CowCapability::Unknown,
+        };
+        let _ = fs::remove_file(&oracle_path);
+        assert_eq!(capability, expected);
+        assert!(
+            probe_files(&generations).is_empty(),
+            "the probe removes its clone on every path"
+        );
+    }
+
+    #[test]
+    fn a_donor_without_regular_files_is_nothing_to_copy() {
+        let directory = tempdir().expect("temporary directory");
+        let source = directory.path().join("donor-storage");
+        fs::create_dir_all(source.join("empty")).expect("donor storage");
+        let home = directory.path().join("target/.zvec-grep");
+        let mut probe = CowProbe::new(&home);
+        assert_eq!(
+            probe.capability(&source, None),
+            CowCapability::NothingToCopy
+        );
+        assert!(probe_files(&home.join("generations")).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_donor_is_unknown_rather_than_empty_or_supported() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempdir().expect("temporary directory");
+        let source = directory.path().join("donor-storage");
+        fs::create_dir_all(&source).expect("donor storage");
+        symlink("../../outside", source.join("link")).expect("symlink");
+        let mut probe = CowProbe::new(&directory.path().join("target/.zvec-grep"));
+        assert_eq!(
+            probe.capability(&source, None),
+            CowCapability::Unknown,
+            "a seed generation must be plain files; a symlink cannot vouch for it"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_probe_leaves_no_file_and_reports_cancelled() {
+        let directory = tempdir().expect("temporary directory");
+        let (source, home) = probe_fixture(directory.path());
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        let mut probe = CowProbe::new(&home);
+        assert_eq!(
+            probe.capability(&source, Some(&token)),
+            CowCapability::Cancelled
+        );
+        assert!(probe_files(&home.join("generations")).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decided_probe_outcomes_are_cached_per_device_but_nothing_to_copy_is_not() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempdir().expect("temporary directory");
+        let (source, home) = probe_fixture(directory.path());
+        let mut probe = CowProbe::new(&home);
+        // Inject a decided outcome into the cache (CodeRabbit review): the
+        // cache behavior must be verifiable on any host, including ones whose
+        // clone syscall errors and could never produce a decided real probe.
+        // The container must exist first, as `capability` would create it.
+        ensure_generations(&probe.generations).expect("generations container");
+        let key = device_pair(&source, &probe.generations).expect("fixture lives on one device");
+        probe.cache.insert(key, CowCapability::Supported);
+        // Replacing the file with a symlink would be Unknown on an uncached
+        // probe; the cached decided outcome survives the change.
+        fs::remove_file(source.join("data.bin")).expect("remove donor file");
+        symlink("nowhere", source.join("link")).expect("symlink");
+        assert_eq!(probe.capability(&source, None), CowCapability::Supported);
+
+        // NothingToCopy is a donor property, not a device property: it must
+        // never satisfy a later static-lookup gate for another donor.
+        let empty = directory.path().join("empty-donor");
+        fs::create_dir_all(&empty).expect("empty donor");
+        let mut other = CowProbe::new(&directory.path().join("other/.zvec-grep"));
+        assert_eq!(other.capability(&empty, None), CowCapability::NothingToCopy);
+        symlink("nowhere", empty.join("link")).expect("symlink");
+        assert_eq!(other.capability(&empty, None), CowCapability::Unknown);
+    }
+
+    #[test]
+    fn a_probe_sweeps_stale_files_but_never_directories_with_its_prefix() {
+        let directory = tempdir().expect("temporary directory");
+        let (source, home) = probe_fixture(directory.path());
+        let generations = home.join("generations");
+        fs::create_dir_all(&generations).expect("generations");
+        let stale = generations.join(format!("{PROBE_PREFIX}stale"));
+        fs::write(&stale, b"left by a crashed adoption").expect("stale probe");
+        let stale_directory = generations.join(format!("{PROBE_PREFIX}directory"));
+        fs::create_dir(&stale_directory).expect("prefixed directory");
+        let mut probe = CowProbe::new(&home);
+        let _ = probe.capability(&source, None);
+        assert!(!stale.exists(), "a stale probe file is swept");
+        assert!(
+            stale_directory.is_dir(),
+            "the sweep never deletes a directory"
+        );
+    }
+
+    #[test]
+    fn only_model2vec_is_classified_as_static_lookup() {
+        assert!(is_static_lookup("local/potion-code-16m-v2"));
+        assert!(!is_static_lookup("local/multilingual-e5-small"));
+        // Bekko is lookup-based too, but issue #108 only measured Model2Vec;
+        // classifying it without a break-even measurement would be unproven.
+        assert!(!is_static_lookup("local/bekko-256-int8"));
+        assert!(!is_static_lookup("custom/unknown-model"));
+    }
+
+    #[test]
+    fn the_static_lookup_refusal_names_the_model_and_the_cause() {
+        let donor = ranked_donor(1, CommitRelation::Same, 0.1, 1, Path::new("/repo/wt"));
+        let unsupported = static_lookup_refusal_reason(
+            &donor,
+            "local/potion-code-16m-v2",
+            CowCapability::Unsupported,
+        );
+        assert!(unsupported.contains("copy-on-write"), "{unsupported}");
+        assert!(unsupported.contains("static-lookup"), "{unsupported}");
+        assert!(unsupported.contains("potion"), "{unsupported}");
+        assert!(unsupported.contains("building fresh"), "{unsupported}");
+        let unknown = static_lookup_refusal_reason(
+            &donor,
+            "local/potion-code-16m-v2",
+            CowCapability::Unknown,
+        );
+        assert!(unknown.contains("could not be confirmed"), "{unknown}");
     }
 
     /// A manifest fixture for ranking and refusal tests (issue #105).

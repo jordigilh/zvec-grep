@@ -539,8 +539,18 @@ pub mod result {
         /// Donor files the target no longer has (estimated).
         pub files_deleted: usize,
         /// Estimated share of embedding work the adoption still pays, in
-        /// per-mille of the union (1000 = everything re-embeds).
+        /// per-mille of the union (1000 = everything re-embeds). When the
+        /// donor was refused, this and the counts describe the refused
+        /// donor's measurement (a counterfactual), not the fresh build the
+        /// run actually performed.
         pub divergence_permille: u64,
+        /// Whether an adopted seed's generation was copied copy-on-write
+        /// (issue #108): `Some(true)` when every regular file was cloned,
+        /// `Some(false)` when at least one was fully copied or none was
+        /// attempted (a tree with no regular files). `None` unless a seed was
+        /// adopted.
+        #[serde(default)]
+        pub copy_on_write: Option<bool>,
         /// Why the closest donor was refused; `None` for an adopted seed.
         pub refusal: Option<String>,
     }
