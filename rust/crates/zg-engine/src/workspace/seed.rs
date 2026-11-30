@@ -323,8 +323,10 @@ impl SeedSelection {
 /// is calibrated for the transformer case, where seeding exists to save
 /// embedding work. The static-lookup-on-plain-copy corner is closed
 /// separately by the copy-on-write probe in [`CowProbe`] (issue #108): a
-/// static-lookup model is never adopted when a donor file cannot be cloned
-/// into the target filesystem.
+/// static-lookup model is declined when the one-file probe reports
+/// `Unsupported` or `Unknown`. A successful probe admits the seed even if
+/// individual files of the generation later fall back to a plain copy; the
+/// report's `copy_on_write` records that partial fallback as `false`.
 pub(crate) const SEED_MAX_DIVERGENCE_RATIO: f64 = 0.85;
 
 /// Scan the target working tree once for seed selection: the discovered file
@@ -856,7 +858,11 @@ impl Drop for ProbeFile {
 
 /// Best-effort removal of probe files left by a crashed adoption. Runs under
 /// the target workspace's write lock, so no live adoption owns these names.
-fn sweep_stale_probes(generations: &Path) {
+/// Also called from workspace recovery and drop (issue #108 review): a crash
+/// between the probe's clone and its cleanup leaves a regular file in
+/// `generations` that generation cleanup (directories only) would otherwise
+/// keep — and with it the donor's extents.
+pub(crate) fn sweep_stale_probes(generations: &Path) {
     let Ok(entries) = fs::read_dir(generations) else {
         return;
     };
@@ -1402,24 +1408,43 @@ mod tests {
     }
 
     #[test]
+    fn recovery_and_drop_sweep_stale_probe_files() {
+        let directory = tempdir().expect("temporary directory");
+        let home = directory.path().join("target/.zvec-grep");
+        let generations = home.join("generations");
+        fs::create_dir_all(&generations).expect("generations");
+        let stale = generations.join(format!("{PROBE_PREFIX}crashed"));
+        fs::write(&stale, b"donor extents").expect("stale probe file");
+        // Recovery without a build record must still sweep the probe: a crash
+        // between the probe's clone and its cleanup leaves no build.json.
+        crate::workspace::build::recover_build(&home).expect("recovery sweeps probes");
+        assert!(!stale.exists(), "recovery removes the stale probe file");
+        fs::write(&stale, b"donor extents").expect("stale probe file again");
+        crate::workspace::build::drop_build_storage(&home).expect("drop sweeps probes");
+        assert!(
+            !stale.exists(),
+            "drop removes the stale probe file with the index"
+        );
+    }
+
+    #[test]
     fn the_probe_matches_a_direct_clone_and_leaves_no_file_behind() {
         let directory = tempdir().expect("temporary directory");
         let (source, home) = probe_fixture(directory.path());
         let mut probe = CowProbe::new(&home);
         let capability = probe.capability(&source, None);
-        // Independent oracle: clone one donor file into the same container.
+        // Independent oracle: clone one donor file into the same container. A
+        // clone *error* is the probe's `Unknown` (CodeRabbit review): a host
+        // may allow ordinary file operations while refusing the clone syscall.
         let generations = home.join("generations");
         let oracle_path = generations.join("oracle-clone");
-        let cloned = try_clone_file(&source.join("data.bin"), &oracle_path).expect("clone attempt");
+        let expected = match try_clone_file(&source.join("data.bin"), &oracle_path) {
+            Ok(true) => CowCapability::Supported,
+            Ok(false) => CowCapability::Unsupported,
+            Err(_) => CowCapability::Unknown,
+        };
         let _ = fs::remove_file(&oracle_path);
-        assert_eq!(
-            capability,
-            if cloned {
-                CowCapability::Supported
-            } else {
-                CowCapability::Unsupported
-            }
-        );
+        assert_eq!(capability, expected);
         assert!(
             probe_files(&generations).is_empty(),
             "the probe removes its clone on every path"
@@ -1479,16 +1504,18 @@ mod tests {
         let directory = tempdir().expect("temporary directory");
         let (source, home) = probe_fixture(directory.path());
         let mut probe = CowProbe::new(&home);
-        let first = probe.capability(&source, None);
-        assert!(
-            matches!(first, CowCapability::Supported | CowCapability::Unsupported),
-            "a real file on a normal filesystem yields a decided outcome"
-        );
+        // Inject a decided outcome into the cache (CodeRabbit review): the
+        // cache behavior must be verifiable on any host, including ones whose
+        // clone syscall errors and could never produce a decided real probe.
+        // The container must exist first, as `capability` would create it.
+        ensure_generations(&probe.generations).expect("generations container");
+        let key = device_pair(&source, &probe.generations).expect("fixture lives on one device");
+        probe.cache.insert(key, CowCapability::Supported);
         // Replacing the file with a symlink would be Unknown on an uncached
         // probe; the cached decided outcome survives the change.
         fs::remove_file(source.join("data.bin")).expect("remove donor file");
         symlink("nowhere", source.join("link")).expect("symlink");
-        assert_eq!(probe.capability(&source, None), first);
+        assert_eq!(probe.capability(&source, None), CowCapability::Supported);
 
         // NothingToCopy is a donor property, not a device property: it must
         // never satisfy a later static-lookup gate for another donor.

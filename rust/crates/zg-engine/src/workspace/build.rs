@@ -90,6 +90,10 @@ fn recover_build_with(
     discard_invalid: bool,
     delete_storage: &impl Fn(&Path) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
+    // A crashed copy-on-write probe leaves a regular file in `generations`
+    // without a build record; sweep it before any early return (issue #108
+    // review). Both recovery entry points run under the home write lock.
+    super::seed::sweep_stale_probes(&home.join("generations"));
     let Some(bytes) = read_optional(&home.join(BUILD_FILE))? else {
         return Ok(());
     };
@@ -217,6 +221,10 @@ fn publish_build_with(
 
 /// Drop also removes interrupted and superseded generations, under the home lock.
 pub(crate) fn drop_build_storage(home: &Path) -> Result<(), EngineError> {
+    // Probe files are regular files that generation cleanup (directories
+    // only) would otherwise leave behind, keeping the donor's extents alive
+    // after the user dropped the index (issue #108 review).
+    super::seed::sweep_stale_probes(&home.join("generations"));
     cleanup_generations(home, None, &IndexStore::delete)?;
     cleanup_node_storage(home)?;
     remove_build(home)

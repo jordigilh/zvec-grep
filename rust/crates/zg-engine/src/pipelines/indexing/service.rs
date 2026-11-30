@@ -97,6 +97,16 @@ pub(crate) enum DonorMutationAfterSelection {
     Disable,
 }
 
+/// Which gate declined a donor during adoption, kept with the donor so the
+/// reported refusal follows rank order across gates (issue #108 review).
+#[derive(Clone, Copy)]
+enum DeclinedReason {
+    /// The re-measured divergence exceeded the guard.
+    OverThreshold,
+    /// A static-lookup model's generation could not be confirmed clonable.
+    CopyOnWrite(crate::workspace::seed::CowCapability),
+}
+
 /// Test-only gate that parks adoption between selection and the copy-time
 /// re-check, so a concurrent donor rebuild overlaps that window
 /// deterministically. It is async (a `Notify`), so both futures in a
@@ -714,9 +724,11 @@ impl WorkspaceIndexService {
             }
             return Ok(None);
         };
-        // A donor that exceeded the guard only at re-measurement time: kept
-        // for a reported refusal when no other donor is adopted.
-        let mut remeasured_refusal: Option<crate::workspace::seed::RankedSeed> = None;
+        // The first declined donor in rank order, whichever gate declined it
+        // (CodeRabbit review): `IndexResult.seed` documents the *closest*
+        // declined donor, so a lower-ranked donor's refusal must never
+        // displace a higher-ranked one's, regardless of which gate fired.
+        let mut first_declined: Option<(crate::workspace::seed::RankedSeed, DeclinedReason)> = None;
         // Test hook: park adoption here so a concurrent donor rebuild lands
         // between selection and the copy-time re-check deterministically.
         #[cfg(test)]
@@ -727,14 +739,9 @@ impl WorkspaceIndexService {
         // Issue #108: a static-lookup model re-embeds the corpus faster than a
         // plain full copy, so its donor is only adoptable when the generation
         // can actually be cloned into this workspace's filesystem.
+        // The best-ranked copy-on-write refusal, kept for reporting when no
+        // donor is adopted (donors arrive best-first).
         let mut cow_probe = crate::workspace::seed::CowProbe::new(&target.path);
-        // The best-ranked gate refusal, kept for reporting when no donor is
-        // adopted (donors arrive best-first, so the first refusal is the
-        // closest one).
-        let mut cow_refusal: Option<(
-            crate::workspace::seed::RankedSeed,
-            crate::workspace::seed::CowCapability,
-        )> = None;
         for donor in compatible {
             // The donor may have been rebuilt since selection: re-inspect its
             // manifest and re-measure when the generation moved. A donor that
@@ -746,7 +753,7 @@ impl WorkspaceIndexService {
             {
                 crate::workspace::seed::Remeasured::Usable(donor) => donor,
                 crate::workspace::seed::Remeasured::OverThreshold(donor) => {
-                    remeasured_refusal.get_or_insert(donor);
+                    first_declined.get_or_insert((donor, DeclinedReason::OverThreshold));
                     continue;
                 }
                 crate::workspace::seed::Remeasured::Unavailable => continue,
@@ -803,7 +810,10 @@ impl WorkspaceIndexService {
                                 error.message()
                             );
                         }
-                        cow_refusal.get_or_insert((donor.clone(), capability));
+                        first_declined.get_or_insert((
+                            donor.clone(),
+                            DeclinedReason::CopyOnWrite(capability),
+                        ));
                         continue;
                     }
                 }
@@ -864,24 +874,29 @@ impl WorkspaceIndexService {
                         "seed adoption failed, falling back to a full build: {}",
                         error.message()
                     );
-                    return Ok(None);
+                    // Exit the loop rather than returning directly (CodeRabbit
+                    // review): an earlier donor's refusal still deserves its
+                    // report on the fresh build that follows.
+                    break;
                 }
             }
         }
-        // No donor matched: report why. An over-threshold re-measurement is
-        // the freshest content evidence, then the copy-on-write refusal
-        // (issue #108), then the selection-time guard refusal (issue #105,
-        // CodeRabbit review).
+        // No donor matched: report why. The first declined donor in rank
+        // order wins across both gates (issue #108, CodeRabbit review); the
+        // selection-time guard refusal (issue #105) is the fallback.
         if seed_report.is_none() {
-            if let Some(donor) = remeasured_refusal {
-                *seed_report = Some(SeedReport::refused(&donor));
-            } else if let Some((donor, capability)) = cow_refusal {
-                let reason = crate::workspace::seed::static_lookup_refusal_reason(
-                    &donor,
-                    &capsule.model.reference(),
-                    capability,
-                );
-                *seed_report = Some(SeedReport::from_donor(&donor, Some(reason)));
+            if let Some((donor, reason)) = first_declined {
+                *seed_report = Some(match reason {
+                    DeclinedReason::OverThreshold => SeedReport::refused(&donor),
+                    DeclinedReason::CopyOnWrite(capability) => {
+                        let reason = crate::workspace::seed::static_lookup_refusal_reason(
+                            &donor,
+                            &capsule.model.reference(),
+                            capability,
+                        );
+                        SeedReport::from_donor(&donor, Some(reason))
+                    }
+                });
             } else if let Some(donor) = selection.refused {
                 *seed_report = Some(SeedReport::refused(&donor));
             }
@@ -5539,10 +5554,16 @@ mod tests {
         models.close();
     }
 
-    /// The real probe (no test override) decides adoption on the current
+    /// The real probe (no test override) decides admission on the current
     /// filesystem. The expectation comes from a direct clone call that bypasses
-    /// `CowProbe`'s walk, cache and state machine; the achieved copy mode must
-    /// then agree with that same decision.
+    /// `CowProbe`'s walk, cache and state machine; a clone *error* is the
+    /// probe's `Unknown` (found in code review): some hosts allow ordinary
+    /// file operations but refuse the clone syscall, and the worktree must
+    /// then build fresh with an inconclusive refusal, not panic. The achieved copy
+    /// mode is checked only for presence: admission follows the one-file
+    /// probe, while the report reflects the whole tree, which can fall back
+    /// for individual files (controlled per-file outcomes are pinned by the
+    /// `CowCopy` unit tests in `workspace::seed`).
     #[tokio::test]
     async fn seed_adoption_follows_the_real_copy_on_write_probe() {
         let directory = tempdir().expect("repository parent");
@@ -5560,23 +5581,51 @@ mod tests {
         let donor_file = first_regular_file_in(&manifest_at(&main).storage_home())
             .expect("the donor generation has a file");
         let oracle_path = generations.join("oracle-clone");
-        let cloned = crate::workspace::seed::try_clone_file(&donor_file, &oracle_path)
-            .expect("clone attempt");
+        let oracle = match crate::workspace::seed::try_clone_file(&donor_file, &oracle_path) {
+            Ok(cloned) => {
+                if cloned {
+                    crate::workspace::seed::CowCapability::Supported
+                } else {
+                    crate::workspace::seed::CowCapability::Unsupported
+                }
+            }
+            // A refused clone syscall is the probe's inconclusive outcome.
+            Err(_) => crate::workspace::seed::CowCapability::Unknown,
+        };
         let _ = std::fs::remove_file(&oracle_path);
         std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
         let result = service
             .index(&models, empty_index_options(&worktree))
             .await
             .expect("worktree index");
+        let admits = matches!(
+            oracle,
+            crate::workspace::seed::CowCapability::Supported
+                | crate::workspace::seed::CowCapability::NothingToCopy
+        );
         assert_eq!(
-            result.seeded, cloned,
+            result.seeded, admits,
             "the static-lookup gate follows the real donor/target clone capability"
         );
         if result.seeded {
-            assert_eq!(
-                result.seed.as_ref().expect("seed report").copy_on_write,
-                Some(cloned),
-                "the reported mode matches the clone capability that admitted the seed"
+            assert!(
+                result
+                    .seed
+                    .as_ref()
+                    .expect("seed report")
+                    .copy_on_write
+                    .is_some(),
+                "an adopted seed reports the achieved copy mode"
+            );
+        } else {
+            let refusal = result
+                .seed
+                .as_ref()
+                .and_then(|report| report.refusal.as_deref())
+                .expect("a declined seed reports its refusal");
+            assert!(
+                refusal.contains("copy-on-write") || refusal.contains("clone"),
+                "the refusal names the copy-on-write gate: {refusal}"
             );
         }
         models.close();
