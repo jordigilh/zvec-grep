@@ -5623,10 +5623,25 @@ mod tests {
                 .as_ref()
                 .and_then(|report| report.refusal.as_deref())
                 .expect("a declined seed reports its refusal");
-            assert!(
-                refusal.contains("copy-on-write") || refusal.contains("clone"),
-                "the refusal names the copy-on-write gate: {refusal}"
-            );
+            // Assert the refusal wording for the oracle's own class
+            // (CodeRabbit follow-up): a clone error must be reported as
+            // inconclusive, not as an unsupported filesystem, so a probe that
+            // misclassified the error fails here.
+            match oracle {
+                crate::workspace::seed::CowCapability::Unknown => {
+                    assert!(
+                        refusal.contains("could not be confirmed"),
+                        "the inconclusive refusal names the undecidable probe: {refusal}"
+                    );
+                }
+                crate::workspace::seed::CowCapability::Unsupported => {
+                    assert!(
+                        refusal.contains("does not support copy-on-write"),
+                        "the refusal names the unsupported filesystem: {refusal}"
+                    );
+                }
+                other => panic!("an admitting oracle declined the seed: {other:?}"),
+            }
         }
         models.close();
     }
