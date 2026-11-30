@@ -5248,6 +5248,11 @@ mod tests {
         let target = Box::pin(target_service.index(&models, empty_index_options(&worktree)));
         let rebuild = Box::pin(async {
             gate.wait_until_entered().await;
+            // Change donor content only now: selection measured the donor
+            // before this point, so a stale measurement and the fresh one
+            // differ, and the report proves which one adoption used.
+            std::fs::write(main.join("file1.txt"), "donor changed one")
+                .expect("donor change during the rebuild");
             let result = donor_service
                 .index(&models, {
                     let mut options = empty_index_options(&main);
@@ -5274,16 +5279,27 @@ mod tests {
             target.seeded,
             "the target adopts across the rebuild instead of falling back"
         );
+        // The target rewrote file0 and the donor changed file1 mid-rebuild, so
+        // a fresh measurement matches 18 files; the pre-rebuild selection
+        // measured 19. The report proves the re-measurement actually happened.
         assert_eq!(
             target.files_added + target.files_modified,
-            1,
-            "only the rewritten file is re-embedded"
+            2,
+            "the rewritten target file and the donor-changed file are re-embedded"
         );
         assert_eq!(
-            target.files_unchanged, 19,
-            "the other 19 files come from the donor generation"
+            target.files_unchanged, 18,
+            "the other 18 files come from the donor generation"
         );
         let report = target.seed.as_ref().expect("seed report");
+        assert_eq!(
+            report.files_matched, 18,
+            "the report carries the post-rebuild measurement, not the selection-time one"
+        );
+        assert_eq!(
+            report.divergence_permille, 100,
+            "2 of 20 files re-embed after the donor change"
+        );
         assert_eq!(
             report
                 .donor_root
