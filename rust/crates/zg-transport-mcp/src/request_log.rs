@@ -93,6 +93,7 @@ pub(crate) fn summarize_response(
     let mut freshness = None;
     let mut chars = 0_u64;
     let mut saw_result_line = false;
+    let mut saw_empty_marker = false;
     for block in &result.content {
         if let ContentBlock::Text(text) = block {
             chars += text.text.len() as u64;
@@ -110,6 +111,10 @@ pub(crate) fn summarize_response(
                     && let Some(value) = line.strip_prefix("freshness: ")
                 {
                     freshness = Some(value.trim().to_owned());
+                } else if matches!(line, "No matches." | "No searchable files.") {
+                    // The formatter's empty-search markers: the block count
+                    // would record 1 for a search that found nothing.
+                    saw_empty_marker = true;
                 }
             }
         } else {
@@ -121,6 +126,8 @@ pub(crate) fn summarize_response(
     }
     let count = if saw_result_line {
         Some(result_count)
+    } else if saw_empty_marker {
+        Some(0)
     } else {
         (!result.content.is_empty()).then_some(result.content.len() as u64)
     };
@@ -397,5 +404,112 @@ mod tests {
             captured[2].response_chars,
             "query returned no rows".len() as u64
         );
+    }
+
+    /// A cancelled call still emits exactly one record, with `is_error`
+    /// (issue #114 acceptance). Uses the real request-scoped cancellation
+    /// plumbing (`request::run`) and the same wrapper
+    /// `ZvecGrepMcpServer::call_tool` applies, over a real rmcp client/server
+    /// pair — the JSON-RPC cancellation is delivered by the protocol, not
+    /// simulated.
+    #[test]
+    fn a_cancelled_call_still_emits_one_error_record() {
+        use rmcp::{
+            ClientHandler, RoleServer, ServerHandler, ServiceExt,
+            model::*,
+            service::{PeerRequestOptions, RequestContext},
+        };
+        use std::sync::Arc as StdArc;
+        use tokio::sync::Notify;
+
+        struct CancellingServer {
+            recorder: StdArc<CapturingRecorder>,
+            finished: StdArc<Notify>,
+        }
+
+        impl ServerHandler for CancellingServer {
+            fn get_info(&self) -> ServerInfo {
+                ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+            }
+
+            async fn call_tool(
+                &self,
+                request: CallToolRequestParams,
+                context: RequestContext<RoleServer>,
+            ) -> Result<CallToolResponse, rmcp::ErrorData> {
+                assert_eq!(request.name, "wait");
+                // The same wrapper the real server applies: record the
+                // outcome, whatever it is.
+                let started = Instant::now();
+                let outcome = crate::request::run(&context, |_reporter, signal| async move {
+                    signal.cancelled().await;
+                    Err(zg_engine::EngineError::cancelled("cancelled"))
+                })
+                .await
+                .map_err(|error| rmcp::ErrorData::internal_error(error.message().to_owned(), None))
+                .map(CallToolResponse::Complete);
+                record_tool_call(
+                    Some(&(StdArc::clone(&self.recorder) as StdArc<dyn RequestRecorder>)),
+                    "wait",
+                    None,
+                    None,
+                    started,
+                    &outcome,
+                );
+                self.finished.notify_one();
+                outcome
+            }
+        }
+
+        struct TestClient;
+        impl ClientHandler for TestClient {}
+
+        let recorder = Arc::new(CapturingRecorder::default());
+        let recorder_for_server = Arc::clone(&recorder);
+        let finished = Arc::new(Notify::new());
+        let finished_for_server = Arc::clone(&finished);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let server = CancellingServer {
+                    recorder: recorder_for_server,
+                    finished: finished_for_server,
+                };
+                let (server_io, client_io) = tokio::io::duplex(4096);
+                let task = tokio::spawn(async move {
+                    server
+                        .serve(server_io)
+                        .await
+                        .expect("server")
+                        .waiting()
+                        .await
+                });
+                let client = TestClient.serve(client_io).await.expect("client");
+                let handle = client
+                    .send_cancellable_request(
+                        ClientRequest::CallToolRequest(Request::new(CallToolRequestParams::new(
+                            "wait",
+                        ))),
+                        PeerRequestOptions::no_options(),
+                    )
+                    .await
+                    .expect("request sent");
+                handle
+                    .cancel(Some("test cancellation".into()))
+                    .await
+                    .expect("cancel");
+                // The record is emitted before the (error) response returns,
+                // so the server's completion notification bounds the wait.
+                finished.notified().await;
+                let captured = recorder.0.lock().expect("capture lock").clone();
+                client.cancel().await.expect("close client");
+                task.await.expect("server task").expect("server stop");
+                assert_eq!(captured.len(), 1, "one record for the cancelled call");
+                assert!(captured[0].is_error, "a cancelled call is an error record");
+                assert_eq!(captured[0].tool, "wait");
+                assert_eq!(captured[0].result_count, None);
+            });
     }
 }

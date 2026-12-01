@@ -1049,9 +1049,13 @@ fn tool_calls_land_in_the_rotated_request_log() -> Result<(), Box<dyn Error>> {
 
     let request_log =
         std::fs::read_to_string(home.path().join("daemon").join("logs").join("requests.log"))?;
-    let records: Vec<serde_json::Value> = request_log
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
+    let lines: Vec<&str> = request_log.lines().collect();
+    let records: Vec<serde_json::Value> = lines
+        .iter()
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|error| panic!("malformed request record {line:?}: {error}"))
+        })
         .collect();
     assert_eq!(
         records.len(),

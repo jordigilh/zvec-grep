@@ -246,12 +246,21 @@ fn parse_log(fields: &Map<String, Value>) -> Result<Option<Value>, EngineError> 
         "log",
     )?;
     let mut parsed = Map::new();
-    for (name, minimum) in [("maxBytes", 1_u64), ("keep", 0), ("maxAgeDays", 1)] {
+    for (name, minimum) in [("maxBytes", 1_u64), ("keep", 0)] {
         if let Some(value) = fields.get(name) {
             let number = json_integer_in_range(value, minimum, 9_007_199_254_740_991)
                 .ok_or_else(|| invalid_field(&format!("log.{name}")))?;
             parsed.insert(name.to_owned(), json!(number));
         }
+    }
+    if let Some(value) = fields.get("maxAgeDays") {
+        // Capped far below the generic JSON-safe maximum: the value becomes
+        // `Duration::from_secs(days * 86_400)`, and an unbounded u64 would
+        // overflow that multiplication (a startup panic in debug, a wrapped
+        // window in release). 36_500 days is a century of retention.
+        let days = json_integer_in_range(value, 1, 36_500)
+            .ok_or_else(|| invalid_field("log.maxAgeDays"))?;
+        parsed.insert("maxAgeDays".to_owned(), json!(days));
     }
     if let Some(level) = fields.get("level") {
         if !matches!(level.as_str(), Some("info" | "debug")) {
@@ -879,6 +888,7 @@ mod tests {
             json!({"unknown": true}),
             json!({"maxAgeDays": 0}),
             json!({"maxAgeDays": "30"}),
+            json!({"maxAgeDays": 36_501}),
             json!({"requests": "yes"}),
         ] {
             fs::write(

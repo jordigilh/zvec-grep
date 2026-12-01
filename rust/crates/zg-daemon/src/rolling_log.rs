@@ -161,11 +161,18 @@ impl LogFile {
         }
         // A resident daemon that never fills a file never rotates, so the
         // age window is also re-checked on the append path — at most once
-        // per half window, so the check cannot tax a busy log.
+        // per half window, so the check cannot tax a busy log. The record is
+        // already written by this point: a prune failure is reported as
+        // itself, not as a failed append, and the schedule advances so one
+        // bad directory does not retry on every write.
         let now = SystemTime::now();
         if now >= self.next_prune {
-            prune_backups(&self.path, self.options.keep, self.options.max_age, now)?;
             self.next_prune = now + prune_interval(self.options.max_age);
+            if let Err(error) =
+                prune_backups(&self.path, self.options.keep, self.options.max_age, now)
+            {
+                tracing::warn!(%error, "daemon log age-window prune failed");
+            }
         }
         Ok(())
     }
