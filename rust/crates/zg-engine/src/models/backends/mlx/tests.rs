@@ -365,6 +365,163 @@ async fn cached_minilm_mlx_gpu_matches_cpu() {
     }
 }
 
+/// End-to-end numerics gate for the jina MLX entry (issue #74), unchanged by
+/// the architecture split.
+///
+/// Prerequisites (the artifacts are downloaded into the model cache on first
+/// run; the fixtures are committed):
+/// 1. `ZVEC_GREP_TEST_MODEL_CACHE` points at a model cache containing the
+///    pinned `jinaai/jina-embeddings-v2-base-code` artifacts at revision
+///    `516f4baf13dec4ddddda8631e019b5737c8bc250` (`model.safetensors`,
+///    `tokenizer.json`, `config.json`, `tokenizer_config.json`).
+/// 2. The fp32 ONNX references live in
+///    `benchmarks/mlx-gpu/fixtures/jina_mlx_numerics.json`.
+/// 3. A working MLX Metal device (Apple Silicon, Xcode + Metal Toolchain).
+#[tokio::test]
+#[ignore = "requires ZVEC_GREP_TEST_MODEL_CACHE with the pinned jina MLX artifacts, \
+            ZVEC_GREP_MLX_FIXTURES from jina_mlx_spike.py --dump-fixtures, and a Metal GPU"]
+async fn cached_jina_mlx() {
+    let cache = PathBuf::from(
+        env::var_os("ZVEC_GREP_TEST_MODEL_CACHE")
+            .expect("ZVEC_GREP_TEST_MODEL_CACHE must point at the model cache"),
+    );
+    let fixtures_path = env::var_os("ZVEC_GREP_MLX_FIXTURES").map_or_else(
+        || {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../benchmarks/mlx-gpu/fixtures/jina_mlx_numerics.json")
+        },
+        PathBuf::from,
+    );
+    let model = MlxEmbeddingModel::new(
+        entry(),
+        ModelConfig {
+            cache_dir: Some(cache),
+            ..ModelConfig::default()
+        },
+        ModelComputeRuntime::shared(),
+    )
+    .expect("model");
+    model
+        .prepare(EmbeddingPrepareOptions::default())
+        .await
+        .expect("prepare real MLX model");
+    assert!(
+        matches!(
+            model.device_type().await.expect("worker device"),
+            mlx_rs::DeviceType::Gpu
+        ),
+        "the numerics gate must run on Metal, not a CPU fallback"
+    );
+
+    let fixtures = read_fixtures(&fixtures_path);
+    assert!(
+        !fixtures.ids.is_empty()
+            && fixtures.ids.len() == fixtures.attention_mask.len()
+            && fixtures.ids.len() == fixtures.reference.len(),
+        "fixtures must have the same nonzero number of ids, masks and references"
+    );
+    let expected_inputs = fixtures.ids.len();
+    let sequences = fixtures
+        .ids
+        .iter()
+        .zip(&fixtures.attention_mask)
+        .map(|(ids, mask)| {
+            let length = mask.iter().filter(|&&value| value == 1).count();
+            ids.iter()
+                .take(length)
+                .map(|&id| u32::try_from(id).expect("token id fits u32"))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+
+    let vectors = model
+        .embed_token_ids(sequences)
+        .await
+        .expect("real MLX inference");
+    assert_eq!(vectors.len(), expected_inputs);
+
+    let result = EmbeddingResult {
+        vectors: vectors.clone(),
+        truncated: Vec::new(),
+    };
+    crate::models::spi::validate_result(model.info(), expected_inputs, &result)
+        .expect("validated MLX result");
+
+    for (index, (vector, reference)) in vectors.iter().zip(&fixtures.reference).enumerate() {
+        let cosine = cosine_similarity(vector, reference);
+        println!("input {index}: cosine {cosine:.8}");
+        assert!(
+            cosine >= 0.999,
+            "input {index}: cosine {cosine} below 0.999"
+        );
+    }
+}
+
+/// Metal-vs-CPU parity gate for the jina MLX entry (issue #74), unchanged by
+/// the architecture split.
+#[tokio::test]
+#[ignore = "requires ZVEC_GREP_TEST_MODEL_CACHE with the pinned jina MLX artifacts and a Metal GPU"]
+async fn cached_jina_mlx_gpu_matches_cpu() {
+    let cache_dir = PathBuf::from(
+        env::var_os("ZVEC_GREP_TEST_MODEL_CACHE")
+            .expect("ZVEC_GREP_TEST_MODEL_CACHE must point at the model cache"),
+    );
+    let build = |device: crate::domain::model::Device| {
+        MlxEmbeddingModel::new(
+            entry(),
+            ModelConfig {
+                cache_dir: Some(cache_dir.clone()),
+                device: Some(device),
+                ..ModelConfig::default()
+            },
+            ModelComputeRuntime::shared(),
+        )
+        .expect("model")
+    };
+    let gpu = build(crate::domain::model::Device::Metal);
+    let cpu = build(crate::domain::model::Device::Cpu);
+    for model in [&gpu, &cpu] {
+        model
+            .prepare(EmbeddingPrepareOptions::default())
+            .await
+            .expect("prepare real MLX model");
+    }
+    assert!(
+        matches!(
+            gpu.device_type().await.expect("gpu device"),
+            mlx_rs::DeviceType::Gpu
+        ),
+        "the parity gate must run the GPU model on Metal"
+    );
+    assert!(
+        matches!(
+            cpu.device_type().await.expect("cpu device"),
+            mlx_rs::DeviceType::Cpu
+        ),
+        "the reference model must run on the CPU"
+    );
+
+    let sequences = vec![
+        vec![1, 2345, 678, 2],
+        vec![1, 99, 100, 101, 102, 2],
+        vec![1, 7, 2],
+    ];
+    let gpu_vectors = gpu
+        .embed_token_ids(sequences.clone())
+        .await
+        .expect("gpu inference");
+    let cpu_vectors = cpu.embed_token_ids(sequences).await.expect("cpu inference");
+    assert_eq!(gpu_vectors.len(), cpu_vectors.len());
+    for (index, (gpu_vector, cpu_vector)) in gpu_vectors.iter().zip(&cpu_vectors).enumerate() {
+        let cosine = cosine_similarity(gpu_vector, cpu_vector);
+        println!("input {index}: GPU-vs-CPU cosine {cosine:.8}");
+        assert!(
+            cosine >= 0.9999,
+            "input {index}: Metal and CPU disagree (cosine {cosine})"
+        );
+    }
+}
+
 struct Fixtures {
     ids: Vec<Vec<i64>>,
     attention_mask: Vec<Vec<i64>>,
