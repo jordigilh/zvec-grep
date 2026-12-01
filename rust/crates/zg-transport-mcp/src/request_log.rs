@@ -56,7 +56,11 @@ pub trait RequestRecorder: Send + Sync {
 }
 
 /// Argument fields that carry a call's primary intent, in priority order.
-const PRIMARY_ARG_FIELDS: &[&str] = &["query", "function", "pattern", "command"];
+/// The query-list fields (`queries`, `fts`, `vector`) accept a single string
+/// or an array; arrays are joined with ` | ` so the record stays a string.
+const PRIMARY_ARG_FIELDS: &[&str] = &[
+    "query", "queries", "fts", "vector", "function", "pattern", "command", "source", "target",
+];
 
 /// Extracts the recordable fields from a tool call's arguments. Allocation is
 /// bounded by the argument values themselves; unknown tools record only what
@@ -72,10 +76,19 @@ pub(crate) fn extract_request_fields(
         .and_then(|value| value.as_str())
         .map(str::to_owned);
     let arg = PRIMARY_ARG_FIELDS.iter().find_map(|field| {
-        arguments
-            .get(*field)
-            .and_then(|value| value.as_str())
-            .map(str::to_owned)
+        let value = arguments.get(*field)?;
+        match value {
+            serde_json::Value::String(text) => Some(text.clone()),
+            serde_json::Value::Array(items) => {
+                let joined = items
+                    .iter()
+                    .filter_map(|item| item.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                (!joined.is_empty()).then_some(joined)
+            }
+            _ => None,
+        }
     });
     (root, arg)
 }
@@ -353,6 +366,27 @@ mod tests {
             Instant::now(),
             &ok,
         );
+        // Multi-group searches record their joined query list; the path
+        // tools record their source node.
+        let (root, arg) = extract_request_fields(Some(&arguments(json!({
+            "root": "/repo",
+            "queries": ["workflow discovery", "retry backoff"],
+            "fts": "exact match"
+        }))));
+        assert_eq!(root.as_deref(), Some("/repo"));
+        assert_eq!(
+            arg.as_deref(),
+            Some("workflow discovery | retry backoff"),
+            "the first present query-list field wins, arrays joined"
+        );
+        let (_, arg) = extract_request_fields(Some(&arguments(json!({
+            "root": "/repo", "queries": "single group"
+        }))));
+        assert_eq!(arg.as_deref(), Some("single group"));
+        let (_, arg) = extract_request_fields(Some(&arguments(json!({
+            "root": "/repo", "source": "FunctionA", "target": "FunctionB"
+        }))));
+        assert_eq!(arg.as_deref(), Some("FunctionA"));
         let error: Result<CallToolResponse, rmcp::model::ErrorData> = Err(
             rmcp::model::ErrorData::invalid_params("root is missing", None),
         );

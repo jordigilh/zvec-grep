@@ -151,6 +151,28 @@ impl LogFile {
             self.bytes = file.metadata()?.len();
             self.file = Some(file);
         }
+        // A resident daemon that never fills a file never rotates, so the
+        // age window is re-checked before writing — at most once per half
+        // window, so the check cannot tax a busy log. Two things happen
+        // here: an active file that has gone unwritten for the whole window
+        // (all its records at least that old) is rotated out pre-write, so
+        // the incoming record lands in a fresh file and the aged file —
+        // whose mtime the rename preserves — is immediately expired for the
+        // prune; and expired backups are dropped. Prune failures are
+        // reported as themselves, not as failed appends, and the schedule
+        // advances so one bad directory does not retry on every write.
+        let now = SystemTime::now();
+        if now >= self.next_prune {
+            self.next_prune = now + prune_interval(self.options.max_age);
+            if self.bytes > 0 && self.active_is_aged(now) {
+                self.rotate()?;
+            }
+            if let Err(error) =
+                prune_backups(&self.path, self.options.keep, self.options.max_age, now)
+            {
+                tracing::warn!(%error, "daemon log age-window prune failed");
+            }
+        }
         if self.bytes >= self.options.max_bytes {
             self.rotate()?;
         }
@@ -163,22 +185,19 @@ impl LogFile {
         if self.bytes >= self.options.max_bytes {
             self.rotate()?;
         }
-        // A resident daemon that never fills a file never rotates, so the
-        // age window is also re-checked on the append path — at most once
-        // per half window, so the check cannot tax a busy log. The record is
-        // already written by this point: a prune failure is reported as
-        // itself, not as a failed append, and the schedule advances so one
-        // bad directory does not retry on every write.
-        let now = SystemTime::now();
-        if now >= self.next_prune {
-            self.next_prune = now + prune_interval(self.options.max_age);
-            if let Err(error) =
-                prune_backups(&self.path, self.options.keep, self.options.max_age, now)
-            {
-                tracing::warn!(%error, "daemon log age-window prune failed");
-            }
-        }
         Ok(())
+    }
+
+    /// Whether the active file has gone unwritten for the whole age window.
+    /// The mtime is the moment of its last record, so every record in the
+    /// file is at least this old.
+    fn active_is_aged(&self, now: SystemTime) -> bool {
+        self.file
+            .as_ref()
+            .and_then(|file| file.metadata().ok())
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= self.options.max_age)
     }
 
     fn rotate(&mut self) -> io::Result<()> {
@@ -487,6 +506,49 @@ mod tests {
         assert!(
             !backup_path(&path, 1).exists(),
             "the append-path re-check must shed the expired backup"
+        );
+    }
+
+    #[test]
+    fn an_aged_active_file_is_rotated_out_on_the_next_write() {
+        let home = tempfile::tempdir().expect("home");
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        fs::create_dir_all(path.parent().expect("logs directory")).expect("directory");
+        // An active file last written 40 days ago, well under the size cap:
+        // without the age window it would never rotate, and its clear-text
+        // records would persist indefinitely. The open-time clock is in the
+        // past so the append-path re-check fires on the first write.
+        fs::write(&path, "records from a quiet month\n").expect("aged active log");
+        let aged = SystemTime::now() - Duration::from_hours(24 * 40);
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open active log")
+            .set_modified(aged)
+            .expect("age the active log");
+        let past = SystemTime::now() - Duration::from_hours(24 * 50);
+        let log = RollingLog::open_at(
+            &path,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+            past,
+        )
+        .expect("log");
+        write(&log, "fresh record\n");
+        // The aged content is gone (rotated to .1, whose preserved mtime the
+        // prune immediately expires); the fresh record is the only content.
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "fresh record\n"
+        );
+        assert!(
+            !backup_path(&path, 1).exists(),
+            "the rotated-out aged file must be pruned, not retained"
         );
     }
 

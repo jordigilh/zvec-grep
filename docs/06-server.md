@@ -284,15 +284,14 @@ The daemon additionally writes one JSON line per MCP tool call to
 `~/.zvec-grep/daemon/logs/requests.log` (issue #114), so usage questions —
 which roots are searched, with which query shapes, at what latency — are
 answerable from the product itself. Rotation and retention match the server
-log's size limits and add an age window: backups older than `maxAgeDays`
-(default 30) are dropped when the log opens, on rotation, and on a periodic
-re-check while writing — a long-lived quiet daemon still sheds history, with
-up to half a window of slack (an expired backup is removed within
-`maxAgeDays`/2 of the next write). Under the default limits the daemon's
-whole log footprint (request log plus server log, active files plus
-backups) is about **120 MB or 30 days, whichever binds first**; the
-documented ceiling is 300 MB and exceeding it requires explicitly raising
-`maxBytes` or `keep`.
+log's size limits and add an age window that applies per file: a log file
+that has gone unwritten for `maxAgeDays` (default 30) — meaning every record
+in it is at least that old — is rotated out on the next write or restart,
+with up to half a window of slack; a file that keeps receiving writes is
+bounded by `maxBytes` instead. Under the default limits the daemon's whole
+log footprint (request log plus server log, active files plus backups) is
+about **120 MB or 30 days, whichever binds first**; the documented ceiling
+is 300 MB and exceeding it requires explicitly raising `maxBytes` or `keep`.
 
 Only MCP `tools/call` traffic is recorded. CLI commands that talk to the
 same daemon over its HTTP control endpoint (`zg --server context`, `info`,
@@ -301,10 +300,12 @@ tool-shaped and the daemon's programmatic clients — the usage this log
 exists to answer — are MCP consumers.
 
 Unlike `server.log`, the request log intentionally records the queried root
-and the call's primary argument (`query`, `function`, `pattern`, or `command`)
-in clear: the files are `0600` and local-only, and the text is the data the
-log exists to keep. Set `"requests": false` under `log` in
-`~/.zvec-grep/config.json` to disable the request log entirely.
+and the call's primary argument (`query`, the joined `queries`/`fts`/`vector`
+groups, `function`, `pattern`, `command`, or a path tool's `source`) in
+clear: the files are `0600` and local-only, and the text is the data the log
+exists to keep. Error messages may also echo call input such as paths. Set
+`"requests": false` under `log` in `~/.zvec-grep/config.json` to disable the
+request log entirely.
 
 Record schema (`schema_version` 1):
 
@@ -314,13 +315,13 @@ Record schema (`schema_version` 1):
 | `ts_ms` | Unix epoch milliseconds |
 | `tool` | MCP tool name |
 | `root` | Workspace root, when the tool takes one |
-| `arg` | Primary argument (`query` / `function` / `pattern` / `command`), when present |
+| `arg` | Primary argument (`query`, joined `queries`/`fts`/`vector` groups, `function`, `pattern`, `command`, or a path tool's `source`), when present |
 | `latency_ms` | Server-side execution time |
 | `is_error` | Whether the call failed |
-| `error` | Error message for failed calls |
+| `error` | Error message for failed calls (may echo call input such as paths) |
 | `result_count` | Compact result lines for search-style responses (0 for empty searches), content-block count otherwise; `None` for responses with no result yet. For `zvec_grep_rg` this is 0 for an empty search and 1 otherwise — the match count is not extracted from rg output |
 | `freshness` | Freshness the search tools reported, when present |
-| `response_chars` | Total response content size (0 for responses with no result yet) |
+| `response_chars` | Total response content size in bytes (non-text blocks count as a nominal 64; 0 for responses with no result yet) |
 
 Example queries:
 
