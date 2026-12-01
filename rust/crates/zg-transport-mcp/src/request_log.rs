@@ -44,7 +44,9 @@ pub struct RequestRecord {
     pub result_count: Option<u64>,
     /// Freshness the search tools reported, when present.
     pub freshness: Option<String>,
-    /// Total characters of response content.
+    /// Total response content size in bytes (non-text blocks count a nominal
+    /// 64). The field name predates the bytes clarification; rename at the
+    /// next schema bump.
     pub response_chars: u64,
 }
 
@@ -285,35 +287,43 @@ mod tests {
 
     /// Boundary test against the real formatter: the summarizer's line
     /// heuristics must track `format_search_result`'s actual output, not a
-    /// hand-written approximation of it.
+    /// hand-written approximation of it — across every captured fixture
+    /// case, including the empty-result and multi-group presentations.
     #[test]
     fn the_summarizer_reads_the_real_search_format() {
-        let case = zg_testkit::load_mcp_search_cases(
+        let cases = zg_testkit::load_mcp_search_cases(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../compat/mcp/search-presentation.json"),
         )
-        .expect("captured Node.js MCP fixtures")
-        .remove(0);
-        let result: zg_engine::api::context::ContextResult =
-            serde_json::from_value(case.result).expect("context");
-        let items = result.items.len() as u64;
-        let text = crate::search_format::format_search_result(&result, SearchPreview::Short);
-        let response =
-            CallToolResponse::Complete(CallToolResult::success(vec![ContentBlock::Text(
-                TextContent::new(text),
-            )]));
-        let (count, recorded_freshness, chars) = summarize_response(&response);
-        assert_eq!(
-            count,
-            Some(items),
-            "the summarizer must count the formatter's result lines"
-        );
+        .expect("captured Node.js MCP fixtures");
         assert!(
-            recorded_freshness.as_deref() == Some("fresh")
-                || recorded_freshness.as_deref() == Some("possibly_stale"),
-            "unexpected freshness {recorded_freshness:?}"
+            cases.len() > 1,
+            "the boundary test must cover several cases"
         );
-        assert!(chars > 0);
+        for case in cases {
+            let result: zg_engine::api::context::ContextResult =
+                serde_json::from_value(case.result).expect("context");
+            let items = result.items.len() as u64;
+            let text = crate::search_format::format_search_result(&result, SearchPreview::Short);
+            let response =
+                CallToolResponse::Complete(CallToolResult::success(vec![ContentBlock::Text(
+                    TextContent::new(text),
+                )]));
+            let (count, recorded_freshness, chars) = summarize_response(&response);
+            assert_eq!(
+                count,
+                Some(items),
+                "case {}: the summarizer must count the formatter's result lines",
+                case.id
+            );
+            assert!(
+                recorded_freshness.as_deref() == Some("fresh")
+                    || recorded_freshness.as_deref() == Some("possibly_stale"),
+                "case {}: unexpected freshness {recorded_freshness:?}",
+                case.id
+            );
+            assert!(chars > 0, "case {}", case.id);
+        }
     }
 
     #[derive(Default)]
