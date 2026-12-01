@@ -277,3 +277,56 @@ Successful `GET /healthz` completion events have level `debug` and are omitted
 at the default `info` level. Set `level` to `debug` to include them for diagnostics.
 Unsuccessful health checks and other requests continue to be logged at `info`.
 Each record includes a `level` field alongside the existing event fields.
+
+## Request log
+
+The daemon additionally writes one JSON line per MCP tool call to
+`~/.zvec-grep/daemon/logs/requests.log` (issue #114), so usage questions —
+which roots are searched, with which query shapes, at what latency — are
+answerable from the product itself. Rotation and retention match the server
+log's size limits and add an age window: under the defaults the daemon's
+whole log footprint (request log plus server log) is bounded by **300 MB or
+30 days, whichever binds first**.
+
+Unlike `server.log`, the request log intentionally records the queried root
+and the call's primary argument (`query`, `function`, or `pattern`) in clear:
+the files are `0600` and local-only, and the text is the data the log exists
+to keep. Set `"requests": false` under `log` in `~/.zvec-grep/config.json`
+to disable the request log entirely.
+
+Record schema (`schema_version` 1):
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | Record schema version (currently `1`) |
+| `ts_ms` | Unix epoch milliseconds |
+| `tool` | MCP tool name |
+| `root` | Workspace root, when the tool takes one |
+| `arg` | Primary argument (`query` / `function` / `pattern`), when present |
+| `latency_ms` | Server-side execution time |
+| `is_error` | Whether the call failed |
+| `error` | Error message for failed calls |
+| `result_count` | Compact result lines for search-style responses, content-block count otherwise |
+| `freshness` | Freshness the search tools reported, when present |
+| `response_chars` | Total response content size |
+
+Example queries:
+
+```sh
+# Top query roots in the last 7 days.
+jq -r 'select(.ts_ms > now*1000 - 7*86400*1000) | .root' \
+  ~/.zvec-grep/daemon/logs/requests.log* | sort | uniq -c | sort -rn | head
+
+# Latency percentiles per tool (sqlite3).
+sqlite3 :memory: <<'SQL'
+CREATE TABLE r(line);
+.import '|cat ~/.zvec-grep/daemon/logs/requests.log*' r
+SELECT tool, count(*) calls,
+       round(avg(json_extract(line,'$.latency_ms')),1) avg_ms
+FROM r GROUP BY tool ORDER BY calls DESC;
+SQL
+```
+
+The recorder is observability only: it cannot change a tool call's outcome,
+and a request log that fails to open leaves the daemon serving without
+request records (the failure is logged to `server.log`).

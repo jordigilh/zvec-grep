@@ -1,0 +1,171 @@
+//! The daemon's per-request tool-call log (issue #114).
+//!
+//! [`RequestLog`] implements [`RequestRecorder`] for the MCP server: one
+//! JSONL record per `tools/call`, written through the rotated
+//! [`RollingLog`](crate::rolling_log::RollingLog) so the size and age bounds
+//! apply. A write failure is a `warn!`, never a failed tool call, and an
+//! unopenable log leaves the daemon serving without request records rather
+//! than refusing to start.
+
+use std::{io, path::Path};
+
+use tracing::warn;
+use zg_engine::config::DaemonLogOptions;
+use zg_transport_mcp::{RequestRecord, RequestRecorder};
+
+pub(crate) struct RequestLog {
+    log: crate::rolling_log::RollingLog,
+}
+
+impl RequestLog {
+    /// Opens `daemon/logs/requests.log` with the daemon's rotation bounds.
+    ///
+    /// # Errors
+    /// Returns directory, permission, or file I/O errors.
+    pub(crate) fn open(home: &Path, options: DaemonLogOptions) -> io::Result<Self> {
+        Ok(Self {
+            log: crate::rolling_log::RollingLog::open_named(
+                home,
+                crate::rolling_log::REQUEST_LOG,
+                options,
+            )?,
+        })
+    }
+}
+
+impl RequestRecorder for RequestLog {
+    fn record(&self, record: &RequestRecord) {
+        let mut line = match serde_json::to_string(record) {
+            Ok(line) => line,
+            Err(error) => {
+                warn!(%error, "unable to serialize the daemon request record");
+                return;
+            }
+        };
+        line.push('\n');
+        if let Err(error) = self.log.append(line.as_bytes()) {
+            warn!(%error, "unable to append the daemon request record");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(tool: &str, arg: &str) -> RequestRecord {
+        RequestRecord {
+            schema_version: zg_transport_mcp::REQUEST_RECORD_SCHEMA_VERSION,
+            ts_ms: 1_768_000_000_000,
+            tool: tool.to_owned(),
+            root: Some("/repo".to_owned()),
+            arg: Some(arg.to_owned()),
+            latency_ms: 12,
+            is_error: false,
+            error: None,
+            result_count: Some(3),
+            freshness: Some("fresh".to_owned()),
+            response_chars: 2048,
+        }
+    }
+
+    #[test]
+    fn records_are_queryable_jsonl_lines() {
+        let home = tempfile::tempdir().expect("home");
+        let log = RequestLog::open(home.path(), DaemonLogOptions::default()).expect("log");
+        log.record(&record("zvec_grep_search", "workflow discovery"));
+        log.record(&record("zvec_grep_rg", "TODO"));
+        let path = home
+            .path()
+            .join("daemon")
+            .join("logs")
+            .join(crate::rolling_log::REQUEST_LOG);
+        let text = std::fs::read_to_string(path).expect("request log");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let first: serde_json::Value = serde_json::from_str(lines[0]).expect("jsonl record");
+        assert_eq!(first["tool"], "zvec_grep_search");
+        assert_eq!(first["arg"], "workflow discovery");
+        assert_eq!(first["root"], "/repo");
+        assert_eq!(first["result_count"], 3);
+        assert_eq!(first["freshness"], "fresh");
+        assert_eq!(first["schema_version"], 1);
+        assert_eq!(first["ts_ms"], 1_768_000_000_000_i64);
+        // The documented example query stays working: distinct roots by call.
+        let roots: std::collections::HashSet<String> = lines
+            .iter()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|value| value["root"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(roots, std::collections::HashSet::from(["/repo".to_owned()]));
+    }
+
+    #[test]
+    fn rotation_keeps_records_complete() {
+        let home = tempfile::tempdir().expect("home");
+        let log = RequestLog::open(
+            home.path(),
+            DaemonLogOptions {
+                // Two records per file.
+                max_bytes: record("t", "q").to_json_len() as u64 * 2 + 2,
+                keep: 2,
+                debug: false,
+                max_age: std::time::Duration::from_secs(3600),
+                requests: true,
+            },
+        )
+        .expect("log");
+        for index in 0..5 {
+            log.record(&record("zvec_grep_search", &format!("query {index}")));
+        }
+        let directory = home.path().join("daemon").join("logs");
+        let active = std::fs::read_to_string(directory.join(crate::rolling_log::REQUEST_LOG))
+            .expect("active log");
+        let backup = std::fs::read_to_string(
+            directory.join(format!("{}.1", crate::rolling_log::REQUEST_LOG)),
+        )
+        .expect("rotated log");
+        // Every line in every file is a complete JSON record: rotation
+        // happens between records, never inside one.
+        for text in [&active, &backup] {
+            for line in text.lines() {
+                assert!(serde_json::from_str::<serde_json::Value>(line).is_ok());
+            }
+        }
+        assert!(active.contains("query 4"));
+        assert!(backup.contains("query 3"));
+    }
+
+    /// Serde length of one record, so the rotation test can size files in
+    /// whole records.
+    trait ToJsonLen {
+        fn to_json_len(&self) -> usize;
+    }
+    impl ToJsonLen for RequestRecord {
+        fn to_json_len(&self) -> usize {
+            serde_json::to_string(self).expect("serialize record").len() + 1
+        }
+    }
+
+    #[test]
+    fn a_status_call_without_arguments_still_records() {
+        let mut bare = record("zvec_grep_server_status", "");
+        bare.arg = None;
+        bare.root = None;
+        bare.latency_ms = 0;
+        let home = tempfile::tempdir().expect("home");
+        let log = RequestLog::open(home.path(), DaemonLogOptions::default()).expect("log");
+        log.record(&bare);
+        let path = home
+            .path()
+            .join("daemon")
+            .join("logs")
+            .join(crate::rolling_log::REQUEST_LOG);
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("request log"))
+                .expect("jsonl record");
+        assert_eq!(value["tool"], "zvec_grep_server_status");
+        assert!(value["arg"].is_null());
+        assert!(value["root"].is_null());
+    }
+}

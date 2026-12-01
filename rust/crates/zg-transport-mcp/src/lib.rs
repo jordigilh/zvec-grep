@@ -5,8 +5,11 @@
 
 mod consent;
 mod request;
+mod request_log;
 mod rg_format;
 mod search_format;
+
+pub use request_log::{REQUEST_RECORD_SCHEMA_VERSION, RequestRecord, RequestRecorder};
 
 pub use search_format::SearchPreview;
 
@@ -284,6 +287,9 @@ pub struct ZvecGrepMcpServer {
     codegraph_cache: Arc<CodeGraphIndexCache>,
     router: ToolRouter<Self>,
     consent_state: Arc<consent::ContinuationState>,
+    /// Per-request recorder (issue #114): the daemon installs a rotated
+    /// JSONL writer; direct servers run without one.
+    request_recorder: Option<Arc<dyn RequestRecorder>>,
 }
 
 #[derive(Default)]
@@ -373,7 +379,71 @@ impl ZvecGrepMcpServer {
             codegraph_cache: Arc::new(CodeGraphIndexCache::default()),
             router,
             consent_state: Arc::new(consent::ContinuationState::default()),
+            request_recorder: None,
         }
+    }
+
+    /// Installs a per-request recorder (issue #114). The recorder is
+    /// observability only: it never changes a call's outcome.
+    #[must_use]
+    pub fn with_request_recorder(mut self, recorder: Arc<dyn RequestRecorder>) -> Self {
+        self.request_recorder = Some(recorder);
+        self
+    }
+
+    /// The tool-call body behind the recording wrapper: argument validation,
+    /// consent gating, then routing.
+    async fn call_tool_validated(
+        &self,
+        request: CallToolRequestParams,
+        mut context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        if let Some(arguments) = &request.arguments {
+            for (field, value) in arguments {
+                if value.is_null()
+                    && !(request.name == "zvec_grep_index"
+                        && matches!(field.as_str(), "maxDepth" | "maxFileSizeBytes"))
+                {
+                    return Err(ErrorData::invalid_params(
+                        format!("{field} cannot be null; omit the field to use its default"),
+                        None,
+                    ));
+                }
+                if request.name == "zvec_grep_search"
+                    && matches!(
+                        field.as_str(),
+                        "hidden"
+                            | "noIgnore"
+                            | "ignoreFiles"
+                            | "maxDepth"
+                            | "maxFileSizeBytes"
+                            | "follow"
+                    )
+                {
+                    return Err(ErrorData::invalid_params(
+                        format!(
+                            "{field} configures scanning; use zvec_grep_index to change the indexed scope"
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
+        if self
+            .router
+            .list_all()
+            .iter()
+            .any(|tool| tool.name == request.name)
+        {
+            match self.consent_state.prepare(&request, &mut context) {
+                Ok(Some(result)) => return Ok(result),
+                Ok(None) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.router
+            .call(ToolCallContext::new(self, request, context))
+            .await
     }
 
     async fn codegraph_index(
@@ -993,54 +1063,23 @@ impl ServerHandler for ZvecGrepMcpServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        mut context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if let Some(arguments) = &request.arguments {
-            for (field, value) in arguments {
-                if value.is_null()
-                    && !(request.name == "zvec_grep_index"
-                        && matches!(field.as_str(), "maxDepth" | "maxFileSizeBytes"))
-                {
-                    return Err(ErrorData::invalid_params(
-                        format!("{field} cannot be null; omit the field to use its default"),
-                        None,
-                    ));
-                }
-                if request.name == "zvec_grep_search"
-                    && matches!(
-                        field.as_str(),
-                        "hidden"
-                            | "noIgnore"
-                            | "ignoreFiles"
-                            | "maxDepth"
-                            | "maxFileSizeBytes"
-                            | "follow"
-                    )
-                {
-                    return Err(ErrorData::invalid_params(
-                        format!(
-                            "{field} configures scanning; use zvec_grep_index to change the indexed scope"
-                        ),
-                        None,
-                    ));
-                }
-            }
-        }
-        if self
-            .router
-            .list_all()
-            .iter()
-            .any(|tool| tool.name == request.name)
-        {
-            match self.consent_state.prepare(&request, &mut context) {
-                Ok(Some(result)) => return Ok(result),
-                Ok(None) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        self.router
-            .call(ToolCallContext::new(self, request, context))
-            .await
+        // One record per call (issue #114): argument validation failures are
+        // recorded too, so misconfigured clients are visible in the log. The
+        // recorder cannot change the outcome.
+        let started = std::time::Instant::now();
+        let name = request.name.clone();
+        let record_arguments = request.arguments.clone();
+        let outcome = self.call_tool_validated(request, context).await;
+        request_log::record_tool_call(
+            self.request_recorder.as_ref(),
+            &name,
+            record_arguments.as_ref(),
+            started,
+            &outcome,
+        );
+        outcome
     }
 
     fn discover(

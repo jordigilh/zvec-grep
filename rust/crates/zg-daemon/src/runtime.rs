@@ -84,6 +84,42 @@ fn session_manager() -> Arc<crate::mcp_sessions::BoundedSessionManager> {
     Arc::new(sessions)
 }
 
+/// Builds the MCP server with the request recorder installed (issue #114).
+/// Kept out of `run_server` so the lifecycle function stays under the
+/// project's line-count lint.
+fn mcp_server(
+    config: &ServerConfig,
+    engine: &Arc<ZvecGrep>,
+    status: Arc<dyn ServerStatusProvider>,
+    index_operations: Arc<dyn IndexOperationProvider>,
+) -> ZvecGrepMcpServer {
+    let server = match config.mcp_toolset.unwrap_or_default() {
+        McpToolset::Agent => {
+            ZvecGrepMcpServer::agent_with_index_operations(Arc::clone(engine), index_operations)
+        }
+        McpToolset::Full => ZvecGrepMcpServer::full_with_index_operations(
+            Arc::clone(engine),
+            status,
+            index_operations,
+        ),
+    };
+    // One queryable record per tool call, through the same rotation bounds
+    // as the tracing log. A log that cannot open leaves the daemon serving
+    // without request records — observability must not gate availability —
+    // but the failure is loud in the server log.
+    let log_options = zg_engine::config::daemon_log_options().unwrap_or_default();
+    if !log_options.requests {
+        return server;
+    }
+    match crate::request_log::RequestLog::open(&config.home, log_options) {
+        Ok(request_log) => server.with_request_recorder(Arc::new(request_log)),
+        Err(error) => {
+            warn!(%error, "daemon request log unavailable; tool calls are not recorded");
+            server
+        }
+    }
+}
+
 pub(crate) async fn run_server(
     config: ServerConfig,
     engine: Arc<ZvecGrep>,
@@ -120,16 +156,7 @@ pub(crate) async fn run_server(
         engine: Arc::clone(&engine),
     });
     let index_operations: Arc<dyn IndexOperationProvider> = Arc::new(runtimes.clone());
-    let mcp_server = match config.mcp_toolset.unwrap_or_default() {
-        McpToolset::Agent => {
-            ZvecGrepMcpServer::agent_with_index_operations(Arc::clone(&engine), index_operations)
-        }
-        McpToolset::Full => ZvecGrepMcpServer::full_with_index_operations(
-            Arc::clone(&engine),
-            status,
-            index_operations,
-        ),
-    };
+    let mcp_server = mcp_server(&config, &engine, status, index_operations);
     let mcp_config = StreamableHttpServerConfig::default()
         .with_cancellation_token(shutdown.child_token())
         .with_allowed_hosts([

@@ -1,13 +1,27 @@
-//! Size-based log rotation for the resident daemon's tracing output.
+//! Size- and age-based log rotation for the resident daemon's output.
+//!
+//! One rotation mechanism serves both daemon logs: the tracing `server.log`
+//! and the per-request `requests.log` (issue #114). Rotation is bounded by
+//! the configured size (`max_bytes` per file, `keep` backups) and by age
+//! (`max_age`): a backup older than the window is deleted on open and on
+//! rotation, so a quiet daemon still sheds history and the total footprint
+//! stays within "300 MB or 30 days, whichever binds first" under the default
+//! limits.
 
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
 };
 
 use zg_engine::config::DaemonLogOptions;
+
+/// Name of the daemon's tracing log.
+pub const SERVER_LOG: &str = "server.log";
+/// Name of the daemon's per-request tool-call log (issue #114).
+pub const REQUEST_LOG: &str = "requests.log";
 
 #[derive(Clone)]
 pub struct RollingLog(Arc<Mutex<LogFile>>);
@@ -20,31 +34,70 @@ struct LogFile {
 }
 
 impl RollingLog {
-    /// Opens the active log and removes backups beyond the configured retention.
+    /// Opens the daemon's tracing log (`daemon/logs/server.log`).
+    ///
     /// # Errors
     /// Returns directory, permission, or file I/O errors.
     pub fn open(home: &Path, options: DaemonLogOptions) -> io::Result<Self> {
+        Self::open_named(home, SERVER_LOG, options)
+    }
+
+    /// Opens a named log under `daemon/logs/`, pruning backups beyond the
+    /// configured size retention and age window.
+    ///
+    /// # Errors
+    /// Returns directory, permission, or file I/O errors.
+    pub fn open_named(home: &Path, name: &str, options: DaemonLogOptions) -> io::Result<Self> {
         let directory = home.join("daemon").join("logs");
         fs::create_dir_all(&directory)?;
         private_directory(&directory)?;
-        let path = directory.join("server.log");
-        prune_backups(&path, options.keep)?;
-        let file = open_active(&path)?;
+        let path = directory.join(name);
+        Self::open_at(&path, options, SystemTime::now())
+    }
+
+    /// Opens a log at an exact path with an injectable clock, so the
+    /// age-window behavior is testable deterministically.
+    fn open_at(path: &Path, options: DaemonLogOptions, now: SystemTime) -> io::Result<Self> {
+        prune_backups(path, options.keep, options.max_age, now)?;
+        let file = open_active(path)?;
         let bytes = file.metadata()?.len();
         Ok(Self(Arc::new(Mutex::new(LogFile {
-            path,
+            path: path.to_owned(),
             file: Some(file),
             bytes,
             options,
         }))))
     }
 
-    /// Creates a writer buffering one complete tracing event before rotation.
+    /// Creates a writer buffering one complete record before rotation, so a
+    /// rotated file never ends mid-record.
     #[must_use]
     pub fn writer(&self) -> LogWriter {
         LogWriter {
             log: self.clone(),
             buffer: Vec::new(),
+        }
+    }
+
+    /// Appends one complete record. The record is buffered by the writer and
+    /// flushed as a unit; see [`LogWriter`].
+    ///
+    /// # Errors
+    /// Returns I/O errors from writing or rotating.
+    pub fn append(&self, record: &[u8]) -> io::Result<()> {
+        let mut log = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("daemon log lock poisoned"))?;
+        log.write_record(record)
+    }
+
+    /// Path of the active log file.
+    #[must_use]
+    pub fn path(&self) -> PathBuf {
+        match self.0.lock() {
+            Ok(log) => log.path.clone(),
+            Err(poisoned) => poisoned.into_inner().path.clone(),
         }
     }
 }
@@ -64,14 +117,8 @@ impl Write for LogWriter {
         if self.buffer.is_empty() {
             return Ok(());
         }
-        let mut log = self
-            .log
-            .0
-            .lock()
-            .map_err(|_| io::Error::other("daemon log lock poisoned"))?;
-        log.write_record(&self.buffer)?;
-        self.buffer.clear();
-        Ok(())
+        let record = std::mem::take(&mut self.buffer);
+        self.log.append(&record)
     }
 }
 
@@ -105,6 +152,7 @@ impl LogFile {
 
     fn rotate(&mut self) -> io::Result<()> {
         self.file.take();
+        let now = SystemTime::now();
         let rotation = (|| -> io::Result<()> {
             if self.options.keep == 0 {
                 fs::remove_file(&self.path)?;
@@ -123,7 +171,7 @@ impl LogFile {
                 }
                 fs::rename(&self.path, backup_path(&self.path, 1))?;
             }
-            Ok(())
+            prune_backups(&self.path, self.options.keep, self.options.max_age, now)
         })();
         let reopened = open_active(&self.path).and_then(|file| {
             self.bytes = file.metadata()?.len();
@@ -144,7 +192,7 @@ fn numbered_backups(path: &Path) -> io::Result<Vec<u64>> {
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let Some(suffix) = name.strip_prefix("server.log.") else {
+        let Some(suffix) = name.strip_prefix(&backup_prefix(path)) else {
             continue;
         };
         if !suffix
@@ -162,14 +210,33 @@ fn numbered_backups(path: &Path) -> io::Result<Vec<u64>> {
     Ok(backups)
 }
 
-fn backup_path(path: &Path, index: u64) -> PathBuf {
-    path.with_file_name(format!("server.log.{index}"))
+fn backup_prefix(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("server.log");
+    format!("{name}.")
 }
 
-fn prune_backups(path: &Path, keep: u64) -> io::Result<()> {
+fn backup_path(path: &Path, index: u64) -> PathBuf {
+    path.with_file_name(format!("{}{index}", backup_prefix(path)))
+}
+
+/// Drops backups beyond the size retention and outside the age window. The
+/// age check uses the backup's modification time — the moment it stopped
+/// being written — so an old backup of a busy log still ages out once the
+/// window passes.
+fn prune_backups(path: &Path, keep: u64, max_age: Duration, now: SystemTime) -> io::Result<()> {
     for index in numbered_backups(path)? {
-        if index > keep {
-            fs::remove_file(backup_path(path, index))?;
+        let backup = backup_path(path, index);
+        let expired = index > keep
+            || fs::metadata(&backup)
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age >= max_age);
+        if expired {
+            fs::remove_file(backup)?;
         }
     }
     Ok(())
@@ -205,13 +272,16 @@ mod tests {
             max_bytes,
             keep,
             debug: false,
+            max_age: DAEMON_TEST_MAX_AGE,
+            requests: true,
         }
     }
 
+    /// A window no record can outlive in tests unless injected.
+    const DAEMON_TEST_MAX_AGE: Duration = Duration::from_secs(3600);
+
     fn write(log: &RollingLog, record: &str) {
-        let mut writer = log.writer();
-        writer.write_all(record.as_bytes()).expect("buffer record");
-        writer.flush().expect("write record");
+        log.append(record.as_bytes()).expect("write record");
     }
 
     #[test]
@@ -276,7 +346,89 @@ mod tests {
         let log = RollingLog::open(home.path(), options(1, 0)).expect("log");
         write(&log, "old\n");
         let path = home.path().join("daemon").join("logs").join("server.log");
-        assert_eq!(fs::read(&path).expect("active"), b"");
+        assert_eq!(fs::read(&path).expect("active log"), b"");
         assert!(!backup_path(&path, 1).exists());
+    }
+
+    #[test]
+    fn a_named_log_lives_beside_the_server_log() {
+        let home = tempfile::tempdir().expect("home");
+        let log = RollingLog::open_named(home.path(), REQUEST_LOG, options(1024, 2)).expect("log");
+        write(&log, "{\"tool\":\"search\"}\n");
+        let directory = home.path().join("daemon").join("logs");
+        assert_eq!(
+            fs::read_to_string(directory.join(REQUEST_LOG)).expect("request log"),
+            "{\"tool\":\"search\"}\n"
+        );
+        assert!(!directory.join(SERVER_LOG).exists());
+        assert_eq!(log.path(), directory.join(REQUEST_LOG));
+    }
+
+    #[test]
+    fn backups_outside_the_age_window_are_pruned_on_open() {
+        let home = tempfile::tempdir().expect("home");
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        fs::create_dir_all(path.parent().expect("logs directory")).expect("directory");
+        // A backup written "two days ago" (injected clock), inside the size
+        // retention but outside a one-hour window.
+        fs::write(backup_path(&path, 1), "aged\n").expect("aged backup");
+        fs::write(backup_path(&path, 2), "fresh\n").expect("fresh backup");
+        let old = SystemTime::now() - Duration::from_hours(48);
+        fs::OpenOptions::new()
+            .append(true)
+            .open(backup_path(&path, 1))
+            .expect("open aged backup")
+            .set_modified(old)
+            .expect("age the backup");
+
+        let window = Duration::from_secs(3600);
+        let opened = RollingLog::open_at(
+            &path,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: window,
+                requests: true,
+            },
+            // The injected "now" is one hour after the fresh backup was
+            // written and long after the aged one.
+            SystemTime::now(),
+        )
+        .expect("log");
+        assert!(
+            !backup_path(&path, 1).exists(),
+            "the aged backup must be pruned inside the window"
+        );
+        assert!(
+            backup_path(&path, 2).exists(),
+            "the fresh backup must survive the window"
+        );
+        drop(opened);
+    }
+
+    #[test]
+    fn the_age_window_never_drops_the_active_log() {
+        let home = tempfile::tempdir().expect("home");
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        fs::create_dir_all(path.parent().expect("logs directory")).expect("directory");
+        fs::write(&path, "active record\n").expect("active log");
+        let stale = SystemTime::now() - Duration::from_hours(240);
+        RollingLog::open_at(
+            &path,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_secs(3600),
+                requests: true,
+            },
+            stale,
+        )
+        .expect("log opens even when the active file predates the window");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "active record\n"
+        );
     }
 }

@@ -1,0 +1,357 @@
+//! Per-request tool-call records (issue #114).
+//!
+//! Every MCP `tools/call` that reaches [`super::ZvecGrepMcpServer::call_tool`]
+//! produces one [`RequestRecord`] handed to the installed
+//! [`RequestRecorder`]. The daemon installs a JSONL writer backed by the
+//! rotated request log; direct (stdio) servers run without a recorder. The
+//! recorder is observability only: it must never change the outcome of a
+//! call, so implementations swallow their own failures and the hook itself
+//! stays out of the response path's error handling.
+//!
+//! The record schema is stable and queryable (`sqlite3`/`duckdb`/`jq`):
+//! `ts_ms` is Unix epoch milliseconds, `result_count` counts the compact
+//! search-result lines (or content blocks), and `freshness` is the value the
+//! search tools report in their text response.
+
+use std::{sync::Arc, time::Instant};
+
+use rmcp::model::{CallToolResponse, ContentBlock, JsonObject};
+use serde::Serialize;
+
+/// Current record schema version. Bump on any field change and document the
+/// migration in the daemon request-log docs.
+pub const REQUEST_RECORD_SCHEMA_VERSION: u8 = 1;
+
+/// One completed (or failed) MCP tool call.
+#[derive(Clone, Debug, Serialize)]
+pub struct RequestRecord {
+    pub schema_version: u8,
+    /// Unix epoch milliseconds.
+    pub ts_ms: u64,
+    pub tool: String,
+    /// Workspace root the call targeted, when the tool takes one.
+    pub root: Option<String>,
+    /// Primary positional argument (`query`, `function`, `pattern`, ...),
+    /// when the tool takes one.
+    pub arg: Option<String>,
+    pub latency_ms: u64,
+    pub is_error: bool,
+    /// Error message for failed calls (`is_error`).
+    pub error: Option<String>,
+    /// Compact result lines for search-style responses, content-block count
+    /// otherwise; `None` when the response carries no result yet (elicitation
+    /// or task responses).
+    pub result_count: Option<u64>,
+    /// Freshness the search tools reported, when present.
+    pub freshness: Option<String>,
+    /// Total characters of response content.
+    pub response_chars: u64,
+}
+
+/// Sink for [`RequestRecord`]s. Implementations must not panic and must not
+/// block the caller: the daemon's writer buffers through a mutex-guarded
+/// append of one pre-serialized line.
+pub trait RequestRecorder: Send + Sync {
+    fn record(&self, record: &RequestRecord);
+}
+
+/// Argument fields that carry a call's primary intent, in priority order.
+const PRIMARY_ARG_FIELDS: &[&str] = &["query", "function", "pattern", "command"];
+
+/// Extracts the recordable fields from a tool call's arguments. Allocation is
+/// bounded by the argument values themselves; unknown tools record only what
+/// they share.
+pub(crate) fn extract_request_fields(
+    arguments: Option<&JsonObject>,
+) -> (Option<String>, Option<String>) {
+    let Some(arguments) = arguments else {
+        return (None, None);
+    };
+    let root = arguments
+        .get("root")
+        .and_then(|value| value.as_str())
+        .map(str::to_owned);
+    let arg = PRIMARY_ARG_FIELDS.iter().find_map(|field| {
+        arguments
+            .get(*field)
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+    });
+    (root, arg)
+}
+
+/// Summarizes a completed tool response: compact result lines (or block
+/// count), reported freshness, and total content size.
+pub(crate) fn summarize_response(
+    response: &CallToolResponse,
+) -> (Option<u64>, Option<String>, u64) {
+    let rmcp::model::CallToolResponse::Complete(result) = response else {
+        // Elicitation and task responses carry no result yet.
+        return (None, None, 0);
+    };
+    let mut result_count = 0_u64;
+    let mut freshness = None;
+    let mut chars = 0_u64;
+    let mut saw_result_line = false;
+    for block in &result.content {
+        if let ContentBlock::Text(text) = block {
+            chars += text.text.len() as u64;
+            for line in text.text.lines() {
+                if let Some(rest) = line.strip_prefix('#') {
+                    // Compact search results are `#N ... matchedBy=...`; the
+                    // `matchedBy` marker keeps markdown-style headings out.
+                    if rest.starts_with(|character: char| character.is_ascii_digit())
+                        && rest.contains("matchedBy=")
+                    {
+                        saw_result_line = true;
+                        result_count += 1;
+                    }
+                } else if freshness.is_none()
+                    && let Some(value) = line.strip_prefix("freshness: ")
+                {
+                    freshness = Some(value.trim().to_owned());
+                }
+            }
+        } else {
+            // Non-text blocks (images, resources) are counted by a nominal
+            // size; only their presence matters for the usage questions the
+            // log answers.
+            chars += NON_TEXT_BLOCK_NOMINAL_CHARS;
+        }
+    }
+    let count = if saw_result_line {
+        Some(result_count)
+    } else {
+        (!result.content.is_empty()).then_some(result.content.len() as u64)
+    };
+    (count, freshness, chars)
+}
+
+/// Nominal size credited to a non-text content block in `response_chars`.
+const NON_TEXT_BLOCK_NOMINAL_CHARS: u64 = 64;
+
+/// Wraps one tool execution with recording. The recorder's failure is not
+/// the caller's failure: a panicking or erroring recorder is a `warn!`, and
+/// the tool result passes through untouched.
+pub(crate) fn record_tool_call(
+    recorder: Option<&Arc<dyn RequestRecorder>>,
+    tool: &str,
+    arguments: Option<&JsonObject>,
+    started: Instant,
+    outcome: &Result<CallToolResponse, rmcp::model::ErrorData>,
+) {
+    let Some(recorder) = recorder else {
+        return;
+    };
+    let (root, arg) = extract_request_fields(arguments);
+    let (result_count, freshness, response_chars, is_error, error) = match outcome {
+        Ok(response) => {
+            let (count, freshness, chars) = summarize_response(response);
+            let is_error = match response {
+                rmcp::model::CallToolResponse::Complete(result) => result.is_error == Some(true),
+                _ => false,
+            };
+            (count, freshness, chars, is_error, None)
+        }
+        Err(error) => (None, None, 0, true, Some(error.message.to_string())),
+    };
+    let record = RequestRecord {
+        schema_version: REQUEST_RECORD_SCHEMA_VERSION,
+        ts_ms: unix_millis(),
+        tool: tool.to_owned(),
+        root,
+        arg,
+        latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        is_error,
+        error,
+        result_count,
+        freshness,
+        response_chars,
+    };
+    // The hook must never take the call down with it.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        recorder.record(&record);
+    }));
+    if result.is_err() {
+        tracing::warn!(tool, "request recorder panicked; record dropped");
+    }
+}
+
+/// Unix epoch milliseconds without a time-formatting dependency: `sqlite3`
+/// renders it via `datetime(ts_ms/1000, 'unixepoch')`.
+fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmcp::model::{CallToolResult, TextContent};
+    use serde_json::json;
+
+    fn arguments(value: serde_json::Value) -> JsonObject {
+        serde_json::from_value(value).expect("tool arguments")
+    }
+
+    #[test]
+    fn extracts_root_and_the_primary_argument_in_priority_order() {
+        let (root, arg) = extract_request_fields(Some(&arguments(json!({
+            "root": "/repo",
+            "query": "workflow discovery",
+            "limit": 10
+        }))));
+        assert_eq!(root.as_deref(), Some("/repo"));
+        assert_eq!(arg.as_deref(), Some("workflow discovery"));
+
+        let (root, arg) = extract_request_fields(Some(&arguments(json!({
+            "root": "/repo",
+            "function": "SelfCorrectSelection",
+            "depth": 2
+        }))));
+        assert_eq!(root.as_deref(), Some("/repo"));
+        assert_eq!(arg.as_deref(), Some("SelfCorrectSelection"));
+
+        let (root, arg) = extract_request_fields(Some(&arguments(json!({}))));
+        assert_eq!(root, None);
+        assert_eq!(arg, None);
+
+        assert_eq!(extract_request_fields(None), (None, None));
+    }
+
+    #[test]
+    fn summarizes_search_results_freshness_and_size() {
+        let response = CallToolResponse::Complete(CallToolResult::success(vec![
+            ContentBlock::Text(TextContent::new(
+                "freshness: fresh\nresults: served_from_current_index\n\
+                               #1 [g1] matchedBy=fts+vector src/a.go:1-2\n\
+                               #2 [g1] matchedBy=vector src/b.go:3-4\n",
+            )),
+            ContentBlock::Text(TextContent::new("auditor notes")),
+        ]));
+        let (count, freshness, chars) = summarize_response(&response);
+        assert_eq!(count, Some(2));
+        assert_eq!(freshness.as_deref(), Some("fresh"));
+        assert_eq!(
+            chars,
+            ("freshness: fresh\nresults: served_from_current_index\n\
+               #1 [g1] matchedBy=fts+vector src/a.go:1-2\n\
+               #2 [g1] matchedBy=vector src/b.go:3-4\n"
+                .len()
+                + "auditor notes".len()) as u64
+        );
+    }
+
+    #[test]
+    fn non_search_text_counts_content_blocks_instead_of_lines() {
+        let response =
+            CallToolResponse::Complete(CallToolResult::success(vec![ContentBlock::Text(
+                TextContent::new("{\"callers\": []}"),
+            )]));
+        let (count, freshness, _) = summarize_response(&response);
+        assert_eq!(count, Some(1));
+        assert_eq!(freshness, None);
+    }
+
+    #[test]
+    fn empty_and_non_complete_responses_carry_no_result_count() {
+        let empty = CallToolResponse::Complete(CallToolResult::default());
+        assert_eq!(summarize_response(&empty).0, None);
+    }
+
+    #[derive(Default)]
+    struct PanickingRecorder;
+    impl RequestRecorder for PanickingRecorder {
+        fn record(&self, _record: &RequestRecord) {
+            panic!("recorder is broken");
+        }
+    }
+
+    #[derive(Default)]
+    struct CapturingRecorder(std::sync::Mutex<Vec<RequestRecord>>);
+    impl RequestRecorder for CapturingRecorder {
+        fn record(&self, record: &RequestRecord) {
+            self.0.lock().expect("capture lock").push(record.clone());
+        }
+    }
+
+    #[test]
+    fn a_panicking_recorder_never_fails_the_call() {
+        let recorder: Arc<dyn RequestRecorder> = Arc::new(PanickingRecorder);
+        let ok: Result<CallToolResponse, rmcp::model::ErrorData> =
+            Ok(CallToolResponse::Complete(CallToolResult::default()));
+        record_tool_call(
+            Some(&recorder),
+            "zvec_grep_search",
+            None,
+            Instant::now(),
+            &ok,
+        );
+    }
+
+    #[test]
+    fn records_success_and_error_outcomes_with_latency() {
+        let recorder = Arc::new(CapturingRecorder::default());
+        let ok: Result<CallToolResponse, rmcp::model::ErrorData> =
+            Ok(CallToolResponse::Complete(CallToolResult::success(vec![
+                ContentBlock::Text(TextContent::new(
+                    "freshness: stale\n#1 matchedBy=fts src/x.go:1\n",
+                )),
+            ])));
+        record_tool_call(
+            Some(&(Arc::clone(&recorder) as Arc<dyn RequestRecorder>)),
+            "zvec_grep_search",
+            Some(&arguments(json!({"root": "/repo", "query": "q"}))),
+            Instant::now(),
+            &ok,
+        );
+        let error: Result<CallToolResponse, rmcp::model::ErrorData> = Err(
+            rmcp::model::ErrorData::invalid_params("root is missing", None),
+        );
+        record_tool_call(
+            Some(&(Arc::clone(&recorder) as Arc<dyn RequestRecorder>)),
+            "zvec_grep_search",
+            None,
+            Instant::now(),
+            &error,
+        );
+        // A tool-level error (valid call, failed execution) is recorded as an
+        // error outcome too, distinct from a protocol error only by the
+        // presence of response content.
+        let tool_error: Result<CallToolResponse, rmcp::model::ErrorData> =
+            Ok(CallToolResponse::Complete(CallToolResult::error(vec![
+                ContentBlock::Text(TextContent::new("query returned no rows")),
+            ])));
+        record_tool_call(
+            Some(&(Arc::clone(&recorder) as Arc<dyn RequestRecorder>)),
+            "zvec_grep_search",
+            Some(&arguments(json!({"root": "/repo", "query": "empty"}))),
+            Instant::now(),
+            &tool_error,
+        );
+        let captured = recorder.0.lock().expect("capture lock");
+        assert_eq!(captured.len(), 3);
+
+        assert_eq!(captured[0].tool, "zvec_grep_search");
+        assert_eq!(captured[0].root.as_deref(), Some("/repo"));
+        assert_eq!(captured[0].arg.as_deref(), Some("q"));
+        assert!(!captured[0].is_error);
+        assert_eq!(captured[0].result_count, Some(1));
+        assert_eq!(captured[0].freshness.as_deref(), Some("stale"));
+        assert_eq!(captured[0].schema_version, REQUEST_RECORD_SCHEMA_VERSION);
+
+        assert!(captured[1].is_error);
+        assert_eq!(captured[1].error.as_deref(), Some("root is missing"));
+        assert_eq!(captured[1].result_count, None);
+
+        assert!(captured[2].is_error, "a tool-level error must be recorded");
+        assert_eq!(captured[2].error, None, "the message lives in the content");
+        assert_eq!(captured[2].result_count, Some(1));
+        assert_eq!(
+            captured[2].response_chars,
+            "query returned no rows".len() as u64
+        );
+    }
+}
