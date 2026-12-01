@@ -892,7 +892,7 @@ fn daemon_dir(home: &Path) -> PathBuf {
     home.join("daemon")
 }
 
-fn instance_path(home: &Path) -> PathBuf {
+pub(crate) fn instance_path(home: &Path) -> PathBuf {
     daemon_dir(home).join(INSTANCE_FILE)
 }
 

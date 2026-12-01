@@ -168,8 +168,14 @@ pub enum DaemonError {
     Http(#[from] axum::Error),
     #[error("daemon MCP stdio bridge failed: {0}")]
     McpBridge(String),
-    #[error("resident daemon is not ready")]
-    NotReady,
+    #[error(
+        "resident daemon is not ready\nhome: {home}\nlock path checked: {lock_path}\nprobed URL: {probed_url}\nhint: verify --home or ZVEC_GREP_HOME matches the daemon deployment; a service-managed daemon (for example a launchd job) may use a different home"
+    )]
+    NotReady {
+        home: PathBuf,
+        lock_path: PathBuf,
+        probed_url: String,
+    },
     #[error("resident daemon request failed:\n{report}\nretryable: {retryable}")]
     Remote {
         report: Box<ErrorReport>,
@@ -196,6 +202,26 @@ pub fn resolve_home(explicit: Option<PathBuf>) -> Result<PathBuf, DaemonError> {
         .ok_or(DaemonError::MissingHome)
 }
 
+/// Returns the path of the daemon instance lock consulted for a home.
+///
+/// Failure diagnostics name this path so a home mismatch between a client and
+/// a service-managed daemon deployment is immediately visible.
+#[must_use]
+pub fn instance_lock_path(home: &std::path::Path) -> PathBuf {
+    controller::instance_path(home)
+}
+
+/// Builds the not-ready diagnostic from the status that was just consulted.
+fn not_ready_error(home: &std::path::Path, status: &DaemonStatus) -> DaemonError {
+    DaemonError::NotReady {
+        home: home.to_owned(),
+        lock_path: instance_lock_path(home),
+        probed_url: status.server_url.clone().unwrap_or_else(|| {
+            "none (no daemon instance record was found at the lock path)".to_owned()
+        }),
+    }
+}
+
 /// Returns current daemon status for a home directory.
 ///
 /// # Errors
@@ -220,9 +246,12 @@ pub async fn execute_command(
 ) -> Result<zg_daemon_protocol::DaemonReply, DaemonError> {
     let status = server_status(home).await?;
     if !status.ready {
-        return Err(DaemonError::NotReady);
+        return Err(not_ready_error(home, &status));
     }
-    let mut url = status.server_url.ok_or(DaemonError::NotReady)?;
+    let mut url = status
+        .server_url
+        .clone()
+        .ok_or_else(|| not_ready_error(home, &status))?;
     if let Some(prefix) = url.strip_suffix("/mcp") {
         url = format!("{prefix}/admin/execute");
     } else {
@@ -251,9 +280,12 @@ pub async fn index_with_progress(
 ) -> Result<zg_engine::api::index::IndexResult, DaemonError> {
     let status = server_status(home).await?;
     if !status.ready {
-        return Err(DaemonError::NotReady);
+        return Err(not_ready_error(home, &status));
     }
-    let url = status.server_url.ok_or(DaemonError::NotReady)?;
+    let url = status
+        .server_url
+        .clone()
+        .ok_or_else(|| not_ready_error(home, &status))?;
     let prefix = url
         .strip_suffix("/mcp")
         .ok_or_else(|| DaemonError::McpBridge("daemon published an invalid server URL".into()))?;
@@ -346,6 +378,88 @@ mod tests {
         ListenAddress, configured_watcher_idle_timeout_value,
         workspace_runtime::WorkspaceRuntimeManager,
     };
+
+    fn daemon_record_json(url: &str, listen: &str) -> serde_json::Value {
+        serde_json::json!({
+            "pid": std::process::id(),
+            "hostname": sysinfo::System::host_name().unwrap_or_default(),
+            "instanceToken": uuid::Uuid::new_v4(),
+            "startedAt": 1_u64,
+            "updatedAt": 1_u64,
+            "serverUrl": url,
+            "listen": listen,
+            "ready": true,
+            "mcpToolset": "full",
+            "daemonProtocolVersion": 1,
+        })
+    }
+
+    #[tokio::test]
+    async fn not_ready_error_names_home_lock_and_url_without_a_record() {
+        let home = tempfile::tempdir().expect("temp home");
+        let error = super::execute_command(
+            home.path(),
+            zg_daemon_protocol::DaemonCommand::Info(zg_engine::api::info::InfoOptions::default()),
+        )
+        .await
+        .expect_err("no daemon is running for an empty home");
+        let message = error.to_string();
+        assert!(message.contains("resident daemon is not ready"));
+        assert!(
+            message.contains(home.path().to_string_lossy().as_ref()),
+            "the consulted home must be named: {message}"
+        );
+        let lock = super::instance_lock_path(home.path());
+        assert!(
+            message.contains(lock.to_string_lossy().as_ref()),
+            "the lock path checked must be named: {message}"
+        );
+        assert!(
+            message.contains("none (no daemon instance record was found"),
+            "an absent record must be stated explicitly: {message}"
+        );
+        assert!(
+            message.contains("ZVEC_GREP_HOME"),
+            "the hint must point at home mismatches: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn not_ready_error_names_the_probed_url_for_an_unhealthy_record() {
+        let home = tempfile::tempdir().expect("temp home");
+        let daemon_dir = home.path().join("daemon");
+        std::fs::create_dir_all(&daemon_dir).expect("daemon directory");
+        let record = daemon_record_json("http://127.0.0.1:59999/mcp", "127.0.0.1:59999");
+        std::fs::write(
+            daemon_dir.join("instance.lock"),
+            serde_json::to_string(&record).expect("record json"),
+        )
+        .expect("write record");
+
+        let error = super::execute_command(
+            home.path(),
+            zg_daemon_protocol::DaemonCommand::Info(zg_engine::api::info::InfoOptions::default()),
+        )
+        .await
+        .expect_err("the recorded daemon is not reachable");
+        let message = error.to_string();
+        assert!(
+            message.contains("http://127.0.0.1:59999/mcp"),
+            "the probed URL must be named: {message}"
+        );
+        assert!(
+            message.contains(home.path().to_string_lossy().as_ref()),
+            "the consulted home must be named: {message}"
+        );
+        assert!(
+            message.contains(
+                super::instance_lock_path(home.path())
+                    .to_string_lossy()
+                    .as_ref(),
+            ),
+            "the lock path checked must be named: {message}"
+        );
+    }
 
     #[test]
     fn listen_address_accepts_only_loopback() {

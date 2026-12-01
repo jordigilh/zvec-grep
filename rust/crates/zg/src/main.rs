@@ -931,7 +931,7 @@ async fn execute_server_plan(plan: ServerPlan) -> Result<(), Box<dyn Error>> {
             let config = server_config(args)?;
             let executable = std::env::current_exe()?;
             let status = zg_daemon::start_server(&executable, &config).await?;
-            write_server_status(&status);
+            write_server_status(&status, &config.home);
         }
         ServerPlan::Off(args) => {
             let home = zg_daemon::resolve_home(args.home)?;
@@ -941,12 +941,12 @@ async fn execute_server_plan(plan: ServerPlan) -> Result<(), Box<dyn Error>> {
                 args.token_file.as_deref(),
             )
             .await?;
-            write_server_status(&status);
+            write_server_status(&status, &home);
         }
         ServerPlan::Status(args) => {
             let home = zg_daemon::resolve_home(args.home)?;
             let status = zg_daemon::server_status(&home).await?;
-            write_server_status(&status);
+            write_server_status(&status, &home);
             if args.check_ready && !status.ready {
                 return Err(io::Error::other("server is not ready").into());
             }
@@ -983,7 +983,7 @@ fn server_config(args: ServerStartArgs) -> Result<ServerConfig, Box<dyn Error>> 
     Ok(config)
 }
 
-fn write_server_status(status: &DaemonStatus) {
+fn write_server_status(status: &DaemonStatus, home: &Path) {
     let label = if status.ready {
         "ready"
     } else if status.running {
@@ -1000,6 +1000,18 @@ fn write_server_status(status: &DaemonStatus) {
     }
     if let Some(toolset) = &status.mcp_toolset {
         println!("MCP toolset: {toolset}");
+    }
+    if !status.ready {
+        // Name exactly what was consulted so a home mismatch between this
+        // client and a service-managed daemon deployment is obvious (#101).
+        let lock = zg_daemon::instance_lock_path(home);
+        let lock_state = if lock.exists() { "found" } else { "not found" };
+        println!("Home: {}", home.display());
+        println!("Lock: {} ({lock_state})", lock.display());
+        match &status.server_url {
+            Some(url) => println!("Probed URL: {url} (health check did not report ready)"),
+            None => println!("Probed URL: none (no daemon instance record at the lock path)"),
+        }
     }
 }
 
