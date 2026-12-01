@@ -41,7 +41,7 @@ fn local_models() -> Vec<(&'static str, &'static ArtifactDownloadConfig)> {
                 EmbeddingCatalogEntry::Model2Vec(config) => config.download,
                 EmbeddingCatalogEntry::Bekko(config) => config.download,
                 #[cfg(feature = "mlx")]
-                EmbeddingCatalogEntry::Mlx(config) => config.download,
+                EmbeddingCatalogEntry::Mlx(config) => config.base.download,
                 // Qwen API entries have no downloadable local artifacts.
                 EmbeddingCatalogEntry::Qwen(_) => return None,
             };

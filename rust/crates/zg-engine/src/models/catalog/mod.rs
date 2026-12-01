@@ -12,3 +12,5 @@ pub(crate) use types::{
     BekkoConfig, EmbeddingCatalogEntry, LlamaCppConfig, Model2VecConfig, Model2VecDtype,
     QwenConfig, TransformersConfig,
 };
+#[cfg(feature = "mlx")]
+pub(crate) use types::{MlxArchitecture, MlxConfig};

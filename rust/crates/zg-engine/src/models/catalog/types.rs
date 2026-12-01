@@ -12,7 +12,7 @@ pub(crate) enum EmbeddingCatalogEntry {
     /// builds; shares the transformer config shape but reports its own backend
     /// identity so an MLX index is never confused with an ONNX one.
     #[cfg(feature = "mlx")]
-    Mlx(TransformersConfig),
+    Mlx(MlxConfig),
 }
 
 impl EmbeddingCatalogEntry {
@@ -37,7 +37,7 @@ impl EmbeddingCatalogEntry {
             Self::Model2Vec(entry) => entry.reference,
             Self::Bekko(entry) => entry.reference,
             #[cfg(feature = "mlx")]
-            Self::Mlx(entry) => entry.reference,
+            Self::Mlx(entry) => entry.base.reference,
         }
     }
 
@@ -50,7 +50,7 @@ impl EmbeddingCatalogEntry {
             Self::Model2Vec(entry) => entry.dimension,
             Self::Bekko(entry) => entry.dimension,
             #[cfg(feature = "mlx")]
-            Self::Mlx(entry) => entry.dimension,
+            Self::Mlx(entry) => entry.base.dimension,
         }
     }
 
@@ -144,6 +144,31 @@ pub(crate) struct TransformersConfig {
     pub(crate) document_prefix: Option<&'static str>,
     pub(crate) max_input_tokens: usize,
     pub(crate) max_batch_size: usize,
+}
+
+/// An opt-in MLX catalog entry (issues #74 and #103): the transformer-shaped
+/// base config plus the forward architecture the MLX backend runs it with.
+/// The architecture is catalog metadata, not a string match in the backend,
+/// so an entry cannot silently run the wrong numerics.
+#[cfg(feature = "mlx")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct MlxConfig {
+    pub(crate) base: TransformersConfig,
+    pub(crate) architecture: MlxArchitecture,
+}
+
+/// Forward architectures hosted by the MLX backend. Adding one is a catalog
+/// change plus a `MlxForward` implementation; the worker, batching and
+/// compiled-graph cache are shared.
+#[cfg(feature = "mlx")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MlxArchitecture {
+    /// `JinaBERT` (issue #74): `ALiBi` attention, qk-LayerNorm, gated GLU FFN.
+    JinaBert,
+    /// Standard BERT (issue #103): learned absolute positions, scaled
+    /// dot-product attention with an additive mask, erf-GELU FFN, mean or CLS
+    /// pooling per catalog.
+    Bert,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

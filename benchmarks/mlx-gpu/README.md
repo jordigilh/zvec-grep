@@ -6,6 +6,56 @@ resolve the preflight questions (crate maturity, weight sources, local
 buildability). This directory holds the measurement harness and the findings;
 it does **not** run the #80 context-cap experiment.
 
+## MiniLM BERT port (issue #103)
+
+`minilm_mlx_spike.py` ports the same measurement to the standard BERT
+architecture (`all-MiniLM-L6-v2`, 384 dims, 6 layers, 256-token cap) ahead of
+the second MLX catalog entry. Measured 2026-11-30 on the same 12-core Apple
+Silicon host, same corpus (`rust/crates/zg-engine/src`, 175 files truncated
+to 6000 chars, 41,415 real tokens, longest-first batches of 4, padded 256):
+
+| Engine | Wall | Throughput |
+|---|---|---|
+| MLX GPU fp16, `mx.compile` | 1.0 s | 40,335 tok/s |
+| ORT CPU q4 (12 intra-op threads), production artifact | 74.4 s | 557 tok/s |
+
+- **Engine-vs-engine speedup: ~72x same-run pair.** The honest ratio is
+  engine-level (identical batches, identical tokenizer); the ORT q4 row is
+  the production CPU artifact for the ONNX MiniLM entry. Even against the
+  jina-slice's most conservative ORT measurement (1,780 tok/s) the ratio
+  stays above 20x — the #74 ≥3x rule clears by an order of magnitude.
+- **Numerics: cosine 0.9999990–0.9999993 vs the fp32 ONNX reference** from
+  the pinned onnx-community mirror (3 texts), with the shared precision
+  policy (fp16 weights/activations, fp32 layer-norm statistics, fp32
+  attention scores/softmax). The fp16-vs-q4 gap is 0.971, the expected
+  quantization distance.
+- Weight source: the catalog entry pins
+  `sentence-transformers/all-MiniLM-L6-v2` @ `1110a24` (fp32
+  `model.safetensors`, cast to fp16 at load), because the onnx-community
+  mirror the CPU entry uses publishes no `model.safetensors` and one catalog
+  entry pins exactly one repository.
+- `--dump-fixtures fixtures` writes `minilm_mlx_numerics.json`, the fp32
+  reference replayed by the Rust `cached_minilm_mlx` gate.
+
+### Go-lane acceptance (issue #103), measured 2026-11-30
+
+`run_qeval.py` on `go-workflow-discovery-v1`, same debug binary
+(sha256 `6461dfb6…`, MLX feature enabled), 8 queries, k=10:
+
+| Row | nDCG@10 | MRR@10 | recall@10 | precision@10 |
+|---|---|---|---|---|
+| `local/all-minilm-l6-v2` (ONNX q4, cpu) | 0.6359 | 0.750 | 0.7271 | 0.2750 |
+| `local/all-minilm-l6-v2-mlx` (fp16, metal) | 0.6299 | 0.750 | 0.7625 | 0.2875 |
+
+Paired per-query nDCG@10 delta (MLX − ONNX): **−0.0060**, 10k bootstrap CI
+**[−0.0787, +0.0403]**, 6 wins / 1 loss / 1 tie. The interval includes zero
+with more wins than losses, so — under the same methodology issue #66 used
+to judge the jina MLX row (−0.069, CI [−0.177, +0.006]) — there is **no
+proven ranking regression from fp16**, and the aggregate stays within the
+ONNX row's 0.636 measurement. Recall and precision are both higher on the
+MLX row. Raw outputs:
+`…/opencode/qeval-go/out-{minilm-mlx,minilm-q4}-go/`.
+
 ## Result
 
 **MLX clears the issue's ≥3× decision rule at the engine level, the numerics
