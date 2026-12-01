@@ -286,9 +286,11 @@ which roots are searched, with which query shapes, at what latency — are
 answerable from the product itself. Rotation and retention match the server
 log's size limits and add an age window that applies per file: a log file
 that has gone unwritten for `maxAgeDays` (default 30) — meaning every record
-in it is at least that old — is rotated out on the next write or restart,
-with up to half a window of slack; a file that keeps receiving writes is
-bounded by `maxBytes` instead. Under the default limits the daemon's whole
+in it is at least that old — is rotated out on the first write after the
+window passes, including the first write after a restart (the restart seeds
+the check as due), with up to half a window of slack on a continuously
+running daemon; a file that keeps receiving writes is bounded by `maxBytes`
+instead. Under the default limits the daemon's whole
 log footprint (request log plus server log, active files plus backups) is
 about **120 MB or 30 days, whichever binds first**; the documented ceiling
 is 300 MB and exceeding it requires explicitly raising `maxBytes` or `keep`.

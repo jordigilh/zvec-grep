@@ -83,6 +83,7 @@ pub(crate) fn extract_request_fields(
                 let joined = items
                     .iter()
                     .filter_map(|item| item.as_str())
+                    .filter(|item| !item.is_empty())
                     .collect::<Vec<_>>()
                     .join(" | ");
                 (!joined.is_empty()).then_some(joined)
@@ -383,6 +384,11 @@ mod tests {
             "root": "/repo", "queries": "single group"
         }))));
         assert_eq!(arg.as_deref(), Some("single group"));
+        // An all-empty array is absent, not a bare separator.
+        let (_, arg) = extract_request_fields(Some(&arguments(json!({
+            "root": "/repo", "queries": ["", ""]
+        }))));
+        assert_eq!(arg, None);
         let (_, arg) = extract_request_fields(Some(&arguments(json!({
             "root": "/repo", "source": "FunctionA", "target": "FunctionB"
         }))));

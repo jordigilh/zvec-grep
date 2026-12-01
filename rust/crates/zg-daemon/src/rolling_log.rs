@@ -66,17 +66,33 @@ impl RollingLog {
     }
 
     /// Opens a log at an exact path with an injectable clock, so the
-    /// age-window behavior is testable deterministically. The clock also
-    /// seeds the append-path prune schedule.
+    /// age-window behavior is testable deterministically.
     fn open_at(path: &Path, options: DaemonLogOptions, now: SystemTime) -> io::Result<Self> {
         prune_backups(path, options.keep, options.max_age, now)?;
         let file = open_active(path)?;
-        let bytes = file.metadata()?.len();
+        let metadata = file.metadata()?;
+        let bytes = metadata.len();
+        // An active file already older than the window must not absorb the
+        // next record: seeding the prune schedule as due makes the first
+        // write rotate it out before appending. Without this, a daemon that
+        // restarts after a quiet stretch would land its next record in the
+        // aged file and refresh its mtime, trapping the old records until
+        // size rotation.
+        let aged = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= options.max_age);
+        let next_prune = if aged && bytes > 0 {
+            now
+        } else {
+            now + prune_interval(options.max_age)
+        };
         Ok(Self(Arc::new(Mutex::new(LogFile {
             path: path.to_owned(),
             file: Some(file),
             bytes,
-            next_prune: now + prune_interval(options.max_age),
+            next_prune,
             options,
         }))))
     }
@@ -148,8 +164,15 @@ impl LogFile {
     fn write_record(&mut self, record: &[u8]) -> io::Result<()> {
         if self.file.is_none() {
             let file = open_active(&self.path)?;
-            self.bytes = file.metadata()?.len();
+            let metadata = file.metadata()?;
+            self.bytes = metadata.len();
             self.file = Some(file);
+            // A file that aged while this handle was closed gets the same
+            // treatment as at open: the next check is due, so the first
+            // write rotates it out instead of refreshing its mtime.
+            if self.bytes > 0 && self.active_is_aged(SystemTime::now()) {
+                self.next_prune = SystemTime::now();
+            }
         }
         // A resident daemon that never fills a file never rotates, so the
         // age window is re-checked before writing — at most once per half
@@ -506,6 +529,48 @@ mod tests {
         assert!(
             !backup_path(&path, 1).exists(),
             "the append-path re-check must shed the expired backup"
+        );
+    }
+
+    #[test]
+    fn an_aged_active_file_is_rotated_out_after_a_restart() {
+        let home = tempfile::tempdir().expect("home");
+        let directory = home.path().join("daemon").join("logs");
+        fs::create_dir_all(&directory).expect("directory");
+        let path = directory.join("server.log");
+        // An active file last written 40 days ago, well under the size cap.
+        // The log is opened through the PRODUCTION path (open_named, real
+        // clock) — a restart — so the prune gate is seeded half a window
+        // ahead; only the aged-file seeding can make the first write rotate.
+        fs::write(&path, "records from a quiet month\n").expect("aged active log");
+        let aged = SystemTime::now() - Duration::from_hours(24 * 40);
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open active log")
+            .set_modified(aged)
+            .expect("age the active log");
+        let log = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+        )
+        .expect("log");
+        write(&log, "fresh record\n");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "fresh record\n",
+            "the first write after the restart must land in a fresh file"
+        );
+        assert!(
+            !backup_path(&path, 1).exists(),
+            "the rotated-out aged file must be pruned"
         );
     }
 
