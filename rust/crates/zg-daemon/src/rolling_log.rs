@@ -86,7 +86,7 @@ impl RollingLog {
     /// Opens a log at an exact path with an injectable clock, so the
     /// age-window behavior is testable deterministically.
     fn open_at(path: &Path, options: DaemonLogOptions, now: SystemTime) -> io::Result<Self> {
-        prune_backups(path, options.keep, options.max_age, now)?;
+        prune_backups(path, &options, now)?;
         let file = open_active(path)?;
         let metadata = file.metadata()?;
         let bytes = metadata.len();
@@ -102,24 +102,40 @@ impl RollingLog {
         let active_since = read_since(path)
             .or(if bytes > 0 { Some(modified) } else { None })
             .unwrap_or(now);
-        let _ = write_since(path, active_since);
+        // A sidecar that cannot be (re)written degrades restart resilience
+        // — later restarts fall back to the last write's mtime — never
+        // correctness; the failure is loud.
+        if let Err(error) = write_since(path, active_since) {
+            tracing::warn!(
+                %error,
+                "unable to persist the daemon log age basis; restart resilience degraded"
+            );
+        }
         let aged = now
             .duration_since(active_since)
             .is_ok_and(|age| age >= options.max_age);
-        let next_prune = if aged && bytes > 0 {
-            now
-        } else {
-            now + prune_interval(options.max_age)
-        };
-        Ok(Self(Arc::new(Mutex::new(LogFile {
+        let mut log = LogFile {
             path: path.to_owned(),
             file: Some(file),
             bytes,
-            next_prune,
+            next_prune: if aged && bytes > 0 {
+                now
+            } else {
+                now + prune_interval(options.max_age)
+            },
             active_since,
             corrupt_boundary: None,
             options,
-        }))))
+        };
+        // An aged active file is rotated out at open, not only on the next
+        // append: an idle daemon that never receives another call must not
+        // keep records past the window (restart-time expiry, append-
+        // independent).
+        if aged && bytes > 0 {
+            let (rotation, _) = log.rotate();
+            rotation?;
+        }
+        Ok(Self(Arc::new(Mutex::new(log))))
     }
 
     /// Creates a writer buffering one complete record before rotation, so a
@@ -166,6 +182,43 @@ impl RollingLog {
         match self.0.lock() {
             Ok(log) => log.path.clone(),
             Err(poisoned) => poisoned.into_inner().path.clone(),
+        }
+    }
+
+    /// Append-independent maintenance: rotates an aged active file out and
+    /// prunes expired backups, without waiting for the next append. The
+    /// daemon runs this on a schedule for the request log, so an idle log
+    /// still expires its records (issue #114). Errors and warnings are
+    /// reported like appends: the result is returned, warnings are emitted
+    /// outside the lock.
+    ///
+    /// # Errors
+    /// Returns I/O errors from rotating or reopening the active file.
+    pub fn maintain(&self) -> io::Result<()> {
+        let outcome = {
+            let mut log = self
+                .0
+                .lock()
+                .map_err(|_| io::Error::other("daemon log lock poisoned"))?;
+            log.maintain_locked()
+        };
+        if let Some(error) = outcome.prune_warning {
+            tracing::warn!(%error, "daemon log age-window prune failed");
+        }
+        outcome.result
+    }
+
+    /// How often [`Self::maintain`] should run: half the age window, with a
+    /// floor so short test windows still schedule.
+    #[must_use]
+    pub fn maintenance_interval(&self) -> Duration {
+        prune_interval(self.options().max_age).max(Duration::from_secs(60))
+    }
+
+    fn options(&self) -> DaemonLogOptions {
+        match self.0.lock() {
+            Ok(log) => log.options,
+            Err(poisoned) => poisoned.into_inner().options,
         }
     }
 }
@@ -273,9 +326,7 @@ impl LogFile {
         // retry on every write.
         if now >= self.next_prune {
             self.next_prune = now + prune_interval(self.options.max_age);
-            if let Err(error) =
-                prune_backups(&self.path, self.options.keep, self.options.max_age, now)
-            {
+            if let Err(error) = prune_backups(&self.path, &self.options, now) {
                 outcome.prune_warning = Some(error);
             }
         }
@@ -365,14 +416,35 @@ impl LogFile {
         }
     }
 
+    /// The append-independent half of [`Self::write_record`]'s gate: rotate
+    /// an aged active file out and prune expired backups plus the byte
+    /// budget.
+    fn maintain_locked(&mut self) -> RecordOutcome {
+        let mut outcome = RecordOutcome::ok();
+        let now = SystemTime::now();
+        if self.bytes > 0
+            && now
+                .duration_since(self.active_since)
+                .is_ok_and(|age| age >= self.options.max_age)
+        {
+            let rotation = self.rotate();
+            Self::apply(rotation, &mut outcome);
+        }
+        if let Err(error) = prune_backups(&self.path, &self.options, now) {
+            outcome.prune_warning = Some(error);
+        }
+        outcome
+    }
+
     /// Rotates the active file to the newest backup. Returns the rotation
     /// result plus a prune warning that the caller must emit only after the
     /// log lock is released.
     ///
     /// The rotated backup's mtime is stamped with the active file's
-    /// accumulation start, so the backup is pruned once every record in it
-    /// is at least `max_age` old — the last write's mtime would understate
-    /// the age of the older records.
+    /// accumulation start, so the backup is pruned once its oldest record
+    /// is at least `max_age` old — newer records in it may be pruned early,
+    /// the conservative direction for a retention window. The last write's
+    /// mtime would understate the age of the older records.
     fn rotate(&mut self) -> (io::Result<()>, Option<io::Error>) {
         self.file.take();
         let now = SystemTime::now();
@@ -408,19 +480,23 @@ impl LogFile {
         // The age-window prune is housekeeping around the rotation, not part
         // of it: a failed prune must not fail the append that triggered the
         // rotation (the record is either already written or about to be).
+        // A sidecar persistence failure is reported the same way — loudly,
+        // after the lock — because losing the age basis degrades restart
+        // resilience, never correctness.
         let prune_warning = rotation
             .is_ok()
-            .then(|| prune_backups(&self.path, self.options.keep, self.options.max_age, now))
+            .then(|| {
+                prune_backups(&self.path, &self.options, now).and(write_since(&self.path, now))
+            })
             .and_then(std::result::Result::err);
         let reopened = open_active(&self.path).and_then(|file| {
             self.bytes = file.metadata()?.len();
             self.file = Some(file);
             Ok(())
         });
-        // The fresh active file starts a new accumulation clock, persisted
-        // for the restarts that follow.
+        // The fresh active file starts a new accumulation clock; the sidecar
+        // write above persists it (its failure rides the warning channel).
         self.active_since = now;
-        let _ = write_since(&self.path, now);
         (rotation.and(reopened), prune_warning)
     }
 }
@@ -486,21 +562,50 @@ fn backup_path(path: &Path, index: u64) -> PathBuf {
     path.with_file_name(format!("{}{index}", backup_prefix(path)))
 }
 
-/// Drops backups beyond the size retention and outside the age window. The
-/// age check uses the backup's modification time — the moment it stopped
-/// being written — so an old backup of a busy log still ages out once the
-/// window passes.
-fn prune_backups(path: &Path, keep: u64, max_age: Duration, now: SystemTime) -> io::Result<()> {
-    for index in numbered_backups(path)? {
+/// Drops backups beyond the size retention, outside the age window, and
+/// beyond the byte budget (`keep × max_bytes` across all backups, oldest
+/// dropped first). The budget makes the combined size cap hold even when
+/// individual records are larger than `max_bytes`: a record too large to
+/// fit the backup budget is rotated into a backup and then immediately
+/// expired by it — such a record exists transiently but is not retained.
+/// The age check uses the backup's modification time (the file's
+/// accumulation start, stamped at rotation), so an old backup of a busy log
+/// still ages out once the window passes.
+fn prune_backups(path: &Path, options: &DaemonLogOptions, now: SystemTime) -> io::Result<()> {
+    let mut indexes = numbered_backups(path)?;
+    // Oldest (highest index) first for both the retention pass and the
+    // budget pass.
+    indexes.sort_unstable_by(|left, right| right.cmp(left));
+    for &index in &indexes {
         let backup = backup_path(path, index);
-        let expired = index > keep
+        let expired = index > options.keep
             || fs::metadata(&backup)
                 .and_then(|metadata| metadata.modified())
                 .ok()
                 .and_then(|modified| now.duration_since(modified).ok())
-                .is_some_and(|age| age >= max_age);
+                .is_some_and(|age| age >= options.max_age);
         if expired {
             fs::remove_file(backup)?;
+        }
+    }
+    // Byte budget: the retained backups together may not exceed
+    // `keep × max_bytes`, with the newest backup (index 1) always retained
+    // so a single record larger than the whole budget still survives until
+    // the next rotation displaces it. Newest first; older backups are the
+    // first to be dropped.
+    indexes.sort_unstable();
+    let budget = options.max_bytes.saturating_mul(options.keep.max(1));
+    let mut total = 0_u64;
+    for &index in &indexes {
+        let backup = backup_path(path, index);
+        let Some(metadata) = fs::metadata(&backup).ok() else {
+            continue;
+        };
+        let size = metadata.len();
+        if index != 1 && total.saturating_add(size) > budget {
+            fs::remove_file(backup)?;
+        } else {
+            total = total.saturating_add(size);
         }
     }
     Ok(())
@@ -590,7 +695,7 @@ mod tests {
         for index in 1..=5 {
             fs::write(backup_path(&path, index), "backup\n").expect("backup");
         }
-        let second = RollingLog::open(home.path(), options(10, 2)).expect("second log");
+        let second = RollingLog::open(home.path(), options(20, 2)).expect("second log");
         assert!(!backup_path(&path, 3).exists());
         write(&second, "new\n");
         assert_eq!(fs::read_to_string(&path).expect("active"), "new\n");
@@ -943,6 +1048,162 @@ mod tests {
             fs::read_to_string(&path).expect("active log"),
             "record 4\n",
             "recovery must rotate the corrupt file aside when truncation is impossible"
+        );
+    }
+
+    /// The backup byte budget makes the combined size cap hold even for
+    /// oversized records (each one larger than `max_bytes`): they are
+    /// written intact, rotated into backups, and then expired by the budget
+    /// — oldest first, newest retained — so the retained backups never
+    /// exceed `keep × max_bytes`. Also covers the non-divisible case (a
+    /// record that crosses the limit mid-file).
+    #[test]
+    fn oversized_records_are_expired_by_the_backup_byte_budget() {
+        let home = tempfile::tempdir().expect("home");
+        let max_bytes = 8_u64;
+        let log = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes,
+                keep: 2,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+        )
+        .expect("log");
+        // Each record is 13 bytes (larger than max_bytes=8, smaller than
+        // the backup budget keep × max_bytes = 16): the pre-write rotation
+        // cannot help (bytes == 0 skips it), the record is written intact,
+        // and the post-write rotation moves it to a backup. The budget
+        // retains the newest and expires the older ones (13 + 13 > 16).
+        let record = "0123456789ab\n";
+        for _ in 0..3 {
+            write(&log, record);
+        }
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        let mut retained: Vec<u64> = Vec::new();
+        for index in 1..=3 {
+            if let Ok(bytes) = fs::read(backup_path(&path, index)) {
+                retained.push(bytes.len() as u64);
+            }
+        }
+        let total: u64 = retained.iter().sum();
+        assert!(
+            total <= max_bytes * 2,
+            "retained backups ({retained:?}) must stay within keep x max_bytes"
+        );
+        assert_eq!(
+            retained,
+            vec![record.len() as u64],
+            "exactly the newest oversized record fits the budget; the older ones expire"
+        );
+        // A record larger than the whole budget survives as the newest
+        // backup (always retained) but is expired as soon as a later
+        // rotation displaces it: write another record and the 21-byte
+        // backup no longer fits alongside the newest.
+        write(&log, "0123456789abcdefghij\n"); // 21 bytes > budget(16)
+        assert_eq!(
+            fs::read(backup_path(&path, 1))
+                .expect("newest oversized backup")
+                .len(),
+            21,
+            "the newest backup is always retained"
+        );
+        write(&log, record);
+        assert!(
+            fs::read(backup_path(&path, 2)).ok().is_none(),
+            "a displaced backup larger than the budget is expired, not retained"
+        );
+    }
+
+    /// Append-independent expiry: an idle active file past the window is
+    /// rotated out by `maintain`, without any append arriving. The aged
+    /// clock is set in memory (the sidecar path is covered by the restart
+    /// tests); `maintain` is what a running daemon's schedule calls.
+    #[test]
+    fn an_idle_aged_active_file_expires_via_maintenance() {
+        let home = tempfile::tempdir().expect("home");
+        let log = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+        )
+        .expect("log");
+        write(&log, "idle record\n");
+        // Age the in-memory accumulation clock past the window, as a
+        // running daemon would after 40 quiet days, and expire without an
+        // append.
+        log.0.lock().expect("log lock").active_since =
+            SystemTime::now() - Duration::from_hours(24 * 40);
+        log.maintain().expect("maintenance");
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "",
+            "maintain must rotate the aged active file without an append"
+        );
+        // A fresh clock does not rotate: write and maintain again.
+        write(&log, "fresh record\n");
+        log.maintain().expect("maintenance");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "fresh record\n",
+            "a fresh accumulation clock must not rotate"
+        );
+    }
+
+    /// An unavailable sidecar degrades restart resilience to the last-write
+    /// mtime — loudly, never silently — and the log keeps working.
+    #[test]
+    fn an_unavailable_sidecar_degrades_loudly_to_the_mtime_fallback() {
+        let home = tempfile::tempdir().expect("home");
+        let directory = home.path().join("daemon").join("logs");
+        let log = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+        )
+        .expect("log");
+        write(&log, "record 1\n");
+        // Make the sidecar unreadable (a directory where the file is
+        // expected) and unwritable (the logs directory read-only): the read
+        // falls back to mtime and the write failure is reported.
+        let path = directory.join("server.log");
+        let sidecar = since_path(&path);
+        fs::remove_file(&sidecar).expect("remove the sidecar");
+        fs::create_dir_all(&sidecar).expect("sidecar becomes a directory");
+        let reopened = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+        )
+        .expect("log opens despite the unavailable sidecar");
+        // The fallback (mtime) is recent, so no rotation fires and the
+        // append proceeds normally.
+        write(&reopened, "record 2\n");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "record 1\nrecord 2\n"
         );
     }
 

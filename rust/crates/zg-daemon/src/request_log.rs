@@ -31,6 +31,22 @@ impl RequestLog {
             )?,
         })
     }
+
+    /// Append-independent maintenance: expires an aged active file and
+    /// prunes backups without waiting for the next tool call, so an idle
+    /// daemon still sheds old records within the window.
+    ///
+    /// # Errors
+    /// Returns I/O errors from rotating the active file.
+    pub(crate) fn maintain(&self) -> io::Result<()> {
+        self.log.maintain()
+    }
+
+    /// How often [`Self::maintain`] should run.
+    #[must_use]
+    pub(crate) fn maintenance_interval(&self) -> std::time::Duration {
+        self.log.maintenance_interval()
+    }
 }
 
 impl RequestRecorder for RequestLog {

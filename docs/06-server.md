@@ -247,15 +247,21 @@ reading logs; routine searches do not need a status preflight.
 
 The daemon writes JSON lines to `~/.zvec-grep/daemon/logs/server.log`.
 Size-based rotation is enabled by default: 10 MiB per file and five backups,
-numbered `server.log.1` (newest) through `server.log.5` (oldest). The oldest
-backup is removed on rotation. File writes and rotation use `rotating-file-stream`.
+numbered `server.log.1` (newest) through `server.log.5` (oldest). A file is
+rotated before an incoming record would push it past the limit, so no file
+exceeds `maxBytes` unless a single record is itself larger (such a record is
+written intact — dropping records is worse — and moved aside). The retained
+backups together stay within a `keep × maxBytes` byte budget (the newest
+backup is always retained; older ones are expired once the total exceeds
+the budget), so oversized records do not accumulate across backups.
+File writes and rotation use `rotating-file-stream`.
 Surplus numbered backups are removed when the logger opens after reducing `keep`.
 Existing logs are checked on the first write
-following a restart. Rotation happens after a complete record brings the file to
-or above the limit; the new active file may therefore be empty. Each JSON record
-is kept intact, so a rotated file may exceed the limit by one record.
+following a restart. Each JSON record is kept intact across rotation.
 An age window also applies to `server.log` exactly as to the request log:
-files untouched for `maxAgeDays` days are rotated out.
+a file is rotated out once it has been accumulating records for
+`maxAgeDays` days, and an aged file is also rotated out when the log opens
+after a restart.
 
 Configure logging in `~/.zvec-grep/config.json`, preserving your other settings:
 
@@ -298,15 +304,22 @@ rotated out once it has been accumulating records for `maxAgeDays`
 (default 30) — measured from the file's first record, not its last write, so
 a file receiving small daily writes still expires its oldest records. The
 accumulation start persists across restarts in a `.since` sidecar next to
-the log (the file's last write is the fallback on a fresh install). The
-rotated backup is stamped with the file's accumulation start and is pruned
-once every record in it is at least that old. A file is rotated before an
-incoming record would push it past `maxBytes`, so the runtime footprint is
-bounded by the configured limits; only a single record larger than
-`maxBytes` itself can overshoot a file. Under the default limits the
-daemon's whole log footprint (request log plus server log, active files
-plus backups) stays around 120 MB; the combined cap is 300 MB and
-`maxBytes`/`keep` configurations that would exceed it are rejected.
+the log (the file's last write is the fallback when the sidecar is missing;
+a sidecar that cannot be written degrades restart resilience loudly, never
+silently). The rotated backup is stamped with the file's accumulation start
+and is pruned once its oldest record is at least that old — newer records
+in it may be pruned early, the conservative direction for a retention
+window. Expiry does not depend on appends: the daemon runs a maintenance
+pass at half the window, so an idle request log still sheds old records.
+A file is rotated before an incoming record would push it past `maxBytes`
+and the retained backups stay within a `keep × maxBytes` byte budget (the
+newest backup always survives; older ones expire once the total exceeds
+the budget), so the runtime footprint is bounded by the configured limits
+plus at most one oversized record per log. Under the
+default limits the daemon's whole log footprint (request log plus server
+log, active files plus backups) stays around 120 MB; `maxBytes`/`keep`
+configurations beyond a 150 MB per-log budget (300 MB across the two logs)
+are rejected.
 
 Only MCP `tools/call` traffic is recorded. CLI commands that talk to the
 same daemon over its HTTP control endpoint (`zg --server context`, `info`,
