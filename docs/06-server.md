@@ -251,9 +251,11 @@ numbered `server.log.1` (newest) through `server.log.5` (oldest). A file is
 rotated before an incoming record would push it past the limit, so no file
 exceeds `maxBytes` unless a single record is itself larger (such a record is
 written intact — dropping records is worse — and moved aside). The retained
-backups together stay within a `keep × maxBytes` byte budget (the newest
-backup is always retained; older ones are expired once the total exceeds
-the budget), so oversized records do not accumulate across backups.
+backups together stay within a `keep × maxBytes` configured byte budget —
+except that the newest backup is always retained, so a single oversized
+backup can exceed it until the next rotation displaces it (older ones are
+expired once the total exceeds the budget, so oversized records do not
+accumulate across backups).
 File writes and rotation use `rotating-file-stream`.
 Surplus numbered backups are removed when the logger opens after reducing `keep`.
 Existing logs are checked on the first write
@@ -281,7 +283,8 @@ Configure logging in `~/.zvec-grep/config.json`, preserving your other settings:
 `maxBytes` must be a positive safe integer; `keep` must be a non-negative safe
 integer and counts backups in addition to the active file. `maxBytes` and
 `keep` together must stay within a 150 MB per-log budget — the daemon keeps
-two logs under a 300 MB cap. Setting `keep` to
+two logs under a 300 MB configured budget, subject to the
+oversized-record exception below. Setting `keep` to
 `0` removes the temporary backup after rotation completes. `maxAgeDays` must
 be an integer from 1 to 36_500 (a century) and bounds how long any log file —
 `server.log` or `requests.log` — may accumulate records before it is rotated
@@ -312,14 +315,14 @@ in it may be pruned early, the conservative direction for a retention
 window. Expiry does not depend on appends: the daemon runs a maintenance
 pass at half the window, so an idle request log still sheds old records.
 A file is rotated before an incoming record would push it past `maxBytes`
-and the retained backups stay within a `keep × maxBytes` byte budget (the
-newest backup always survives; older ones expire once the total exceeds
-the budget), so the runtime footprint is bounded by the configured limits
+and the retained backups stay within a `keep × maxBytes` configured byte
+budget — with the oversized-record exception that the newest backup always
+survives, so the runtime footprint is bounded by the configured limits
 plus at most one oversized record per log. Under the
 default limits the daemon's whole log footprint (request log plus server
 log, active files plus backups) stays around 120 MB; `maxBytes`/`keep`
-configurations beyond a 150 MB per-log budget (300 MB across the two logs)
-are rejected.
+configurations beyond a 150 MB per-log budget (300 MB across the two logs,
+again subject to the oversized-record exception) are rejected.
 
 Only MCP `tools/call` traffic is recorded. CLI commands that talk to the
 same daemon over its HTTP control endpoint (`zg --server context`, `info`,
