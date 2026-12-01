@@ -3,10 +3,11 @@
 //! One rotation mechanism serves both daemon logs: the tracing `server.log`
 //! and the per-request `requests.log` (issue #114). Rotation is bounded by
 //! the configured size (`max_bytes` per file, `keep` backups) and by age
-//! (`max_age`): a backup older than the window is deleted on open and on
-//! rotation, so a quiet daemon still sheds history and the total footprint
-//! stays within "300 MB or 30 days, whichever binds first" under the default
-//! limits.
+//! (`max_age`): a backup older than the window is deleted on open, on
+//! rotation, and — because a resident daemon that never fills a file never
+//! rotates — on a time-gated re-check while writing, so a quiet daemon still
+//! sheds history and the total footprint stays within "300 MB or 30 days,
+//! whichever binds first" under the default limits.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -31,6 +32,15 @@ struct LogFile {
     file: Option<File>,
     bytes: u64,
     options: DaemonLogOptions,
+    /// When the next age-window prune may run on the append path. A resident
+    /// daemon that never fills a file never rotates, so the window is also
+    /// re-checked while writing — at most once per half window.
+    next_prune: SystemTime,
+}
+
+/// How often the append path re-checks the age window.
+fn prune_interval(max_age: Duration) -> Duration {
+    max_age / 2
 }
 
 impl RollingLog {
@@ -56,7 +66,8 @@ impl RollingLog {
     }
 
     /// Opens a log at an exact path with an injectable clock, so the
-    /// age-window behavior is testable deterministically.
+    /// age-window behavior is testable deterministically. The clock also
+    /// seeds the append-path prune schedule.
     fn open_at(path: &Path, options: DaemonLogOptions, now: SystemTime) -> io::Result<Self> {
         prune_backups(path, options.keep, options.max_age, now)?;
         let file = open_active(path)?;
@@ -65,6 +76,7 @@ impl RollingLog {
             path: path.to_owned(),
             file: Some(file),
             bytes,
+            next_prune: now + prune_interval(options.max_age),
             options,
         }))))
     }
@@ -146,6 +158,14 @@ impl LogFile {
         self.bytes = self.bytes.saturating_add(record.len() as u64);
         if self.bytes >= self.options.max_bytes {
             self.rotate()?;
+        }
+        // A resident daemon that never fills a file never rotates, so the
+        // age window is also re-checked on the append path — at most once
+        // per half window, so the check cannot tax a busy log.
+        let now = SystemTime::now();
+        if now >= self.next_prune {
+            prune_backups(&self.path, self.options.keep, self.options.max_age, now)?;
+            self.next_prune = now + prune_interval(self.options.max_age);
         }
         Ok(())
     }
@@ -369,8 +389,8 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let path = home.path().join("daemon").join("logs").join("server.log");
         fs::create_dir_all(path.parent().expect("logs directory")).expect("directory");
-        // A backup written "two days ago" (injected clock), inside the size
-        // retention but outside a one-hour window.
+        // A backup written "two days ago", inside the size retention but
+        // outside a one-hour window.
         fs::write(backup_path(&path, 1), "aged\n").expect("aged backup");
         fs::write(backup_path(&path, 2), "fresh\n").expect("fresh backup");
         let old = SystemTime::now() - Duration::from_hours(48);
@@ -381,7 +401,10 @@ mod tests {
             .set_modified(old)
             .expect("age the backup");
 
-        let window = Duration::from_secs(3600);
+        let window = Duration::from_hours(1);
+        // The injected clock runs half a window ahead, so the window
+        // arithmetic — not just the mtime — decides: the aged backup is 48.5
+        // hours old at the injected now, the fresh one 30 minutes.
         let opened = RollingLog::open_at(
             &path,
             DaemonLogOptions {
@@ -391,9 +414,7 @@ mod tests {
                 max_age: window,
                 requests: true,
             },
-            // The injected "now" is one hour after the fresh backup was
-            // written and long after the aged one.
-            SystemTime::now(),
+            SystemTime::now() + window / 2,
         )
         .expect("log");
         assert!(
@@ -405,6 +426,48 @@ mod tests {
             "the fresh backup must survive the window"
         );
         drop(opened);
+    }
+
+    #[test]
+    fn the_age_window_is_rechecked_while_writing() {
+        let home = tempfile::tempdir().expect("home");
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        fs::create_dir_all(path.parent().expect("logs directory")).expect("directory");
+        // A backup 35 days old, inside the size retention (keep 5) but
+        // outside a 30-day window. The log is opened with a clock 40 days in
+        // the past, so the open-time prune fails safe on the negative age
+        // and keeps it; only the append-path re-check with the real clock
+        // can remove it — the quiet-daemon case the window exists for.
+        let aged = SystemTime::now() - Duration::from_hours(24 * 35);
+        fs::write(backup_path(&path, 1), "aged\n").expect("aged backup");
+        fs::OpenOptions::new()
+            .append(true)
+            .open(backup_path(&path, 1))
+            .expect("open aged backup")
+            .set_modified(aged)
+            .expect("age the backup");
+        let past = SystemTime::now() - Duration::from_hours(24 * 40);
+        let log = RollingLog::open_at(
+            &path,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+            past,
+        )
+        .expect("log");
+        assert!(
+            backup_path(&path, 1).exists(),
+            "the open-time prune must fail safe on a backwards clock"
+        );
+        write(&log, "new record\n");
+        assert!(
+            !backup_path(&path, 1).exists(),
+            "the append-path re-check must shed the expired backup"
+        );
     }
 
     #[test]

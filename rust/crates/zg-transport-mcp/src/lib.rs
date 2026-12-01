@@ -1067,15 +1067,17 @@ impl ServerHandler for ZvecGrepMcpServer {
     ) -> Result<CallToolResponse, ErrorData> {
         // One record per call (issue #114): argument validation failures are
         // recorded too, so misconfigured clients are visible in the log. The
-        // recorder cannot change the outcome.
+        // recorder cannot change the outcome. The recordable fields are
+        // extracted before the request is consumed.
         let started = std::time::Instant::now();
         let name = request.name.clone();
-        let record_arguments = request.arguments.clone();
+        let (root, arg) = request_log::extract_request_fields(request.arguments.as_ref());
         let outcome = self.call_tool_validated(request, context).await;
         request_log::record_tool_call(
             self.request_recorder.as_ref(),
             &name,
-            record_arguments.as_ref(),
+            root,
+            arg,
             started,
             &outcome,
         );

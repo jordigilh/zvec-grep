@@ -284,9 +284,13 @@ The daemon additionally writes one JSON line per MCP tool call to
 `~/.zvec-grep/daemon/logs/requests.log` (issue #114), so usage questions —
 which roots are searched, with which query shapes, at what latency — are
 answerable from the product itself. Rotation and retention match the server
-log's size limits and add an age window: under the defaults the daemon's
-whole log footprint (request log plus server log) is bounded by **300 MB or
-30 days, whichever binds first**.
+log's size limits and add an age window: backups older than `maxAgeDays`
+(default 30) are dropped when the log opens, on rotation, and on a periodic
+re-check while writing — a long-lived quiet daemon still sheds history.
+Under the default limits the daemon's whole log footprint (request log plus
+server log, active files plus backups) is about **120 MB or 30 days,
+whichever binds first**; the documented ceiling is 300 MB and exceeding it
+requires explicitly raising `maxBytes` or `keep`.
 
 Unlike `server.log`, the request log intentionally records the queried root
 and the call's primary argument (`query`, `function`, or `pattern`) in clear:
@@ -317,12 +321,12 @@ Example queries:
 jq -r 'select(.ts_ms > now*1000 - 7*86400*1000) | .root' \
   ~/.zvec-grep/daemon/logs/requests.log* | sort | uniq -c | sort -rn | head
 
-# Latency percentiles per tool (sqlite3).
+# Latency and call counts per tool (sqlite3; jq converts the JSONL to CSV).
 sqlite3 :memory: <<'SQL'
-CREATE TABLE r(line);
-.import '|cat ~/.zvec-grep/daemon/logs/requests.log*' r
-SELECT tool, count(*) calls,
-       round(avg(json_extract(line,'$.latency_ms')),1) avg_ms
+.mode csv
+CREATE TABLE r(tool TEXT, latency_ms INTEGER, root TEXT);
+.import "|jq -r '[.tool, .latency_ms, .root] | @csv' ~/.zvec-grep/daemon/logs/requests.log" r
+SELECT tool, count(*) AS calls, round(avg(latency_ms), 1) AS avg_ms
 FROM r GROUP BY tool ORDER BY calls DESC;
 SQL
 ```

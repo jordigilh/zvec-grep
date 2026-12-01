@@ -136,14 +136,14 @@ const NON_TEXT_BLOCK_NOMINAL_CHARS: u64 = 64;
 pub(crate) fn record_tool_call(
     recorder: Option<&Arc<dyn RequestRecorder>>,
     tool: &str,
-    arguments: Option<&JsonObject>,
+    root: Option<String>,
+    arg: Option<String>,
     started: Instant,
     outcome: &Result<CallToolResponse, rmcp::model::ErrorData>,
 ) {
     let Some(recorder) = recorder else {
         return;
     };
-    let (root, arg) = extract_request_fields(arguments);
     let (result_count, freshness, response_chars, is_error, error) = match outcome {
         Ok(response) => {
             let (count, freshness, chars) = summarize_response(response);
@@ -189,6 +189,7 @@ fn unix_millis() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SearchPreview;
     use rmcp::model::{CallToolResult, TextContent};
     use serde_json::json;
 
@@ -261,6 +262,39 @@ mod tests {
         assert_eq!(summarize_response(&empty).0, None);
     }
 
+    /// Boundary test against the real formatter: the summarizer's line
+    /// heuristics must track `format_search_result`'s actual output, not a
+    /// hand-written approximation of it.
+    #[test]
+    fn the_summarizer_reads_the_real_search_format() {
+        let case = zg_testkit::load_mcp_search_cases(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../compat/mcp/search-presentation.json"),
+        )
+        .expect("captured Node.js MCP fixtures")
+        .remove(0);
+        let result: zg_engine::api::context::ContextResult =
+            serde_json::from_value(case.result).expect("context");
+        let items = result.items.len() as u64;
+        let text = crate::search_format::format_search_result(&result, SearchPreview::Short);
+        let response =
+            CallToolResponse::Complete(CallToolResult::success(vec![ContentBlock::Text(
+                TextContent::new(text),
+            )]));
+        let (count, recorded_freshness, chars) = summarize_response(&response);
+        assert_eq!(
+            count,
+            Some(items),
+            "the summarizer must count the formatter's result lines"
+        );
+        assert!(
+            recorded_freshness.as_deref() == Some("fresh")
+                || recorded_freshness.as_deref() == Some("possibly_stale"),
+            "unexpected freshness {recorded_freshness:?}"
+        );
+        assert!(chars > 0);
+    }
+
     #[derive(Default)]
     struct PanickingRecorder;
     impl RequestRecorder for PanickingRecorder {
@@ -286,6 +320,7 @@ mod tests {
             Some(&recorder),
             "zvec_grep_search",
             None,
+            None,
             Instant::now(),
             &ok,
         );
@@ -300,10 +335,14 @@ mod tests {
                     "freshness: stale\n#1 matchedBy=fts src/x.go:1\n",
                 )),
             ])));
+        let (root, arg) = extract_request_fields(Some(&arguments(json!({
+            "root": "/repo", "query": "q"
+        }))));
         record_tool_call(
             Some(&(Arc::clone(&recorder) as Arc<dyn RequestRecorder>)),
             "zvec_grep_search",
-            Some(&arguments(json!({"root": "/repo", "query": "q"}))),
+            root,
+            arg,
             Instant::now(),
             &ok,
         );
@@ -313,6 +352,7 @@ mod tests {
         record_tool_call(
             Some(&(Arc::clone(&recorder) as Arc<dyn RequestRecorder>)),
             "zvec_grep_search",
+            None,
             None,
             Instant::now(),
             &error,
@@ -324,10 +364,14 @@ mod tests {
             Ok(CallToolResponse::Complete(CallToolResult::error(vec![
                 ContentBlock::Text(TextContent::new("query returned no rows")),
             ])));
+        let (root, arg) = extract_request_fields(Some(&arguments(json!({
+            "root": "/repo", "query": "empty"
+        }))));
         record_tool_call(
             Some(&(Arc::clone(&recorder) as Arc<dyn RequestRecorder>)),
             "zvec_grep_search",
-            Some(&arguments(json!({"root": "/repo", "query": "empty"}))),
+            root,
+            arg,
             Instant::now(),
             &tool_error,
         );
