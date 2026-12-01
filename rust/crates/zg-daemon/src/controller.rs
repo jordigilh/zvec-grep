@@ -878,9 +878,15 @@ async fn record_address(
     match (ipv4_healthy, ipv6_healthy) {
         (true, false) => Ok(address),
         (false, true) => Ok(ipv6),
-        _ => Err(DaemonError::UnverifiedEndpoint {
-            address: value.to_owned(),
-        }),
+        _ => {
+            let lock_path = instance_path(home);
+            Err(DaemonError::UnverifiedEndpoint {
+                address: value.to_owned(),
+                home: home.to_owned(),
+                lock_path,
+                probed_url: record.server_url.clone(),
+            })
+        }
     }
 }
 
@@ -892,7 +898,7 @@ fn daemon_dir(home: &Path) -> PathBuf {
     home.join("daemon")
 }
 
-fn instance_path(home: &Path) -> PathBuf {
+pub(crate) fn instance_path(home: &Path) -> PathBuf {
     daemon_dir(home).join(INSTANCE_FILE)
 }
 

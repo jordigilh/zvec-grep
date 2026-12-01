@@ -50,10 +50,19 @@ Create the prefix layout and populate it from the build output:
 ```sh
 mkdir -p "$PREFIX/bin" "$PREFIX/lib/data/jieba_dict" "$PREFIX/home" "$PREFIX/logs"
 cp rust/target/release/zg "$PREFIX/bin/"
+codesign --force --sign - "$PREFIX/bin/zg"
 cp rust/target/release/libzvec_c_api.dylib "$PREFIX/lib/"
+codesign --force --sign - "$PREFIX/lib/libzvec_c_api.dylib"
 D=$(find rust/target/release/build -path '*zvec-prebuilt/data/jieba_dict' | head -1)
 cp "$D"/* "$PREFIX/lib/data/jieba_dict/"
 ```
+
+The `codesign` step is **not** optional on macOS: a freshly built binary is
+ad-hoc signed for the build tree, and copying it over (or next to) an
+installed ad-hoc-signed one invalidates the installed signature. macOS AMFI
+then SIGKILLs the new process on first exec (exit code 137,
+`spctl --assess` rejected) until the copied file is re-signed. See
+"Re-signing after manual binary replacement" below (#111).
 
 The binary carries `@executable_path/../lib` rpaths, so it finds the dylib at
 this layout. The jieba dictionaries are mandatory: the FTS tokenizer resolves
@@ -130,7 +139,17 @@ Then, over MCP on the same port:
 
 1. Build the new release and stage it in a **new** prefix (or replace the
    contents of the existing one while the service is stopped — do not
-   overwrite a running binary).
+   overwrite a running binary). After any `cp` of the binary or dylib into
+   the **staged** location, re-sign the staged files (see "Re-signing after
+   manual binary replacement"):
+   ```sh
+   # new-prefix staging — sign what you just copied, not the old install:
+   NEW_PREFIX=$HOME/.local/zvec-grep-native-<version>
+   codesign --force --sign - "$NEW_PREFIX/bin/zg"
+   codesign --force --sign - "$NEW_PREFIX/lib/libzvec_c_api.dylib"   # only if the dylib was replaced
+   # in-place replacement instead — sign the existing prefix:
+   # codesign --force --sign - "$PREFIX/bin/zg"
+   ```
 2. Stop the service:
    ```sh
    launchctl bootout gui/$(id -u)/io.vectorize.zvec-grep-native
@@ -165,6 +184,49 @@ Then, over MCP on the same port:
    ```
 5. Re-run install verification (against `$PORT` above). If the ORT build
    changed, expect ranking drift (see below) and re-index active workspaces.
+
+## Re-signing after manual binary replacement (macOS AMFI)
+
+Copying a freshly built binary over an installed, ad-hoc-signed one leaves
+the installed file with a signature that no longer matches its contents.
+macOS AMFI kills the new process on first exec, so every attempt to run or
+`launchctl kickstart` the service fails with **exit code 137** (SIGKILL) and
+`spctl --assess -vv` reports the binary as rejected — with no other diagnostic
+anywhere, including `bootstrap.log` (issue #111).
+
+The verified workaround is to re-sign the copied file ad hoc after every
+manual replacement:
+
+```sh
+codesign --force --sign - "$PREFIX/bin/zg"
+codesign --force --sign - "$PREFIX/lib/libzvec_c_api.dylib"   # if the dylib was replaced
+```
+
+Verification:
+
+```sh
+codesign --verify --strict "$PREFIX/bin/zg" && echo signature-ok
+"$PREFIX/bin/zg" --version
+```
+
+Do **not** use `spctl --assess` to validate this workaround: it evaluates
+Gatekeeper policy, which reports any ad-hoc-signed binary as "rejected" —
+including ones with a perfectly valid signature. A `spctl` "rejected" result
+is therefore expected for ad-hoc builds and is not the failure mode. The
+failure mode (#111) is an *invalid* signature, which AMFI punishes with exit
+137 on first exec and which `codesign --verify` (or simply running the
+binary) detects.
+
+Notes:
+
+- `zg --install` does **not** replace the `zg` binary — it only writes agent
+  integration configuration files — so it needs no re-signing step. Every
+  path that copies the binary (the manual install/upgrade blocks above) must
+  re-sign, because `cp` does not preserve a valid signature for changed
+  contents.
+- This is the manual/distribution-notes fix for #111; signed and notarized
+  release artifacts would remove the need for it and remain tracked as an
+  open item below (#75 scope item 1).
 
 ## Rollback to the container
 
@@ -364,7 +426,9 @@ Consequences, applied in this change:
 - Release artifact `zg-<version>-macos-arm64.tar.gz` + `SHA256SUMS` on
   `zg-v*` tags, including the `libonnxruntime.dylib` / `load-dynamic`
   packaging decision and codesign/notarization or the documented
-  `xattr -d com.apple.quarantine` alternative (#75 scope item 1).
+  `xattr -d com.apple.quarantine` alternative (#75 scope item 1; the
+  ad-hoc re-sign required after manual binary replacement is documented in
+  "Re-signing after manual binary replacement", #111).
 - Engine-level workspace-roots allowlist: the container wrapper enforced
   `ZVEC_GREP_WORKSPACE_ROOTS`; the native server trusts loopback callers the
   same way the container's MCP endpoint did. Needs an engine-level guard
