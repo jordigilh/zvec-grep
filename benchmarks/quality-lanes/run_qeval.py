@@ -137,8 +137,15 @@ def main() -> None:
         build_stderr = build.stderr.strip()[:2000]
 
     # Build the index once (refresh wait), then run the measured pass with
-    # refresh off so every query sees the same frozen index.
-    run_queries(binary, root, queries[:1], "wait", model_cache, args.device)
+    # refresh off so every query sees the same frozen index. If the warmup
+    # itself fails after a tolerated build failure, the saved build stderr
+    # rides along so the initiating error is not lost.
+    try:
+        run_queries(binary, root, queries[:1], "wait", model_cache, args.device)
+    except SystemExit as warmup_error:
+        if build_stderr:
+            raise SystemExit(f"{warmup_error}; build stderr: {build_stderr}") from warmup_error
+        raise
     if args.model:
         expected_name = args.model.split("/", 1)[-1]
         recorded = recorded_model_name(root)
@@ -162,6 +169,12 @@ def main() -> None:
         "fixture_id": manifest["fixture_id"],
         "source": qrels["source"],
         "result_limit": 10,
+        # The requested model and device are recorded so later comparisons do
+        # not depend on directory names: the same binary and fixture can
+        # produce different rows per selection. The device is the requested
+        # one, not a verified execution placement.
+        "model": args.model,
+        "requested_device": args.device,
         "runs": [{"backend": "zvec-cli-hybrid", "queries": normalized_queries}],
     }
     metrics = evaluate(qrels, runs, cutoff=10)
@@ -170,6 +183,8 @@ def main() -> None:
     (output / "raw-runs.json").write_text(json.dumps({
         "binary_sha256": binary_sha256,
         "root": str(root),
+        "model": args.model,
+        "requested_device": args.device,
         "queries": rows,
     }, indent=2) + "\n", encoding="utf-8")
     (output / "normalized-runs.json").write_text(json.dumps(runs, indent=2) + "\n", encoding="utf-8")
@@ -178,6 +193,8 @@ def main() -> None:
     print(json.dumps({
         "fixture_id": manifest["fixture_id"],
         "binary_sha256": binary_sha256,
+        "model": args.model,
+        "requested_device": args.device,
         "ndcg@10": overall["ndcg@10"],
         "mrr@10": overall["mrr@10"],
         "recall@10": overall["recall@10"],

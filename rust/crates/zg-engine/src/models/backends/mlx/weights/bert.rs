@@ -91,27 +91,40 @@ impl BertWeights {
         tensors: &HashMap<String, Array>,
         signal: &CancellationToken,
     ) -> Result<Self, ModelError> {
+        Self::build(tensors, || signal.is_cancelled())
+    }
+
+    /// Converts the layers and the embedding tensors, checking the caller's
+    /// cancellation gate before each layer, after the final layer, and before
+    /// the embedding conversion: a load cancelled at any of those points
+    /// stops without spending further work. The gate is injectable so tests
+    /// can cancel deterministically between two layers.
+    fn build(
+        tensors: &HashMap<String, Array>,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Self, ModelError> {
+        let stop = || ModelError::cancelled("MLX weight load was cancelled");
         let mut layers = Vec::with_capacity(LAYER_COUNT);
         for index in 0..LAYER_COUNT {
-            if signal.is_cancelled() {
-                return Err(ModelError::cancelled("MLX weight load was cancelled"));
+            if cancelled() {
+                return Err(stop());
             }
             layers.push(BertLayerWeights::from_tensors(tensors, index)?);
         }
-        Self::assemble(tensors, layers, signal)
+        // A token cancelled during the final layer must not spend work
+        // converting the embedding tensors.
+        if cancelled() {
+            return Err(stop());
+        }
+        Self::assemble(tensors, layers)
     }
 
-    /// Completes the weight set once every layer is converted. The cancellation
-    /// check comes first: a token cancelled during the final layer must not
-    /// spend work converting the embedding tensors.
+    /// Completes the weight set once every layer is converted. Cancellation
+    /// is checked by [`Self::build`] before this runs.
     fn assemble(
         tensors: &HashMap<String, Array>,
         layers: Vec<BertLayerWeights>,
-        signal: &CancellationToken,
     ) -> Result<Self, ModelError> {
-        if signal.is_cancelled() {
-            return Err(ModelError::cancelled("MLX weight load was cancelled"));
-        }
         Ok(Self {
             word_embeddings: tensor(
                 tensors,
@@ -242,11 +255,10 @@ impl BertLayerWeights {
 mod tests {
     use std::{collections::HashMap, path::Path};
 
-    use mlx_rs::{Array, Dtype};
+    use mlx_rs::Array;
 
     use super::{
         BertWeights, EMBEDDING_INPUTS, HIDDEN_SIZE, INTERMEDIATE_SIZE, LAYER_COUNT, POSITION_COUNT,
-        tensor,
     };
     use crate::models::spi::ModelError;
 
@@ -281,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_between_layers_stops_the_load() {
+    fn a_pre_cancelled_token_stops_before_the_first_layer() {
         let signal = tokio_util::sync::CancellationToken::new();
         signal.cancel();
         let error = BertWeights::from_tensors(&HashMap::new(), &signal)
@@ -290,14 +302,132 @@ mod tests {
         assert_eq!(code(&error), crate::EngineError::CANCELLED);
     }
 
-    #[test]
-    fn cancellation_before_the_embedding_conversion_stops_the_assemble_step() {
-        let signal = tokio_util::sync::CancellationToken::new();
-        signal.cancel();
-        let error = BertWeights::assemble(&HashMap::new(), Vec::new(), &signal)
-            .err()
-            .expect("cancelled assembly");
-        assert_eq!(code(&error), crate::EngineError::CANCELLED);
+    /// A full, shape-valid tensor map with constant values, for tests that
+    /// exercise the load flow rather than the wiring (which the tagged
+    /// sentinel test covers).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the 101-tensor table is enumerated name by name; a loop \
+                  over shared name fragments would hide the layout it pins"
+    )]
+    fn valid_tensor_map(positions: i32) -> HashMap<String, Array> {
+        let mut tensors = HashMap::new();
+        let add = |tensors: &mut HashMap<String, Array>, name: String, shape: Vec<i32>| {
+            let length = shape
+                .iter()
+                .map(|dimension| usize::try_from(*dimension).expect("positive dimension"))
+                .product();
+            tensors.insert(name, Array::from_slice(&vec![0.5_f32; length], &shape));
+        };
+        add(
+            &mut tensors,
+            "embeddings.word_embeddings.weight".to_owned(),
+            vec![16, HIDDEN_SIZE],
+        );
+        add(
+            &mut tensors,
+            "embeddings.position_embeddings.weight".to_owned(),
+            vec![positions, HIDDEN_SIZE],
+        );
+        add(
+            &mut tensors,
+            "embeddings.token_type_embeddings.weight".to_owned(),
+            vec![2, HIDDEN_SIZE],
+        );
+        add(
+            &mut tensors,
+            "embeddings.LayerNorm.weight".to_owned(),
+            vec![HIDDEN_SIZE],
+        );
+        add(
+            &mut tensors,
+            "embeddings.LayerNorm.bias".to_owned(),
+            vec![HIDDEN_SIZE],
+        );
+        for layer in 0..LAYER_COUNT {
+            let prefix = format!("encoder.layer.{layer}.");
+            add(
+                &mut tensors,
+                format!("{prefix}attention.self.query.weight"),
+                vec![HIDDEN_SIZE, HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}attention.self.query.bias"),
+                vec![HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}attention.self.key.weight"),
+                vec![HIDDEN_SIZE, HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}attention.self.key.bias"),
+                vec![HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}attention.self.value.weight"),
+                vec![HIDDEN_SIZE, HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}attention.self.value.bias"),
+                vec![HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}attention.output.dense.weight"),
+                vec![HIDDEN_SIZE, HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}attention.output.dense.bias"),
+                vec![HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}attention.output.LayerNorm.weight"),
+                vec![HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}attention.output.LayerNorm.bias"),
+                vec![HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}intermediate.dense.weight"),
+                vec![INTERMEDIATE_SIZE, HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}intermediate.dense.bias"),
+                vec![INTERMEDIATE_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}output.dense.weight"),
+                vec![HIDDEN_SIZE, INTERMEDIATE_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}output.dense.bias"),
+                vec![HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}output.LayerNorm.weight"),
+                vec![HIDDEN_SIZE],
+            );
+            add(
+                &mut tensors,
+                format!("{prefix}output.LayerNorm.bias"),
+                vec![HIDDEN_SIZE],
+            );
+        }
+        tensors
     }
 
     #[test]
@@ -491,29 +621,64 @@ mod tests {
 
     #[test]
     fn position_embeddings_are_pinned_to_the_checkpoint_table() {
-        let mut tensors = HashMap::new();
-        tensors.insert(
-            "embeddings.position_embeddings.weight".to_owned(),
-            Array::from_slice(
-                &vec![0.25_f32; 512 * HIDDEN_SIZE as usize],
-                &[512, HIDDEN_SIZE],
-            ),
-        );
-        let array = tensor(
-            &tensors,
-            "embeddings.position_embeddings.weight",
-            &[POSITION_COUNT, HIDDEN_SIZE],
-        )
-        .expect("valid tensor");
-        assert_eq!(array.dtype(), Dtype::Float16);
-        // A short position table must fail the load structurally rather than
-        // surface as an out-of-range position lookup at embed time.
-        let error = tensor(
-            &tensors,
-            "embeddings.position_embeddings.weight",
-            &[POSITION_COUNT - 1, HIDDEN_SIZE],
-        )
-        .expect_err("short position table");
+        // The full load accepts the checkpoint's 512-row table.
+        let Ok(_weights) = BertWeights::build(&valid_tensor_map(POSITION_COUNT), || false) else {
+            panic!("the checkpoint position table loads")
+        };
+        // A short table must fail the loader itself — not just the shared
+        // shape matcher — so it surfaces as a structured load failure rather
+        // than an out-of-range position lookup at embed time.
+        let Err(error) = BertWeights::build(&valid_tensor_map(POSITION_COUNT - 1), || false) else {
+            panic!("short position table")
+        };
         assert_eq!(code(&error), crate::EngineError::STORAGE_FAILURE);
+        assert!(
+            error
+                .cause()
+                .expect("missing tensor detail")
+                .contains("position_embeddings")
+        );
+    }
+
+    /// A cancellation arriving between two layer conversions stops the load:
+    /// the gate is consulted before every layer, so a gate that turns
+    /// cancelled on its second call proves layer 0 converted between the
+    /// first and second check.
+    #[test]
+    fn cancellation_between_layers_stops_the_load() {
+        let tensors = valid_tensor_map(POSITION_COUNT);
+        let mut checks = 0_usize;
+        let Err(error) = BertWeights::build(&tensors, || {
+            checks += 1;
+            checks > 1
+        }) else {
+            panic!("cancelled between layers")
+        };
+        assert_eq!(code(&error), crate::EngineError::CANCELLED);
+        assert_eq!(
+            checks, 2,
+            "layer 0 must have converted between the two gate checks"
+        );
+    }
+
+    /// A cancellation arriving during the final layer stops the load before
+    /// the embedding tensors convert: the gate runs once more after the
+    /// layer loop.
+    #[test]
+    fn cancellation_after_the_final_layer_stops_before_the_embedding_conversion() {
+        let tensors = valid_tensor_map(POSITION_COUNT);
+        let mut checks = 0_usize;
+        let Err(error) = BertWeights::build(&tensors, || {
+            checks += 1;
+            checks > LAYER_COUNT
+        }) else {
+            panic!("cancelled after the final layer")
+        };
+        assert_eq!(code(&error), crate::EngineError::CANCELLED);
+        assert_eq!(
+            checks,
+            LAYER_COUNT + 1,
+            "all six layers must convert, then the post-loop check must fire"
+        );
     }
 }

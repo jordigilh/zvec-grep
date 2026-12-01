@@ -221,6 +221,11 @@ mod tests {
             );
         }
         assert_eq!(
+            CodeLanguage::Go.preferred_model(),
+            "local/gte-modernbert-base",
+            "gte stays the Go default"
+        );
+        assert_eq!(
             CodeLanguage::Rust.preferred_model(),
             "local/jina-embeddings-v2-base-code",
             "jina stays the Rust default"

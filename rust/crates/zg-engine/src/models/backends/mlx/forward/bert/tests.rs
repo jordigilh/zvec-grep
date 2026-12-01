@@ -220,19 +220,23 @@ fn gelu_erf_matches_the_reference_value_and_stays_fp16() {
             "the GELU output must stay fp16 so the following projection stays fp16"
         );
         let value = values(&activated);
+        // The erf form gives gelu(1) = 0.8413447; the tanh approximation
+        // gives 0.8411919, outside this tolerance.
         assert!(
-            (value[0] - 0.841_344_7).abs() < 1e-3,
+            (value[0] - 0.841_344_7).abs() < 1e-4,
             "expected gelu(1) = 0.8413447 (fp16 precision), got {}",
             value[0]
         );
-        // gelu(-2) = -0.0455002: the erf form is odd-symmetric around the
-        // input sign, a tanh approximation would differ in the third decimal.
+        // gelu(-2) = -0.0455002 (erf) vs -0.0453986 (tanh): the difference is
+        // ~1e-4, so this tolerance accepts the fp16-rounded erf result and
+        // rejects the tanh approximation. GELU is not odd-symmetric; the
+        // negative probe is where the two forms separate most.
         let input = Array::from_slice(&[-2.0_f32], &[1])
             .as_type::<half::f16>()
             .expect("fp16");
         let value = values(&gelu_erf(&input).expect("gelu"));
         assert!(
-            (value[0] - -0.045_500_2).abs() < 1e-3,
+            (value[0] - -0.045_500_2).abs() < 5e-5,
             "expected gelu(-2) = -0.0455002, got {}",
             value[0]
         );
