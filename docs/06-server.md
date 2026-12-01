@@ -273,11 +273,13 @@ Configure logging in `~/.zvec-grep/config.json`, preserving your other settings:
 ```
 
 `maxBytes` must be a positive safe integer; `keep` must be a non-negative safe
-integer and counts backups in addition to the active file. Setting `keep` to
+integer and counts backups in addition to the active file. `maxBytes` and
+`keep` together must stay within a 150 MB per-log budget — the daemon keeps
+two logs under a 300 MB cap. Setting `keep` to
 `0` removes the temporary backup after rotation completes. `maxAgeDays` must
 be an integer from 1 to 36_500 (a century) and bounds how long any log file —
-`server.log` or `requests.log` — may go unwritten before it is rotated out.
-`requests` must be a boolean and toggles the request log.
+`server.log` or `requests.log` — may accumulate records before it is rotated
+out. `requests` must be a boolean and toggles the request log.
 Restart the daemon after changing these settings.
 
 Successful `GET /healthz` completion events have level `debug` and are omitted
@@ -291,18 +293,18 @@ The daemon additionally writes one JSON line per MCP tool call to
 `~/.zvec-grep/daemon/logs/requests.log` (issue #114), so usage questions —
 which roots are searched, with which query shapes, at what latency — are
 answerable from the product itself. Rotation and retention match the server
-log's size limits and add an age window that applies per file: a log file
-that has gone unwritten for `maxAgeDays` (default 30) — meaning every record
-in it is at least that old — is rotated out on the first write after the
-window passes, including the first write after a restart (the restart seeds
-the check as due), with up to half a window of slack on a continuously
-running daemon. The window bounds file inactivity, not individual record
-age: a file that keeps receiving writes is bounded by `maxBytes` only.
-Under the default limits the daemon's whole
+log's size limits and add an age window that applies per file: a log file is
+rotated out once it has been accumulating records for `maxAgeDays`
+(default 30) — measured from the file's first record, not its last write, so
+a file receiving small daily writes still expires its oldest records. The
+rotated backup is stamped with the file's accumulation start and is pruned
+once every record in it is at least that old. A restart resets an existing
+file's clock to its last write, so records may survive up to one additional
+window after a restart. Under the default limits the daemon's whole
 log footprint (request log plus server log, active files plus backups)
 stays around 120 MB, with each file able to exceed its size limit by one
-complete record; the documented ceiling
-is 300 MB and exceeding it requires explicitly raising `maxBytes` or `keep`.
+complete record; the combined cap is 300 MB and `maxBytes`/`keep`
+configurations that would exceed it are rejected.
 
 Only MCP `tools/call` traffic is recorded. CLI commands that talk to the
 same daemon over its HTTP control endpoint (`zg --server context`, `info`,

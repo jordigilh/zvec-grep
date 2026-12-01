@@ -253,6 +253,25 @@ fn parse_log(fields: &Map<String, Value>) -> Result<Option<Value>, EngineError> 
             parsed.insert(name.to_owned(), json!(number));
         }
     }
+    // The daemon keeps two logs (server and request), each with `keep`
+    // backups plus the active file, and the combined footprint is capped at
+    // 300 MB (issue #114): the per-log budget is 150 MB. `checked_mul`
+    // guards the product of two independently large values.
+    let max_bytes = parsed
+        .get("maxBytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(10 * 1024 * 1024);
+    let keep = parsed.get("keep").and_then(Value::as_u64).unwrap_or(5);
+    if max_bytes
+        .checked_mul(keep.saturating_add(1))
+        .is_none_or(|budget| budget > 150 * 1024 * 1024)
+    {
+        return Err(EngineError::invalid_argument(
+            "Invalid global config field: log.maxBytes and log.keep together exceed the \
+             150 MB per-log budget (the daemon keeps two logs under a 300 MB cap); \
+             reduce maxBytes or keep",
+        ));
+    }
     if let Some(value) = fields.get("maxAgeDays") {
         // Capped far below the generic JSON-safe maximum: the value becomes
         // `Duration::from_secs(days * 86_400)`, and an unbounded u64 would
@@ -891,6 +910,12 @@ mod tests {
             json!({"maxAgeDays": "30"}),
             json!({"maxAgeDays": 36_501}),
             json!({"requests": "yes"}),
+            // The combined 300 MB cap: two logs × (keep + 1) files ×
+            // maxBytes must stay within 150 MB per log.
+            json!({"maxBytes": 157_286_401, "keep": 0}),
+            json!({"maxBytes": 1024, "keep": 153_600}),
+            // A keep-only raise mixes with the default maxBytes.
+            json!({"keep": 100}),
         ] {
             fs::write(
                 &path,
@@ -901,7 +926,7 @@ mod tests {
         }
         fs::write(
             &path,
-            br#"{"version":1,"log":{"maxBytes":1024,"keep":0,"level":"debug","maxAgeDays":7,"requests":false}}"#,
+            br#"{"version":1,"log":{"maxBytes":157286400,"keep":0,"level":"debug","maxAgeDays":7,"requests":false}}"#,
         )
         .expect("configuration");
         assert!(read_at(&path).is_ok());

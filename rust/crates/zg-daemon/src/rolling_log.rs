@@ -36,6 +36,15 @@ struct LogFile {
     /// daemon that never fills a file never rotates, so the window is also
     /// re-checked while writing — at most once per half window.
     next_prune: SystemTime,
+    /// When this active file started accumulating records. Records are
+    /// expired by accumulation age, not by the last write: a file receiving
+    /// a small daily write would otherwise refresh its mtime forever and
+    /// keep its oldest records indefinitely. The rotation stamps each
+    /// backup's mtime with this moment, so a backup is pruned once every
+    /// record in it is at least `max_age` old. A restart resets the clock
+    /// to the file's last write (the best available signal), so records
+    /// may survive up to one additional window after a restart.
+    active_since: SystemTime,
 }
 
 /// How often the append path re-checks the age window.
@@ -72,17 +81,15 @@ impl RollingLog {
         let file = open_active(path)?;
         let metadata = file.metadata()?;
         let bytes = metadata.len();
-        // An active file already older than the window must not absorb the
-        // next record: seeding the prune schedule as due makes the first
-        // write rotate it out before appending. Without this, a daemon that
-        // restarts after a quiet stretch would land its next record in the
-        // aged file and refresh its mtime, trapping the old records until
-        // size rotation.
-        let aged = metadata
-            .modified()
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age >= options.max_age);
+        let modified = metadata.modified().ok().unwrap_or(now);
+        // The accumulation clock starts at the file's last write — the best
+        // available signal after a restart. For an already-aged file this
+        // also seeds the prune schedule as due, so the first write rotates
+        // the aged file out instead of refreshing it.
+        let active_since = if bytes > 0 { modified } else { now };
+        let aged = now
+            .duration_since(active_since)
+            .is_ok_and(|age| age >= options.max_age);
         let next_prune = if aged && bytes > 0 {
             now
         } else {
@@ -93,6 +100,7 @@ impl RollingLog {
             file: Some(file),
             bytes,
             next_prune,
+            active_since,
             options,
         }))))
     }
@@ -211,33 +219,38 @@ impl LogFile {
                 Err(error) => return RecordOutcome::failed(error),
             };
             self.bytes = metadata.len();
-            self.file = Some(file);
-            // A file that aged while this handle was closed gets the same
-            // treatment as at open: the next check is due, so the first
-            // write rotates it out instead of refreshing its mtime.
-            if self.bytes > 0 && self.active_is_aged(SystemTime::now()) {
-                self.next_prune = SystemTime::now();
+            // The accumulation clock restarts at the file's last write, as
+            // at open (the best available signal after the handle was
+            // closed).
+            if self.bytes > 0 {
+                self.active_since = metadata.modified().unwrap_or(SystemTime::now());
             }
+            self.file = Some(file);
+        }
+        let mut outcome = RecordOutcome::ok();
+        let now = SystemTime::now();
+        // Records are expired by accumulation age, not by the last write: a
+        // file that has been receiving small daily writes would refresh its
+        // mtime forever and keep its oldest records indefinitely. The check
+        // is an in-memory comparison, so it runs on every write. A file
+        // already aged when opened (or reopened) has its prune schedule
+        // seeded as due, so the aged-file case is covered by the gate too.
+        if self.bytes > 0
+            && now
+                .duration_since(self.active_since)
+                .is_ok_and(|age| age >= self.options.max_age)
+        {
+            let rotation = self.rotate();
+            Self::apply(rotation, &mut outcome);
         }
         // A resident daemon that never fills a file never rotates, so the
-        // age window is re-checked before writing — at most once per half
-        // window, so the check cannot tax a busy log. Two things happen
-        // here: an active file that has gone unwritten for the whole window
-        // (all its records at least that old) is rotated out pre-write, so
-        // the incoming record lands in a fresh file and the aged file —
-        // whose mtime the rename preserves — is immediately expired for the
-        // prune; and expired backups are dropped. Prune failures are
+        // age window is also re-checked on a schedule — at most once per
+        // half window — to shed expired backups. Prune failures are
         // reported as warnings after the lock is released, never as failed
         // appends, and the schedule advances so one bad directory does not
         // retry on every write.
-        let mut outcome = RecordOutcome::ok();
-        let now = SystemTime::now();
         if now >= self.next_prune {
             self.next_prune = now + prune_interval(self.options.max_age);
-            if self.bytes > 0 && self.active_is_aged(now) {
-                let rotation = self.rotate();
-                Self::apply(rotation, &mut outcome);
-            }
             if let Err(error) =
                 prune_backups(&self.path, self.options.keep, self.options.max_age, now)
             {
@@ -262,8 +275,18 @@ impl LogFile {
                     // Roll the partial write back to the record boundary: a
                     // truncated line would corrupt the JSONL for every
                     // consumer, and the next append must start clean.
-                    if let Some(file) = self.file.as_ref() {
-                        let _ = file.set_len(self.bytes);
+                    let boundary = self.bytes;
+                    let truncated = self
+                        .file
+                        .as_ref()
+                        .is_some_and(|file| file.set_len(boundary).is_ok());
+                    if !truncated {
+                        // The rollback failed, so the file ends mid-record.
+                        // Rotate the corrupt file aside — the next append
+                        // must not land after the partial line — and keep
+                        // the original write error as the outcome.
+                        let rotation = self.rotate();
+                        let () = Self::apply(rotation, &mut outcome);
                     }
                     outcome.result = Err(error);
                 }
@@ -289,24 +312,18 @@ impl LogFile {
         }
     }
 
-    /// Whether the active file has gone unwritten for the whole age window.
-    /// The mtime is the moment of its last record, so every record in the
-    /// file is at least this old.
-    fn active_is_aged(&self, now: SystemTime) -> bool {
-        self.file
-            .as_ref()
-            .and_then(|file| file.metadata().ok())
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age >= self.options.max_age)
-    }
-
     /// Rotates the active file to the newest backup. Returns the rotation
     /// result plus a prune warning that the caller must emit only after the
     /// log lock is released.
+    ///
+    /// The rotated backup's mtime is stamped with the active file's
+    /// accumulation start, so the backup is pruned once every record in it
+    /// is at least `max_age` old — the last write's mtime would understate
+    /// the age of the older records.
     fn rotate(&mut self) -> (io::Result<()>, Option<io::Error>) {
         self.file.take();
         let now = SystemTime::now();
+        let active_since = self.active_since;
         let rotation = (|| -> io::Result<()> {
             if self.options.keep == 0 {
                 fs::remove_file(&self.path)?;
@@ -323,7 +340,15 @@ impl LogFile {
                         fs::rename(source, backup_path(&self.path, index + 1))?;
                     }
                 }
-                fs::rename(&self.path, backup_path(&self.path, 1))?;
+                let backup = backup_path(&self.path, 1);
+                fs::rename(&self.path, &backup)?;
+                // Stamp the backup with the accumulation start. Best effort:
+                // the filesystem mtime only affects when the prune fires,
+                // never correctness.
+                let _ = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&backup)
+                    .and_then(|file| file.set_modified(active_since));
             }
             Ok(())
         })();
@@ -339,6 +364,8 @@ impl LogFile {
             self.file = Some(file);
             Ok(())
         });
+        // The fresh active file starts a new accumulation clock.
+        self.active_since = now;
         (rotation.and(reopened), prune_warning)
     }
 }
@@ -650,10 +677,11 @@ mod tests {
             past,
         )
         .expect("log");
-        // After the open, sabotage the prune: a directory where a backup
-        // file is expected makes remove_file fail, so the append-path prune
-        // produces a warning.
-        fs::create_dir_all(backup_path(&path, 1)).expect("sabotaged backup");
+        // After the open, sabotage the prune: a directory at an index beyond
+        // `keep` is expired by retention, so the prune attempts to remove it
+        // and fails on EISDIR — producing the warning the probe must observe
+        // outside the lock.
+        fs::create_dir_all(backup_path(&path, 6)).expect("sabotaged backup");
         let probe_log = log.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(move || Probe(probe_log.clone()))
@@ -705,6 +733,55 @@ mod tests {
         assert!(
             !backup_path(&path, 1).exists(),
             "the rotated-out aged file must be pruned"
+        );
+    }
+
+    #[test]
+    fn a_file_receiving_regular_writes_still_expires_its_oldest_records() {
+        let home = tempfile::tempdir().expect("home");
+        let directory = home.path().join("daemon").join("logs");
+        fs::create_dir_all(&directory).expect("directory");
+        let path = directory.join("server.log");
+        // CodeRabbit's major: a small daily write refreshes the file's mtime
+        // forever, so an inactivity window never fires and the first record
+        // survives indefinitely. The accumulation clock does not refresh on
+        // writes: opened with a clock 50 days in the past (an empty file
+        // starts accumulating "then"), the first record lands, and the
+        // second write — even though the file's mtime is seconds old —
+        // rotates the file out because it has been accumulating for longer
+        // than the 30-day window.
+        let past = SystemTime::now() - Duration::from_hours(24 * 50);
+        let log = RollingLog::open_at(
+            &path,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+            past,
+        )
+        .expect("log");
+        write(&log, "record 1\n");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "record 1\n",
+            "the first record lands in the empty file"
+        );
+        write(&log, "record 2\n");
+        // The accumulation age (50 days) exceeds the window even though the
+        // file's mtime is fresh: the file rotates out, the backup is stamped
+        // with the accumulation start and immediately expires, and the
+        // second record lands in a fresh file.
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "record 2\n",
+            "the second write must land in a fresh file"
+        );
+        assert!(
+            !backup_path(&path, 1).exists(),
+            "the rotated file, stamped with its accumulation start, must be pruned"
         );
     }
 
