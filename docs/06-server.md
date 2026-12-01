@@ -254,6 +254,8 @@ Existing logs are checked on the first write
 following a restart. Rotation happens after a complete record brings the file to
 or above the limit; the new active file may therefore be empty. Each JSON record
 is kept intact, so a rotated file may exceed the limit by one record.
+An age window also applies to `server.log` exactly as to the request log:
+files untouched for `maxAgeDays` days are rotated out.
 
 Configure logging in `~/.zvec-grep/config.json`, preserving your other settings:
 
@@ -263,14 +265,19 @@ Configure logging in `~/.zvec-grep/config.json`, preserving your other settings:
   "log": {
     "maxBytes": 10485760,
     "keep": 5,
-    "level": "info"
+    "level": "info",
+    "maxAgeDays": 30,
+    "requests": true
   }
 }
 ```
 
 `maxBytes` must be a positive safe integer; `keep` must be a non-negative safe
 integer and counts backups in addition to the active file. Setting `keep` to
-`0` removes the temporary backup after rotation completes.
+`0` removes the temporary backup after rotation completes. `maxAgeDays` must
+be an integer from 1 to 36_500 (a century) and bounds how long any log file —
+`server.log` or `requests.log` — may go unwritten before it is rotated out.
+`requests` must be a boolean and toggles the request log.
 Restart the daemon after changing these settings.
 
 Successful `GET /healthz` completion events have level `debug` and are omitted
@@ -317,7 +324,7 @@ Record schema (`schema_version` 1):
 | `ts_ms` | Unix epoch milliseconds |
 | `tool` | MCP tool name |
 | `root` | Workspace root, when the tool takes one |
-| `arg` | Primary argument (`query`, joined `queries`/`fts`/`vector` groups, `function`, `pattern`, `command`, or a path tool's `source`), when present |
+| `arg` | Primary argument (`query`, joined `queries`/`fts`/`vector` groups, `function`, `pattern`, `command`, or a path tool's `source`/`target`), when present |
 | `latency_ms` | Server-side execution time |
 | `is_error` | Whether the call failed |
 | `error` | Error message for failed calls (may echo call input such as paths) |
@@ -344,4 +351,7 @@ SQL
 
 The recorder is observability only: it cannot change a tool call's outcome,
 and a request log that fails to open leaves the daemon serving without
-request records (the failure is logged to `server.log`).
+request records (the failure is logged to `server.log`). One limitation: a
+call that crashes the tool handler itself (a panic rather than an error
+return) emits no record — panic containment for handlers belongs to the MCP
+runtime, not the recorder.
