@@ -126,7 +126,10 @@ mod tests {
         )
         .expect("rotated log");
         // Every line in every file is a complete JSON record: rotation
-        // happens between records, never inside one.
+        // happens between records, never inside one. A file is rotated
+        // before a record would push it past the limit, so the active file
+        // holds the final record alone and the newest backup holds the
+        // middle pair.
         for text in [&active, &backup] {
             for line in text.lines() {
                 assert!(serde_json::from_str::<serde_json::Value>(line).is_ok());

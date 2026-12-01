@@ -297,14 +297,16 @@ log's size limits and add an age window that applies per file: a log file is
 rotated out once it has been accumulating records for `maxAgeDays`
 (default 30) — measured from the file's first record, not its last write, so
 a file receiving small daily writes still expires its oldest records. The
+accumulation start persists across restarts in a `.since` sidecar next to
+the log (the file's last write is the fallback on a fresh install). The
 rotated backup is stamped with the file's accumulation start and is pruned
-once every record in it is at least that old. A restart resets an existing
-file's clock to its last write, so records may survive up to one additional
-window after a restart. Under the default limits the daemon's whole
-log footprint (request log plus server log, active files plus backups)
-stays around 120 MB, with each file able to exceed its size limit by one
-complete record; the combined cap is 300 MB and `maxBytes`/`keep`
-configurations that would exceed it are rejected.
+once every record in it is at least that old. A file is rotated before an
+incoming record would push it past `maxBytes`, so the runtime footprint is
+bounded by the configured limits; only a single record larger than
+`maxBytes` itself can overshoot a file. Under the default limits the
+daemon's whole log footprint (request log plus server log, active files
+plus backups) stays around 120 MB; the combined cap is 300 MB and
+`maxBytes`/`keep` configurations that would exceed it are rejected.
 
 Only MCP `tools/call` traffic is recorded. CLI commands that talk to the
 same daemon over its HTTP control endpoint (`zg --server context`, `info`,

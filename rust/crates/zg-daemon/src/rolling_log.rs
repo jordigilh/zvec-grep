@@ -2,19 +2,23 @@
 //!
 //! One rotation mechanism serves both daemon logs: the tracing `server.log`
 //! and the per-request `requests.log` (issue #114). Rotation is bounded by
-//! the configured size (`max_bytes` per file, `keep` backups) and by age
-//! (`max_age`): a backup older than the window is deleted on open, on
-//! rotation, and — because a resident daemon that never fills a file never
-//! rotates — on a time-gated re-check while writing, so a quiet daemon still
-//! sheds history and the total footprint stays within "300 MB or 30 days,
-//! whichever binds first" under the default limits.
+//! the configured size (`max_bytes` per file, `keep` backups — a file is
+//! rotated before a record would push it past the limit, so only a single
+//! record larger than `max_bytes` itself can overshoot) and by age
+//! (`max_age`, measured from a file's first record and persisted across
+//! restarts in a `.since` sidecar): backups whose every record is older than
+//! the window are deleted on open, on rotation, and — because a resident
+//! daemon that never fills a file never rotates — on a time-gated re-check
+//! while writing. The configured limits keep both logs' combined footprint
+//! around 120 MB under defaults; see `docs/06-server.md` for the exact
+//! semantics and bounds.
 
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use zg_engine::config::DaemonLogOptions;
@@ -41,10 +45,15 @@ struct LogFile {
     /// a small daily write would otherwise refresh its mtime forever and
     /// keep its oldest records indefinitely. The rotation stamps each
     /// backup's mtime with this moment, so a backup is pruned once every
-    /// record in it is at least `max_age` old. A restart resets the clock
-    /// to the file's last write (the best available signal), so records
-    /// may survive up to one additional window after a restart.
+    /// record in it is at least `max_age` old. The value persists in a
+    /// `.since` sidecar across restarts; the file's last write is the
+    /// fallback when no sidecar exists (a fresh install).
     active_since: SystemTime,
+    /// The record boundary to restore before any further append, set when a
+    /// partial write could not be truncated back. While set, every append
+    /// first attempts recovery (truncate, then rotate); if recovery fails,
+    /// the append is rejected rather than landing after the partial line.
+    corrupt_boundary: Option<u64>,
 }
 
 /// How often the append path re-checks the age window.
@@ -82,11 +91,18 @@ impl RollingLog {
         let metadata = file.metadata()?;
         let bytes = metadata.len();
         let modified = metadata.modified().ok().unwrap_or(now);
-        // The accumulation clock starts at the file's last write — the best
-        // available signal after a restart. For an already-aged file this
-        // also seeds the prune schedule as due, so the first write rotates
-        // the aged file out instead of refreshing it.
-        let active_since = if bytes > 0 { modified } else { now };
+        // The accumulation clock persists in a `.since` sidecar so repeated
+        // restarts cannot keep resetting it (a daily write plus a daily
+        // restart would otherwise refresh the fallback signal — the last
+        // write's mtime — forever). Without a sidecar, the file's last write
+        // is the best available signal, and the sidecar is (re)written with
+        // the derived value so later restarts preserve it. For an already
+        // aged file this also seeds the prune schedule as due, so the first
+        // write rotates the aged file out instead of refreshing it.
+        let active_since = read_since(path)
+            .or(if bytes > 0 { Some(modified) } else { None })
+            .unwrap_or(now);
+        let _ = write_since(path, active_since);
         let aged = now
             .duration_since(active_since)
             .is_ok_and(|age| age >= options.max_age);
@@ -101,6 +117,7 @@ impl RollingLog {
             bytes,
             next_prune,
             active_since,
+            corrupt_boundary: None,
             options,
         }))))
     }
@@ -209,6 +226,15 @@ impl LogFile {
     /// The write outcome plus any warning that must be emitted only after
     /// the log lock is released (see [`RollingLog::append`]).
     fn write_record(&mut self, record: &[u8]) -> RecordOutcome {
+        // A previous partial write could not be rolled back: recover first
+        // (truncate to the boundary, else rotate the corrupt file aside) and
+        // reject the append if recovery fails — never land a record after a
+        // partial line.
+        if let Some(boundary) = self.corrupt_boundary
+            && let Err(error) = self.recover(boundary)
+        {
+            return RecordOutcome::failed(error);
+        }
         if self.file.is_none() {
             let file = match open_active(&self.path) {
                 Ok(file) => file,
@@ -219,12 +245,10 @@ impl LogFile {
                 Err(error) => return RecordOutcome::failed(error),
             };
             self.bytes = metadata.len();
-            // The accumulation clock restarts at the file's last write, as
-            // at open (the best available signal after the handle was
-            // closed).
-            if self.bytes > 0 {
-                self.active_since = metadata.modified().unwrap_or(SystemTime::now());
-            }
+            // The accumulation clock comes from the sidecar, as at open;
+            // the last write is the fallback.
+            self.active_since = read_since(&self.path)
+                .unwrap_or_else(|| metadata.modified().unwrap_or(SystemTime::now()));
             self.file = Some(file);
         }
         let mut outcome = RecordOutcome::ok();
@@ -232,9 +256,7 @@ impl LogFile {
         // Records are expired by accumulation age, not by the last write: a
         // file that has been receiving small daily writes would refresh its
         // mtime forever and keep its oldest records indefinitely. The check
-        // is an in-memory comparison, so it runs on every write. A file
-        // already aged when opened (or reopened) has its prune schedule
-        // seeded as due, so the aged-file case is covered by the gate too.
+        // is an in-memory comparison, so it runs on every write.
         if self.bytes > 0
             && now
                 .duration_since(self.active_since)
@@ -256,6 +278,15 @@ impl LogFile {
             {
                 outcome.prune_warning = Some(error);
             }
+        }
+        // Rotate before the incoming record would push the file past the
+        // size limit, so a file never exceeds `max_bytes` unless a single
+        // record is itself larger (such a record is still written — dropping
+        // records is worse — and the post-write rotation moves it aside).
+        if self.bytes > 0 && self.bytes.saturating_add(record.len() as u64) > self.options.max_bytes
+        {
+            let rotation = self.rotate();
+            Self::apply(rotation, &mut outcome);
         }
         if self.bytes >= self.options.max_bytes {
             let rotation = self.rotate();
@@ -281,12 +312,14 @@ impl LogFile {
                         .as_ref()
                         .is_some_and(|file| file.set_len(boundary).is_ok());
                     if !truncated {
-                        // The rollback failed, so the file ends mid-record.
-                        // Rotate the corrupt file aside — the next append
-                        // must not land after the partial line — and keep
-                        // the original write error as the outcome.
-                        let rotation = self.rotate();
-                        let () = Self::apply(rotation, &mut outcome);
+                        // The rollback failed: try to rotate the corrupt
+                        // file aside right now. If that also fails, remember
+                        // the boundary so the next append recovers before
+                        // writing instead of landing after the partial line.
+                        let (rotation, _) = self.rotate();
+                        if rotation.is_err() {
+                            self.corrupt_boundary = Some(boundary);
+                        }
                     }
                     outcome.result = Err(error);
                 }
@@ -297,6 +330,26 @@ impl LogFile {
             Self::apply(rotation, &mut outcome);
         }
         outcome
+    }
+
+    /// Restores a clean record boundary after a partial write that could
+    /// not be truncated: try the truncation again, then rotate the corrupt
+    /// file aside. Recovery success clears the corrupt state; failure is
+    /// returned so the caller rejects the append.
+    fn recover(&mut self, boundary: u64) -> io::Result<()> {
+        let recovered = self
+            .file
+            .as_ref()
+            .is_some_and(|file| file.set_len(boundary).is_ok());
+        if recovered {
+            self.bytes = boundary;
+            self.corrupt_boundary = None;
+            return Ok(());
+        }
+        let (rotation, _) = self.rotate();
+        rotation?;
+        self.corrupt_boundary = None;
+        Ok(())
     }
 
     /// Folds a rotation result into the running outcome: a failed rotation
@@ -364,10 +417,34 @@ impl LogFile {
             self.file = Some(file);
             Ok(())
         });
-        // The fresh active file starts a new accumulation clock.
+        // The fresh active file starts a new accumulation clock, persisted
+        // for the restarts that follow.
         self.active_since = now;
+        let _ = write_since(&self.path, now);
         (rotation.and(reopened), prune_warning)
     }
+}
+
+/// Sidecar holding the active file's accumulation start (unix millis), so
+/// repeated restarts cannot keep resetting the age clock to the last write.
+fn since_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".since");
+    PathBuf::from(name)
+}
+
+fn read_since(path: &Path) -> Option<SystemTime> {
+    let text = fs::read_to_string(since_path(path)).ok()?;
+    let millis = text.trim().parse::<u64>().ok()?;
+    UNIX_EPOCH.checked_add(Duration::from_millis(millis))
+}
+
+fn write_since(path: &Path, since: SystemTime) -> io::Result<()> {
+    let millis = since
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default();
+    fs::write(since_path(path), millis.to_string())
 }
 
 fn numbered_backups(path: &Path) -> io::Result<Vec<u64>> {
@@ -645,13 +722,18 @@ mod tests {
     /// instead of hanging the test.
     #[test]
     fn warnings_are_not_emitted_while_the_log_lock_is_held() {
-        struct Probe(RollingLog);
+        struct Probe {
+            log: RollingLog,
+            observed: Arc<std::sync::atomic::AtomicBool>,
+        }
         impl std::io::Write for Probe {
             fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
                 assert!(
-                    self.0.0.try_lock().is_ok(),
+                    self.log.0.try_lock().is_ok(),
                     "tracing event emitted while the log lock is held"
                 );
+                self.observed
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(buf.len())
             }
             fn flush(&mut self) -> io::Result<()> {
@@ -683,15 +765,185 @@ mod tests {
         // outside the lock.
         fs::create_dir_all(backup_path(&path, 6)).expect("sabotaged backup");
         let probe_log = log.clone();
+        let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed_writer = Arc::clone(&observed);
         let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || Probe(probe_log.clone()))
+            .with_writer(move || {
+                let log = probe_log.clone();
+                let observed = Arc::clone(&observed_writer);
+                Probe { log, observed }
+            })
             .with_max_level(tracing::Level::WARN)
             .with_ansi(false)
             .finish();
         let _default = tracing::subscriber::set_default(subscriber);
         // If the warning were emitted inside the lock, the probe would
-        // panic; reaching the end proves the deferral.
+        // panic; reaching the end proves the deferral, and the observed flag
+        // proves the warning was emitted at all.
         write(&log, "record\n");
+        assert!(
+            observed.load(std::sync::atomic::Ordering::SeqCst),
+            "the probe must have observed the prune warning"
+        );
+    }
+
+    /// The accumulation clock persists across restarts (a `.since` sidecar),
+    /// so a daily write plus a daily restart cannot keep resetting it — the
+    /// repeated-restart case: without persistence, each restart reset the
+    /// clock to the last write's mtime and the oldest record survived
+    /// indefinitely.
+    #[test]
+    fn the_accumulation_clock_survives_repeated_restarts() {
+        let home = tempfile::tempdir().expect("home");
+        let log = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+        )
+        .expect("log");
+        write(&log, "record 1\n");
+        drop(log);
+        // A restart happens; the file's last write is seconds old, but the
+        // sidecar remembers the accumulation start. Rewind it past the
+        // window to simulate a file that has been accumulating for 40 days
+        // across many restarts.
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        let aged = SystemTime::now() - Duration::from_hours(24 * 40);
+        write_since(&path, aged).expect("rewind the accumulation clock");
+        let reopened = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+        )
+        .expect("reopened log");
+        write(&reopened, "record 2\n");
+        // The sidecar's clock (not the fresh mtime) decides: the file
+        // rotates out and the new record lands fresh.
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "record 2\n",
+            "the persisted accumulation clock must rotate the aged file"
+        );
+        assert!(!backup_path(&path, 1).exists());
+        // A further restart keeps the fresh clock: the sidecar was rewritten
+        // at the rotation.
+        drop(reopened);
+        let again = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+        )
+        .expect("second restart");
+        write(&again, "record 3\n");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "record 2\nrecord 3\n",
+            "a fresh accumulation clock must not rotate"
+        );
+    }
+
+    /// A file is rotated before an incoming record would push it past
+    /// `max_bytes`, so the runtime footprint is bounded by the configured
+    /// limits — only a single record larger than `max_bytes` itself can
+    /// overshoot (the runtime-cap finding: write-then-rotate let a backup
+    /// exceed its limit by a full record).
+    #[test]
+    fn a_file_rotates_before_a_record_would_exceed_the_size_limit() {
+        let home = tempfile::tempdir().expect("home");
+        let log = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 12,
+                keep: 2,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+        )
+        .expect("log");
+        // Each record is 4 bytes; the limit is 12, so a file holds at most
+        // three records.
+        for index in 0..5 {
+            write(&log, &format!("{index:03}\n"));
+        }
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        let active = fs::read(&path).expect("active log");
+        assert!(
+            active.len() <= 12,
+            "the active file must never exceed max_bytes: {} bytes",
+            active.len()
+        );
+        assert_eq!(active.len(), 8, "two records remain active");
+        // The rotation fired at exactly the limit: the backup holds three
+        // records and no file ever exceeded 12 bytes.
+        let backup = fs::read(backup_path(&path, 1)).expect("rotated log");
+        assert_eq!(
+            backup.len(),
+            12,
+            "the backup holds exactly one limit's worth"
+        );
+        assert!(!backup_path(&path, 2).exists());
+    }
+
+    /// A corrupt boundary (a partial write that could not be truncated) is
+    /// recovered before any further append: the truncation is retried, and
+    /// if the handle is gone the corrupt file is rotated aside.
+    #[test]
+    fn a_corrupt_boundary_is_recovered_before_the_next_append() {
+        let home = tempfile::tempdir().expect("home");
+        let log = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+        )
+        .expect("log");
+        write(&log, "record 1\n");
+        write(&log, "record 2\n");
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        // Simulate a partial write that could not be rolled back: the
+        // boundary points at the end of record 1.
+        log.0.lock().expect("log lock").corrupt_boundary = Some("record 1\n".len() as u64);
+        write(&log, "record 3\n");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "record 1\nrecord 3\n",
+            "recovery must truncate to the boundary before appending"
+        );
+        // With the handle closed, recovery rotates the corrupt file aside
+        // and the record lands in a fresh file.
+        log.0.lock().expect("log lock").corrupt_boundary = Some(0);
+        log.0.lock().expect("log lock").file = None;
+        write(&log, "record 4\n");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "record 4\n",
+            "recovery must rotate the corrupt file aside when truncation is impossible"
+        );
     }
 
     #[test]
