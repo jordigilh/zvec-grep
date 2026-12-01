@@ -94,6 +94,10 @@ impl RollingLog {
     /// Appends one complete record. The record is buffered by the writer and
     /// flushed as a unit; see [`LogWriter`].
     ///
+    /// A poisoned lock fails closed — records are dropped with a warning
+    /// until restart — while [`Self::path`] recovers: a path read cannot
+    /// corrupt state, but writing through a panic-torn file handle could.
+    ///
     /// # Errors
     /// Returns I/O errors from writing or rotating.
     pub fn append(&self, record: &[u8]) -> io::Result<()> {
@@ -198,8 +202,17 @@ impl LogFile {
                 }
                 fs::rename(&self.path, backup_path(&self.path, 1))?;
             }
-            prune_backups(&self.path, self.options.keep, self.options.max_age, now)
+            Ok(())
         })();
+        // The age-window prune is housekeeping around the rotation, not part
+        // of it: a failed prune must not fail the append that triggered the
+        // rotation (the record is either already written or about to be).
+        if rotation.is_ok()
+            && let Err(error) =
+                prune_backups(&self.path, self.options.keep, self.options.max_age, now)
+        {
+            tracing::warn!(%error, "daemon log age-window prune failed");
+        }
         let reopened = open_active(&self.path).and_then(|file| {
             self.bytes = file.metadata()?.len();
             self.file = Some(file);

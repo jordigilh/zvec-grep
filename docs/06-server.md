@@ -301,10 +301,10 @@ tool-shaped and the daemon's programmatic clients — the usage this log
 exists to answer — are MCP consumers.
 
 Unlike `server.log`, the request log intentionally records the queried root
-and the call's primary argument (`query`, `function`, or `pattern`) in clear:
-the files are `0600` and local-only, and the text is the data the log exists
-to keep. Set `"requests": false` under `log` in `~/.zvec-grep/config.json`
-to disable the request log entirely.
+and the call's primary argument (`query`, `function`, `pattern`, or `command`)
+in clear: the files are `0600` and local-only, and the text is the data the
+log exists to keep. Set `"requests": false` under `log` in
+`~/.zvec-grep/config.json` to disable the request log entirely.
 
 Record schema (`schema_version` 1):
 
@@ -314,11 +314,11 @@ Record schema (`schema_version` 1):
 | `ts_ms` | Unix epoch milliseconds |
 | `tool` | MCP tool name |
 | `root` | Workspace root, when the tool takes one |
-| `arg` | Primary argument (`query` / `function` / `pattern`), when present |
+| `arg` | Primary argument (`query` / `function` / `pattern` / `command`), when present |
 | `latency_ms` | Server-side execution time |
 | `is_error` | Whether the call failed |
 | `error` | Error message for failed calls |
-| `result_count` | Compact result lines for search-style responses (0 for empty searches), content-block count otherwise; `None` for responses with no result yet |
+| `result_count` | Compact result lines for search-style responses (0 for empty searches), content-block count otherwise; `None` for responses with no result yet. For `zvec_grep_rg` this is 0 for an empty search and 1 otherwise — the match count is not extracted from rg output |
 | `freshness` | Freshness the search tools reported, when present |
 | `response_chars` | Total response content size (0 for responses with no result yet) |
 
@@ -326,7 +326,7 @@ Example queries:
 
 ```sh
 # Top query roots in the last 7 days.
-jq -r 'select(.ts_ms > now*1000 - 7*86400*1000) | .root' \
+jq -r 'select(.ts_ms > now*1000 - 7*86400*1000) | select(.root != null) | .root' \
   ~/.zvec-grep/daemon/logs/requests.log* | sort | uniq -c | sort -rn | head
 
 # Latency and call counts per tool (sqlite3; jq converts the JSONL to CSV).
