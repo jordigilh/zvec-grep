@@ -310,7 +310,7 @@ exists to answer — are MCP consumers.
 
 Unlike `server.log`, the request log intentionally records the queried root
 and the call's primary argument (`query`, the joined `queries`/`fts`/`vector`
-groups, `function`, `pattern`, `command`, or a path tool's `source`) in
+groups, `function`, `command`, or a path tool's `source`/`target`) in
 clear: the files are `0600` and local-only, and the text is the data the log
 exists to keep. Error messages may also echo call input such as paths. Set
 `"requests": false` under `log` in `~/.zvec-grep/config.json` to disable the
@@ -324,7 +324,7 @@ Record schema (`schema_version` 1):
 | `ts_ms` | Unix epoch milliseconds |
 | `tool` | MCP tool name |
 | `root` | Workspace root, when the tool takes one |
-| `arg` | Primary argument (`query`, joined `queries`/`fts`/`vector` groups, `function`, `pattern`, `command`, or a path tool's `source`/`target`), when present |
+| `arg` | Primary argument (`query`, joined `queries`/`fts`/`vector` groups, `function`, `command`, or a path tool's `source`/`target`), when present |
 | `latency_ms` | Server-side execution time |
 | `is_error` | Whether the call failed |
 | `error` | Error message for failed calls (may echo call input such as paths) |

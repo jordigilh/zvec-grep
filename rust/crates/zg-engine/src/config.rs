@@ -366,8 +366,9 @@ pub struct DaemonLogOptions {
 }
 
 /// Default log-history window: the daemon's whole log footprint (request log
-/// plus server log) is bounded by 300 MB or 30 days, whichever binds first,
-/// under the default per-file limits.
+/// plus server log) is bounded by about 120 MB (10 MB × 6 files × 2 logs) or
+/// 30 days under the default per-file limits; 300 MB is the documented
+/// ceiling and exceeding it requires explicitly raising the limits.
 // `Duration::from_days` is not const-stable, so the window is spelled in
 // seconds; 30 days = 2,592,000.
 #[allow(clippy::duration_suboptimal_units)]

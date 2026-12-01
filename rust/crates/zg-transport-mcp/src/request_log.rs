@@ -31,7 +31,7 @@ pub struct RequestRecord {
     pub tool: String,
     /// Workspace root the call targeted, when the tool takes one.
     pub root: Option<String>,
-    /// Primary positional argument (`query`, `function`, `pattern`, ...),
+    /// Primary positional argument (`query`, `function`, `command`, ...),
     /// when the tool takes one.
     pub arg: Option<String>,
     pub latency_ms: u64,
@@ -59,7 +59,7 @@ pub trait RequestRecorder: Send + Sync {
 /// The query-list fields (`queries`, `fts`, `vector`) accept a single string
 /// or an array; arrays are joined with ` | ` so the record stays a string.
 const PRIMARY_ARG_FIELDS: &[&str] = &[
-    "query", "queries", "fts", "vector", "function", "pattern", "command", "source", "target",
+    "query", "queries", "fts", "vector", "function", "command", "source", "target",
 ];
 
 /// Extracts the recordable fields from a tool call's arguments. Allocation is
