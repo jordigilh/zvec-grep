@@ -153,12 +153,13 @@ pub enum DaemonError {
     )]
     ProcessIdentityMismatch { pid: u32 },
     #[error(
-        "cannot identify a unique healthy daemon at {address}; no shutdown request was sent\nhome: {home}\nlock path checked: {lock_path}"
+        "cannot identify a unique healthy daemon at {address}; no shutdown request was sent\nhome: {home}\nlock path checked: {lock_path}\nprobed URL: {probed_url}"
     )]
     UnverifiedEndpoint {
         address: String,
         home: PathBuf,
         lock_path: PathBuf,
+        probed_url: String,
     },
     #[error("invalid daemon instance record at {0}")]
     InvalidRecord(PathBuf),
@@ -558,6 +559,10 @@ mod tests {
         assert!(
             message.contains(&format!("localhost:{port}")),
             "the unverified address must be named: {message}"
+        );
+        assert!(
+            message.contains(&format!("probed URL: http://127.0.0.1:{port}/mcp")),
+            "the probed URL must be named: {message}"
         );
         assert!(
             message.contains(&format!("home: {}", home.path().display())),

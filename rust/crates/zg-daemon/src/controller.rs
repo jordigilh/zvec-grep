@@ -884,6 +884,7 @@ async fn record_address(
                 address: value.to_owned(),
                 home: home.to_owned(),
                 lock_path,
+                probed_url: record.server_url.clone(),
             })
         }
     }
