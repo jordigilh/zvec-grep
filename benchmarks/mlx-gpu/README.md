@@ -37,6 +37,25 @@ to 6000 chars, 41,415 real tokens, longest-first batches of 4, padded 256):
 - `--dump-fixtures fixtures` writes `minilm_mlx_numerics.json`, the fp32
   reference replayed by the Rust `cached_minilm_mlx` gate.
 
+### Go-lane acceptance (issue #103), measured 2026-11-30
+
+`run_qeval.py` on `go-workflow-discovery-v1`, same debug binary
+(sha256 `6461dfb6…`, MLX feature enabled), 8 queries, k=10:
+
+| Row | nDCG@10 | MRR@10 | recall@10 | precision@10 |
+|---|---|---|---|---|
+| `local/all-minilm-l6-v2` (ONNX q4, cpu) | 0.6359 | 0.750 | 0.7271 | 0.2750 |
+| `local/all-minilm-l6-v2-mlx` (fp16, metal) | 0.6299 | 0.750 | 0.7625 | 0.2875 |
+
+Paired per-query nDCG@10 delta (MLX − ONNX): **−0.0060**, 10k bootstrap CI
+**[−0.0787, +0.0403]**, 6 wins / 1 loss / 1 tie. The interval includes zero
+with more wins than losses, so — under the same methodology issue #66 used
+to judge the jina MLX row (−0.069, CI [−0.177, +0.006]) — there is **no
+proven ranking regression from fp16**, and the aggregate stays within the
+ONNX row's 0.636 measurement. Recall and precision are both higher on the
+MLX row. Raw outputs:
+`…/opencode/qeval-go/out-{minilm-mlx,minilm-q4}-go/`.
+
 ## Result
 
 **MLX clears the issue's ≥3× decision rule at the engine level, the numerics

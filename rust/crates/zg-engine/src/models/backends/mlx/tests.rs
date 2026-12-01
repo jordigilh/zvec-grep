@@ -268,6 +268,11 @@ async fn cached_minilm_mlx() {
         .iter()
         .zip(&fixtures.attention_mask)
         .map(|(ids, mask)| {
+            // Same right-padding assumption as the jina gate; see its comment.
+            assert!(
+                mask.windows(2).all(|pair| pair[0] >= pair[1]),
+                "fixture masks must be right-padded (1s then 0s)"
+            );
             let length = mask.iter().filter(|&&value| value == 1).count();
             ids.iter()
                 .take(length)
@@ -426,6 +431,13 @@ async fn cached_jina_mlx() {
         .iter()
         .zip(&fixtures.attention_mask)
         .map(|(ids, mask)| {
+            // The gate trims by mask weight, which assumes right-padded
+            // tokenizer output (1s then 0s); a non-contiguous fixture mask
+            // would silently drop real tokens, so the assumption fails loudly.
+            assert!(
+                mask.windows(2).all(|pair| pair[0] >= pair[1]),
+                "fixture masks must be right-padded (1s then 0s)"
+            );
             let length = mask.iter().filter(|&&value| value == 1).count();
             ids.iter()
                 .take(length)

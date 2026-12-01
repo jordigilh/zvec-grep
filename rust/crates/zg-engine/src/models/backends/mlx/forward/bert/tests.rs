@@ -245,6 +245,51 @@ fn the_attention_scale_is_sqrt_of_the_head_size() {
     assert_eq!(HEAD_COUNT * HEAD_SIZE, HIDDEN_SIZE);
 }
 
+/// The CLS tail takes position 0 and ignores every later position; the mean
+/// tail averages over the mask. Both normalize in fp32.
+#[test]
+fn cls_pooling_takes_position_zero_and_ignores_later_positions() {
+    on_cpu(|| {
+        // Position 0 is [3, 4], position 1 is a decoy.
+        let hidden = Array::from_slice(&[3.0_f32, 4.0, 99.0, 99.0], &[1, 2, 2]);
+        let mask_pool = Array::from_slice(&[1.0_f32, 1.0], &[1, 2, 1]);
+        let mask_sum = Array::from_slice(&[2.0_f32], &[1, 1, 1]);
+
+        let cls = values(
+            &super::pool(&hidden, BertPooling::Cls, &mask_pool, &mask_sum).expect("cls pool"),
+        );
+        assert!(
+            (cls[0] - 0.6).abs() < 1e-6,
+            "cls must normalize position 0, got {cls:?}"
+        );
+        assert!(
+            (cls[1] - 0.8).abs() < 1e-6,
+            "cls must normalize position 0, got {cls:?}"
+        );
+
+        // The decoy position must not move the CLS output.
+        let perturbed = Array::from_slice(&[3.0_f32, 4.0, -7.0, -9.0], &[1, 2, 2]);
+        let perturbed_cls = values(
+            &super::pool(&perturbed, BertPooling::Cls, &mask_pool, &mask_sum).expect("cls pool"),
+        );
+        assert_eq!(cls, perturbed_cls, "cls must ignore positions after 0");
+
+        // The mean tail over both positions: mean = [51, 51.5], normalized.
+        let mean = values(
+            &super::pool(&hidden, BertPooling::Mean, &mask_pool, &mask_sum).expect("mean pool"),
+        );
+        let expected_norm = (51.0_f32 * 51.0 + 51.5 * 51.5).sqrt();
+        assert!(
+            (mean[0] - 51.0 / expected_norm).abs() < 1e-6,
+            "got {mean:?}"
+        );
+        assert!(
+            (mean[1] - 51.5 / expected_norm).abs() < 1e-6,
+            "got {mean:?}"
+        );
+    });
+}
+
 #[test]
 fn pooling_labels_parse_and_an_unknown_one_is_an_internal_error() {
     assert_eq!(

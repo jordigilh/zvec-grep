@@ -235,7 +235,9 @@ mod tests {
 
     use mlx_rs::{Array, Dtype};
 
-    use super::{BertWeights, EMBEDDING_INPUTS, HIDDEN_SIZE, LAYER_COUNT, tensor};
+    use super::{
+        BertWeights, EMBEDDING_INPUTS, HIDDEN_SIZE, INTERMEDIATE_SIZE, LAYER_COUNT, tensor,
+    };
     use crate::models::spi::ModelError;
 
     fn code(error: &ModelError) -> &'static str {
@@ -295,6 +297,186 @@ mod tests {
         // inputs silently, so it is pinned by test.
         let expected = EMBEDDING_INPUTS + LAYER_COUNT * 16;
         assert_eq!(expected, 101);
+    }
+
+    /// Pins the name-to-slot wiring: every tensor is filled with a unique
+    /// tag assigned in `flatten` order, so a swapped name in `from_tensors`
+    /// (the copied-wrong-twice risk the f64 layer reference cannot catch)
+    /// surfaces as a tag at the wrong slot. Needs neither Metal nor a
+    /// download.
+    ///
+    /// The tags are small integers — exactly representable in fp16 — so exact
+    /// equality is the assertion, not a precision shortcut.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::cast_sign_loss,
+        clippy::float_cmp,
+        reason = "the slot table is 101 long lines by construction, and the \
+                  integer tags round-trip fp16 exactly"
+    )]
+    fn flatten_orders_slots_by_the_documented_tensor_names() {
+        let mut tensors = HashMap::new();
+        let mut expected_tags = Vec::new();
+        let mut tag = 0.0_f32;
+        let mut add = |tensors: &mut HashMap<String, Array>,
+                       expected_tags: &mut Vec<f32>,
+                       name: String,
+                       shape: &[i32]| {
+            tag += 1.0;
+            let length = shape.iter().map(|dimension| *dimension as usize).product();
+            tensors.insert(name, Array::from_slice(&vec![tag; length], shape));
+            expected_tags.push(tag);
+        };
+        let hidden = [HIDDEN_SIZE];
+        let square = [HIDDEN_SIZE, HIDDEN_SIZE];
+        let intermediate = [INTERMEDIATE_SIZE, HIDDEN_SIZE];
+        let down = [HIDDEN_SIZE, INTERMEDIATE_SIZE];
+
+        add(
+            &mut tensors,
+            &mut expected_tags,
+            "embeddings.word_embeddings.weight".into(),
+            &[16, HIDDEN_SIZE],
+        );
+        add(
+            &mut tensors,
+            &mut expected_tags,
+            "embeddings.position_embeddings.weight".into(),
+            &[512, HIDDEN_SIZE],
+        );
+        add(
+            &mut tensors,
+            &mut expected_tags,
+            "embeddings.token_type_embeddings.weight".into(),
+            &[2, HIDDEN_SIZE],
+        );
+        add(
+            &mut tensors,
+            &mut expected_tags,
+            "embeddings.LayerNorm.weight".into(),
+            &hidden,
+        );
+        add(
+            &mut tensors,
+            &mut expected_tags,
+            "embeddings.LayerNorm.bias".into(),
+            &hidden,
+        );
+        for layer in 0..LAYER_COUNT {
+            let prefix = format!("encoder.layer.{layer}.");
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}attention.self.query.weight"),
+                &square,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}attention.self.query.bias"),
+                &hidden,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}attention.self.key.weight"),
+                &square,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}attention.self.key.bias"),
+                &hidden,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}attention.self.value.weight"),
+                &square,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}attention.self.value.bias"),
+                &hidden,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}attention.output.dense.weight"),
+                &square,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}attention.output.dense.bias"),
+                &hidden,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}attention.output.LayerNorm.weight"),
+                &hidden,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}attention.output.LayerNorm.bias"),
+                &hidden,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}intermediate.dense.weight"),
+                &intermediate,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}intermediate.dense.bias"),
+                &[INTERMEDIATE_SIZE],
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}output.dense.weight"),
+                &down,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}output.dense.bias"),
+                &hidden,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}output.LayerNorm.weight"),
+                &hidden,
+            );
+            add(
+                &mut tensors,
+                &mut expected_tags,
+                format!("{prefix}output.LayerNorm.bias"),
+                &hidden,
+            );
+        }
+
+        let weights =
+            BertWeights::from_tensors(&tensors, &tokio_util::sync::CancellationToken::new())
+                .expect("tagged weights load");
+        let flat = weights.flatten();
+        assert_eq!(flat.len(), expected_tags.len());
+        for (slot, (array, expected)) in flat.iter().zip(&expected_tags).enumerate() {
+            let promoted = array.as_type::<f32>().expect("promote fp16 tag");
+            let data = promoted.as_slice::<f32>();
+            assert!(
+                data.iter().all(|value| *value == *expected),
+                "slot {slot} holds tag {} but the flatten order expects {expected}",
+                data.first().copied().unwrap_or_default()
+            );
+        }
     }
 
     #[test]

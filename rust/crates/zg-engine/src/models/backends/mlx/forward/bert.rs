@@ -177,17 +177,29 @@ fn build_compiled(pooling: BertPooling) -> CompiledForward {
         let batch_size = shape[0];
         let sequence_length = shape[1];
         let hidden = transformer_layers(weights, hidden, mask_bias, batch_size, sequence_length)?;
-        let pooled = match pooling {
-            // Mean-pool over the mask, then L2-normalize in fp32, matching the
-            // sentence-transformers ONNX pipeline.
-            BertPooling::Mean => pool_and_normalize(&hidden, mask_pool, mask_sum)?,
-            // CLS token, then L2-normalize. The slice uses a constant index,
-            // so the graph stays shapeless.
-            BertPooling::Cls => normalize(&hidden.index((.., 0, ..)))?,
-        };
+        let pooled = pool(&hidden, pooling, mask_pool, mask_sum)?;
         Ok(vec![pooled])
     };
     Box::new(compile(function, true))
+}
+
+/// The pooling tail per the catalog label: masked mean or the CLS token,
+/// L2-normalized in fp32 either way. Extracted so both tails are covered by
+/// deterministic CPU tests.
+fn pool(
+    hidden: &Array,
+    pooling: BertPooling,
+    mask_pool: &Array,
+    mask_sum: &Array,
+) -> mlx_rs::error::Result<Array> {
+    match pooling {
+        // Mean-pool over the mask, then L2-normalize in fp32, matching the
+        // sentence-transformers ONNX pipeline.
+        BertPooling::Mean => pool_and_normalize(hidden, mask_pool, mask_sum),
+        // CLS token, then L2-normalize. The slice uses a constant index,
+        // so the graph stays shapeless.
+        BertPooling::Cls => normalize(&hidden.index((.., 0, ..))),
+    }
 }
 
 fn transformer_layers(

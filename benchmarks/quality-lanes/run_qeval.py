@@ -34,6 +34,18 @@ from replay_normalization import (  # noqa: E402
 )
 
 
+def recorded_model_name(root: Path) -> str | None:
+    """The model name recorded in the workspace index manifest, if any."""
+    manifest = root / ".zvec-grep" / "manifest.json"
+    try:
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    embeddings = payload.get("embeddings") or []
+    model = embeddings[0].get("model", {}) if embeddings else {}
+    return model.get("name")
+
+
 def run_queries(
     binary: Path, root: Path, queries: list[dict], refresh: str, model_cache: Path,
     device: str = "cpu",
@@ -106,10 +118,12 @@ def main() -> None:
 
     # Explicit index build when a model is requested: newer binaries require
     # `zg --index --embedding <model>` before any query (mirrors
-    # run_qeval_multilanguage.py). A failed build is tolerated because the
-    # warmup query then creates the index itself on older binaries.
+    # run_qeval_multilanguage.py). A failed build is tolerated only for older
+    # binaries; the recorded index identity is verified after the warmup so a
+    # tolerated failure cannot silently measure the engine's default model.
+    build_stderr = ""
     if args.model:
-        subprocess.run(
+        build = subprocess.run(
             [
                 str(binary),
                 "--index",
@@ -120,10 +134,19 @@ def main() -> None:
             ],
             cwd=root, capture_output=True, text=True, check=False,
         )
+        build_stderr = build.stderr.strip()[:2000]
 
     # Build the index once (refresh wait), then run the measured pass with
     # refresh off so every query sees the same frozen index.
     run_queries(binary, root, queries[:1], "wait", model_cache, args.device)
+    if args.model:
+        expected_name = args.model.split("/", 1)[-1]
+        recorded = recorded_model_name(root)
+        if recorded != expected_name:
+            detail = f"; build stderr: {build_stderr}" if build_stderr else ""
+            raise SystemExit(
+                f"index was built with {recorded!r} instead of {args.model!r}{detail}"
+            )
     rows = run_queries(binary, root, queries, "off", model_cache, args.device)
 
     with binary.open("rb") as binary_file:
