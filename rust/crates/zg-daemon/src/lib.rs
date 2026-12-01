@@ -213,12 +213,19 @@ pub fn instance_lock_path(home: &std::path::Path) -> PathBuf {
 
 /// Builds the not-ready diagnostic from the status that was just consulted.
 fn not_ready_error(home: &std::path::Path, status: &DaemonStatus) -> DaemonError {
+    let lock_path = instance_lock_path(home);
+    let probed_url = status.server_url.clone().unwrap_or_else(|| {
+        if lock_path.exists() {
+            "none (a daemon record exists at the lock path but no live daemon was identified)"
+                .to_owned()
+        } else {
+            "none (no daemon instance record was found at the lock path)".to_owned()
+        }
+    });
     DaemonError::NotReady {
         home: home.to_owned(),
-        lock_path: instance_lock_path(home),
-        probed_url: status.server_url.clone().unwrap_or_else(|| {
-            "none (no daemon instance record was found at the lock path)".to_owned()
-        }),
+        lock_path,
+        probed_url,
     }
 }
 
@@ -406,7 +413,7 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("resident daemon is not ready"));
         assert!(
-            message.contains(home.path().to_string_lossy().as_ref()),
+            message.contains(&format!("home: {}", home.path().display())),
             "the consulted home must be named: {message}"
         );
         let lock = super::instance_lock_path(home.path());
@@ -421,6 +428,37 @@ mod tests {
         assert!(
             message.contains("ZVEC_GREP_HOME"),
             "the hint must point at home mismatches: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn not_ready_error_distinguishes_a_stale_record_from_no_record() {
+        let home = tempfile::tempdir().expect("temp home");
+        let daemon_dir = home.path().join("daemon");
+        std::fs::create_dir_all(&daemon_dir).expect("daemon directory");
+        // A record whose owner has exited is the common leftover after a
+        // crash; it must be described as a stale record, not as absent.
+        // PID 99999999 exceeds macOS's pid ceiling, so it cannot be alive.
+        let mut record = daemon_record_json("http://127.0.0.1:59999/mcp", "127.0.0.1:59999");
+        record["pid"] = serde_json::json!(999_999_999);
+        std::fs::write(
+            daemon_dir.join("instance.lock"),
+            serde_json::to_string(&record).expect("record json"),
+        )
+        .expect("write record");
+
+        let error = super::execute_command(
+            home.path(),
+            zg_daemon_protocol::DaemonCommand::Info(zg_engine::api::info::InfoOptions::default()),
+        )
+        .await
+        .expect_err("the recorded daemon owner is dead");
+        let message = error.to_string();
+        assert!(
+            message.contains(
+                "a daemon record exists at the lock path but no live daemon was identified"
+            ),
+            "a stale record must be distinguished from an absent one: {message}"
         );
     }
 
@@ -448,7 +486,7 @@ mod tests {
             "the probed URL must be named: {message}"
         );
         assert!(
-            message.contains(home.path().to_string_lossy().as_ref()),
+            message.contains(&format!("home: {}", home.path().display())),
             "the consulted home must be named: {message}"
         );
         assert!(

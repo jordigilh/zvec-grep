@@ -63,7 +63,7 @@ fn index_mode_server_failure_names_home_lock_and_url() {
         "unexpected failure: {stderr}"
     );
     assert!(
-        stderr.contains(home.path().to_string_lossy().as_ref()),
+        stderr.contains(&format!("home: {}", home.path().display())),
         "the consulted home must be named: {stderr}"
     );
     assert!(

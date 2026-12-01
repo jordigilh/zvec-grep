@@ -1010,6 +1010,9 @@ fn write_server_status(status: &DaemonStatus, home: &Path) {
         println!("Lock: {} ({lock_state})", lock.display());
         match &status.server_url {
             Some(url) => println!("Probed URL: {url} (health check did not report ready)"),
+            None if lock.exists() => println!(
+                "Probed URL: none (daemon record exists at the lock path but no live daemon was identified)"
+            ),
             None => println!("Probed URL: none (no daemon instance record at the lock path)"),
         }
     }

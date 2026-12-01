@@ -143,7 +143,7 @@ Then, over MCP on the same port:
    the prefix, re-sign it (see "Re-signing after manual binary replacement"):
    ```sh
    codesign --force --sign - "$PREFIX/bin/zg"
-   codesign --force --sign - "$PREFIX/lib/libzvec_c_api.dylib"
+   codesign --force --sign - "$PREFIX/lib/libzvec_c_api.dylib"   # only if the dylib was replaced
    ```
 2. Stop the service:
    ```sh
