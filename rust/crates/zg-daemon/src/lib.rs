@@ -152,8 +152,14 @@ pub enum DaemonError {
         "cannot verify daemon process identity for PID {pid}: the OS start time does not match the instance record; refusing to stop the process"
     )]
     ProcessIdentityMismatch { pid: u32 },
-    #[error("cannot identify a unique healthy daemon at {address}; no shutdown request was sent")]
-    UnverifiedEndpoint { address: String },
+    #[error(
+        "cannot identify a unique healthy daemon at {address}; no shutdown request was sent\nhome: {home}\nlock path checked: {lock_path}"
+    )]
+    UnverifiedEndpoint {
+        address: String,
+        home: PathBuf,
+        lock_path: PathBuf,
+    },
     #[error("invalid daemon instance record at {0}")]
     InvalidRecord(PathBuf),
     #[error(
@@ -465,9 +471,24 @@ mod tests {
     #[tokio::test]
     async fn not_ready_error_names_the_probed_url_for_an_unhealthy_record() {
         let home = tempfile::tempdir().expect("temp home");
+        // Own the probe endpoint: a listener that answers /healthz with a
+        // non-200 response, so the record is live but never healthy.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("probe listener");
+        let port = listener.local_addr().expect("probe address").port();
+        let responder = std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                use std::io::Write;
+                let _ = stream.write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        let listen = format!("127.0.0.1:{port}");
+
         let daemon_dir = home.path().join("daemon");
         std::fs::create_dir_all(&daemon_dir).expect("daemon directory");
-        let record = daemon_record_json("http://127.0.0.1:59999/mcp", "127.0.0.1:59999");
+        let record = daemon_record_json(&url, &listen);
         std::fs::write(
             daemon_dir.join("instance.lock"),
             serde_json::to_string(&record).expect("record json"),
@@ -482,7 +503,7 @@ mod tests {
         .expect_err("the recorded daemon is not reachable");
         let message = error.to_string();
         assert!(
-            message.contains("http://127.0.0.1:59999/mcp"),
+            message.contains(&url),
             "the probed URL must be named: {message}"
         );
         assert!(
@@ -497,6 +518,60 @@ mod tests {
             ),
             "the lock path checked must be named: {message}"
         );
+        drop(responder);
+    }
+
+    #[tokio::test]
+    async fn unverified_endpoint_error_names_home_and_lock_path() {
+        // A localhost record whose both loopback probes answer non-200 must
+        // report the home and the lock path, not only the address (#101).
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("probe listener");
+        let port = listener.local_addr().expect("probe address").port();
+        let responder = std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                use std::io::Write;
+                let _ = stream.write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let home = tempfile::tempdir().expect("temp home");
+        let daemon_dir = home.path().join("daemon");
+        std::fs::create_dir_all(&daemon_dir).expect("daemon directory");
+        let record = daemon_record_json(
+            &format!("http://127.0.0.1:{port}/mcp"),
+            &format!("localhost:{port}"),
+        );
+        std::fs::write(
+            daemon_dir.join("instance.lock"),
+            serde_json::to_string(&record).expect("record json"),
+        )
+        .expect("write record");
+
+        let error = super::execute_command(
+            home.path(),
+            zg_daemon_protocol::DaemonCommand::Info(zg_engine::api::info::InfoOptions::default()),
+        )
+        .await
+        .expect_err("the endpoint cannot be verified");
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("localhost:{port}")),
+            "the unverified address must be named: {message}"
+        );
+        assert!(
+            message.contains(&format!("home: {}", home.path().display())),
+            "the consulted home must be named: {message}"
+        );
+        assert!(
+            message.contains(
+                super::instance_lock_path(home.path())
+                    .to_string_lossy()
+                    .as_ref(),
+            ),
+            "the lock path checked must be named: {message}"
+        );
+        drop(responder);
     }
 
     #[test]

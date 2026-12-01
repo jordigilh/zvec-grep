@@ -140,10 +140,15 @@ Then, over MCP on the same port:
 1. Build the new release and stage it in a **new** prefix (or replace the
    contents of the existing one while the service is stopped — do not
    overwrite a running binary). After any `cp` of the binary or dylib into
-   the prefix, re-sign it (see "Re-signing after manual binary replacement"):
+   the **staged** location, re-sign the staged files (see "Re-signing after
+   manual binary replacement"):
    ```sh
-   codesign --force --sign - "$PREFIX/bin/zg"
-   codesign --force --sign - "$PREFIX/lib/libzvec_c_api.dylib"   # only if the dylib was replaced
+   # new-prefix staging — sign what you just copied, not the old install:
+   NEW_PREFIX=$HOME/.local/zvec-grep-native-<version>
+   codesign --force --sign - "$NEW_PREFIX/bin/zg"
+   codesign --force --sign - "$NEW_PREFIX/lib/libzvec_c_api.dylib"   # only if the dylib was replaced
+   # in-place replacement instead — sign the existing prefix:
+   # codesign --force --sign - "$PREFIX/bin/zg"
    ```
 2. Stop the service:
    ```sh
@@ -201,9 +206,16 @@ Verification:
 
 ```sh
 codesign --verify --strict "$PREFIX/bin/zg" && echo signature-ok
-spctl --assess -vv "$PREFIX/bin/zg" 2>&1 | tail -1   # must not say "rejected"
 "$PREFIX/bin/zg" --version
 ```
+
+Do **not** use `spctl --assess` to validate this workaround: it evaluates
+Gatekeeper policy, which reports any ad-hoc-signed binary as "rejected" —
+including ones with a perfectly valid signature. A `spctl` "rejected" result
+is therefore expected for ad-hoc builds and is not the failure mode. The
+failure mode (#111) is an *invalid* signature, which AMFI punishes with exit
+137 on first exec and which `codesign --verify` (or simply running the
+binary) detects.
 
 Notes:
 
