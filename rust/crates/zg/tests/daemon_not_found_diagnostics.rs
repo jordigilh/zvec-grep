@@ -16,6 +16,20 @@ fn binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_zg"))
 }
 
+struct Daemon<'a> {
+    binary: PathBuf,
+    home: &'a std::path::Path,
+}
+
+impl Drop for Daemon<'_> {
+    fn drop(&mut self) {
+        let _ = Command::new(&self.binary)
+            .args(["--server", "off", "--home"])
+            .arg(self.home)
+            .output();
+    }
+}
+
 /// Reproduces the #101 deployment mismatch: a live daemon answers on its URL
 /// for its own home, while this client consults a different home whose lock
 /// path has no record. Both status and index must report the consulted home,
@@ -30,18 +44,6 @@ fn diagnostics_name_the_consulted_home_even_when_a_daemon_answers_elsewhere() {
     let port = listener.local_addr().expect("port").port();
     drop(listener);
     let listen = format!("127.0.0.1:{port}");
-    struct Daemon<'a> {
-        binary: PathBuf,
-        home: &'a std::path::Path,
-    }
-    impl Drop for Daemon<'_> {
-        fn drop(&mut self) {
-            let _ = Command::new(&self.binary)
-                .args(["--server", "off", "--home"])
-                .arg(self.home)
-                .output();
-        }
-    }
     let daemon = Daemon {
         binary: binary(),
         home: daemon_home.path(),
