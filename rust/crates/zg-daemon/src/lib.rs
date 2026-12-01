@@ -216,10 +216,10 @@ fn not_ready_error(home: &std::path::Path, status: &DaemonStatus) -> DaemonError
     let lock_path = instance_lock_path(home);
     let probed_url = status.server_url.clone().unwrap_or_else(|| {
         if lock_path.exists() {
-            "none (a daemon record exists at the lock path but no live daemon was identified)"
+            "none (daemon record exists at the lock path but no live daemon was identified)"
                 .to_owned()
         } else {
-            "none (no daemon instance record was found at the lock path)".to_owned()
+            "none (no daemon instance record at the lock path)".to_owned()
         }
     });
     DaemonError::NotReady {
@@ -422,7 +422,7 @@ mod tests {
             "the lock path checked must be named: {message}"
         );
         assert!(
-            message.contains("none (no daemon instance record was found"),
+            message.contains("none (no daemon instance record at the lock path"),
             "an absent record must be stated explicitly: {message}"
         );
         assert!(
@@ -456,7 +456,7 @@ mod tests {
         let message = error.to_string();
         assert!(
             message.contains(
-                "a daemon record exists at the lock path but no live daemon was identified"
+                "daemon record exists at the lock path but no live daemon was identified"
             ),
             "a stale record must be distinguished from an absent one: {message}"
         );

@@ -77,7 +77,7 @@ fn index_mode_server_failure_names_home_lock_and_url() {
         "the lock path checked must be named: {stderr}"
     );
     assert!(
-        stderr.contains("none (no daemon instance record was found"),
+        stderr.contains("none (no daemon instance record at the lock path"),
         "an absent probe target must be stated explicitly: {stderr}"
     );
 }
