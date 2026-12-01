@@ -16,7 +16,7 @@ pub(crate) const HEAD_COUNT: i32 = 12;
 pub(crate) const HEAD_SIZE: i32 = HIDDEN_SIZE / HEAD_COUNT;
 pub(crate) const INTERMEDIATE_SIZE: i32 = 1_536;
 /// Embedding tensors the compiled forward takes as inputs: word, position,
-/// token type, and the embedding LayerNorm pair.
+/// token type, and the embedding `LayerNorm` pair.
 pub(crate) const EMBEDDING_INPUTS: usize = 5;
 
 pub(crate) struct BertWeights {
@@ -255,12 +255,10 @@ mod tests {
 
     #[test]
     fn a_missing_layer_tensor_is_a_structured_storage_failure() {
-        let error = BertWeights::from_tensors(
-            &HashMap::new(),
-            &tokio_util::sync::CancellationToken::new(),
-        )
-        .err()
-        .expect("empty tensor map");
+        let error =
+            BertWeights::from_tensors(&HashMap::new(), &tokio_util::sync::CancellationToken::new())
+                .err()
+                .expect("empty tensor map");
         assert_eq!(code(&error), crate::EngineError::STORAGE_FAILURE);
         assert!(
             error
@@ -304,7 +302,10 @@ mod tests {
         let mut tensors = HashMap::new();
         tensors.insert(
             "embeddings.position_embeddings.weight".to_owned(),
-            Array::from_slice(&vec![0.25_f32; 512 * HIDDEN_SIZE as usize], &[512, HIDDEN_SIZE]),
+            Array::from_slice(
+                &vec![0.25_f32; 512 * HIDDEN_SIZE as usize],
+                &[512, HIDDEN_SIZE],
+            ),
         );
         let array = tensor(
             &tensors,
@@ -319,8 +320,7 @@ mod tests {
             "embeddings.position_embeddings.weight",
             &[-1, HIDDEN_SIZE + 1],
         )
-        .err()
-        .expect("wrong hidden size");
+        .expect_err("wrong hidden size");
         assert_eq!(code(&error), crate::EngineError::STORAGE_FAILURE);
     }
 }

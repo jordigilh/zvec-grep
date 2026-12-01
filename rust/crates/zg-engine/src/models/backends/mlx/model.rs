@@ -31,9 +31,7 @@ use crate::{
     },
 };
 
-use super::{
-    forward::bert::BertMlxForward, forward::jina::JinaMlxForward, worker::MlxWorker,
-};
+use super::{forward::bert::BertMlxForward, forward::jina::JinaMlxForward, worker::MlxWorker};
 
 /// Fixed artifact names for the `JinaBERT` MLX entry.
 const WEIGHTS_ARTIFACT: &str = "model.safetensors";
@@ -189,7 +187,7 @@ impl MlxEmbeddingModel {
             ResolveArtifacts {
                 model: self.entry.base.reference,
                 sources,
-                artifacts: self.entry.download.artifacts,
+                artifacts: self.entry.base.download.artifacts,
                 reporter: &reporter,
                 signal,
             },

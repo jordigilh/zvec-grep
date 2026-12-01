@@ -88,12 +88,15 @@ fn the_requested_device_selects_the_recorded_backend() {
     ));
 }
 
-/// The MiniLM entry (issue #103): its own identity, architecture and limits,
-/// distinct from both the ONNX MiniLM row and the MLX jina row.
+/// The `MiniLM` entry (issue #103): its own identity, architecture and limits,
+/// distinct from both the ONNX `MiniLM` row and the MLX jina row.
 #[test]
 fn the_minilm_entry_reports_its_own_identity_and_architecture() {
     let config = mlx_entry("local/all-minilm-l6-v2-mlx");
-    assert_eq!(config.architecture, crate::models::catalog::MlxArchitecture::Bert);
+    assert_eq!(
+        config.architecture,
+        crate::models::catalog::MlxArchitecture::Bert
+    );
     assert_eq!(config.base.pooling, "mean");
     assert_eq!(config.base.max_input_tokens, 256);
     let model = MlxEmbeddingModel::new(
@@ -119,13 +122,6 @@ fn the_minilm_entry_reports_its_own_identity_and_architecture() {
         crate::models::catalog::MlxArchitecture::JinaBert
     );
 }
-
-/// Identity isolation (issue #103 acceptance): an index built with the MLX
-/// MiniLM entry must refuse the q4 ONNX MiniLM reader and the MLX jina
-/// reader, and vice versa. The refusal is driven by the recorded model and
-/// backend identities; it is covered cross-backend in
-/// `backends/factory.rs` (`minilm_mlx_identity_is_isolated_in_both_directions`),
-/// where every backend can be constructed.
 
 /// No MLX entry is ever the implicit choice (issue #103 acceptance): the
 /// language routing table never names an MLX reference, so jina stays the
@@ -210,7 +206,7 @@ async fn non_text_content_is_rejected_before_loading() {
     assert_eq!(error.code(), crate::EngineError::UNSUPPORTED);
 }
 
-/// End-to-end numerics gate for the MiniLM MLX entry, mirroring
+/// End-to-end numerics gate for the `MiniLM` MLX entry, mirroring
 /// `cached_jina_mlx`.
 ///
 /// Prerequisites (the artifacts are downloaded into the model cache on first
@@ -303,7 +299,7 @@ async fn cached_minilm_mlx() {
     }
 }
 
-/// Metal-vs-CPU parity gate for the MiniLM MLX entry: the same token ids must
+/// Metal-vs-CPU parity gate for the `MiniLM` MLX entry: the same token ids must
 /// produce the same embeddings on both devices, with a real GPU assertion so
 /// a silent CPU fallback fails the gate.
 #[tokio::test]

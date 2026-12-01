@@ -25,7 +25,7 @@ fn loaded_tensors_are_converted_to_fp16() {
     let mut tensors = HashMap::new();
     tensors.insert(
         "embedding".to_owned(),
-        Array::from_slice(&vec![0.5_f32; 16], &[4, 4]),
+        Array::from_slice(&[0.5_f32; 16], &[4, 4]),
     );
     let array = tensor(&tensors, "embedding", &[4, 4]).expect("valid tensor");
     assert_eq!(array.dtype(), Dtype::Float16);

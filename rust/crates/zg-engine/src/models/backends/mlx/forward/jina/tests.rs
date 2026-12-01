@@ -1,7 +1,7 @@
 use mlx_rs::{Array, transforms::eval};
 
-use super::super::weights::jina::HEAD_COUNT;
 use super::{alibi, gated_activation};
+use crate::models::backends::mlx::weights::jina::HEAD_COUNT;
 
 fn values(array: &mlx_rs::Array) -> Vec<f32> {
     let array = if matches!(array.dtype(), mlx_rs::Dtype::Float16) {

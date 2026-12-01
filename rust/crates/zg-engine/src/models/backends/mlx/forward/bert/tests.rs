@@ -1,7 +1,21 @@
+// A hand-written f64 reference implementation of one encoder layer: the
+// casts between the MLX i32 shape world and Rust usize/f64 are inherent to
+// mirroring the kernel, and the reference is easiest to review as one
+// function.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    clippy::too_many_lines
+)]
+
 use mlx_rs::{Array, transforms::eval};
 
-use super::super::weights::bert::{HEAD_COUNT, HEAD_SIZE, HIDDEN_SIZE, INTERMEDIATE_SIZE};
 use super::{ATTENTION_SCALE, BertPooling, gelu_erf, transformer_layer};
+use crate::models::backends::mlx::weights::bert::{
+    HEAD_COUNT, HEAD_SIZE, HIDDEN_SIZE, INTERMEDIATE_SIZE,
+};
 
 fn values(array: &Array) -> Vec<f32> {
     let array = if matches!(array.dtype(), mlx_rs::Dtype::Float16) {
@@ -21,7 +35,7 @@ fn on_cpu<T>(body: impl FnOnce() -> T) -> T {
 /// stay well inside their precision and the f64 reference is meaningful.
 fn pattern(seed: i32, index: usize) -> f32 {
     let value = (seed.wrapping_mul(7).wrapping_add(index as i32 * 3)) % 13 - 6;
-    f32::from(value) / 100.0
+    value as f32 / 100.0
 }
 
 fn matrix(rows: usize, columns: usize, seed: i32) -> (Vec<f32>, [i32; 2]) {
@@ -80,9 +94,7 @@ fn reference_layer(
             })
             .collect::<Vec<_>>()
     };
-    let gelu = |value: f64| -> f64 {
-        0.5 * value * (1.0 + erf(value / std::f64::consts::SQRT_2))
-    };
+    let gelu = |value: f64| -> f64 { 0.5 * value * (1.0 + erf(value / std::f64::consts::SQRT_2)) };
 
     // Attention per head.
     let mut attention_out = vec![0.0_f64; sequence_length * size];
@@ -90,34 +102,22 @@ fn reference_layer(
         let offset = head * HEAD_SIZE as usize;
         let query = (0..sequence_length)
             .map(|position| {
-                dense(
-                    &hidden[position * size..(position + 1) * size],
-                    0,
-                    1,
-                )
-                [offset..offset + HEAD_SIZE as usize]
+                dense(&hidden[position * size..(position + 1) * size], 0, 1)
+                    [offset..offset + HEAD_SIZE as usize]
                     .to_vec()
             })
             .collect::<Vec<_>>();
         let key = (0..sequence_length)
             .map(|position| {
-                dense(
-                    &hidden[position * size..(position + 1) * size],
-                    2,
-                    3,
-                )
-                [offset..offset + HEAD_SIZE as usize]
+                dense(&hidden[position * size..(position + 1) * size], 2, 3)
+                    [offset..offset + HEAD_SIZE as usize]
                     .to_vec()
             })
             .collect::<Vec<_>>();
         let value = (0..sequence_length)
             .map(|position| {
-                dense(
-                    &hidden[position * size..(position + 1) * size],
-                    4,
-                    5,
-                )
-                [offset..offset + HEAD_SIZE as usize]
+                dense(&hidden[position * size..(position + 1) * size], 4, 5)
+                    [offset..offset + HEAD_SIZE as usize]
                     .to_vec()
             })
             .collect::<Vec<_>>();
@@ -128,17 +128,15 @@ fn reference_layer(
                 for index in 0..HEAD_SIZE as usize {
                     score += query[position][index] * key[other][index];
                 }
-                score /= (HEAD_SIZE as f64).sqrt();
+                score /= f64::from(HEAD_SIZE).sqrt();
                 if mask[other] == 0.0 {
                     score = f64::NEG_INFINITY;
                 }
                 scores.push(score);
             }
             let maximum = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let exponentials: Vec<f64> = scores
-                .iter()
-                .map(|score| (score - maximum).exp())
-                .collect();
+            let exponentials: Vec<f64> =
+                scores.iter().map(|score| (score - maximum).exp()).collect();
             let total: f64 = exponentials.iter().sum();
             for other in 0..sequence_length {
                 let probability = exponentials[other] / total;
@@ -199,12 +197,12 @@ fn erf(value: f64) -> f64 {
 }
 
 fn cosine(left: &[f32], right: &[f64]) -> f64 {
-    let dot: f64 = left
+    let dot: f64 = left.iter().zip(right).map(|(a, b)| f64::from(*a) * b).sum();
+    let left_norm: f64 = left
         .iter()
-        .zip(right)
-        .map(|(a, b)| f64::from(*a) * b)
-        .sum();
-    let left_norm: f64 = left.iter().map(|value| f64::from(*value).powi(2)).sum::<f64>().sqrt();
+        .map(|value| f64::from(*value).powi(2))
+        .sum::<f64>()
+        .sqrt();
     let right_norm: f64 = right.iter().map(|value| value.powi(2)).sum::<f64>().sqrt();
     dot / (left_norm * right_norm)
 }
@@ -249,8 +247,14 @@ fn the_attention_scale_is_sqrt_of_the_head_size() {
 
 #[test]
 fn pooling_labels_parse_and_an_unknown_one_is_an_internal_error() {
-    assert_eq!(BertPooling::from_label("mean").expect("mean"), BertPooling::Mean);
-    assert_eq!(BertPooling::from_label("cls").expect("cls"), BertPooling::Cls);
+    assert_eq!(
+        BertPooling::from_label("mean").expect("mean"),
+        BertPooling::Mean
+    );
+    assert_eq!(
+        BertPooling::from_label("cls").expect("cls"),
+        BertPooling::Cls
+    );
     let error = BertPooling::from_label("max").expect_err("unknown pooling");
     assert_eq!(error.code(), crate::EngineError::INTERNAL);
 }
@@ -282,29 +286,28 @@ fn a_transformer_layer_matches_the_f64_reference_and_ignores_padded_keys() {
         let (output_ln_weight, _) = vector(size, 25);
         let (output_ln_bias, _) = vector(size, 26);
 
-        let layer_arrays = [
-            (&query_weight, query_shape),
-            (&query_bias, [size as i32]),
-            (&key_weight, key_shape),
-            (&key_bias, [size as i32]),
-            (&value_weight, value_shape),
-            (&value_bias, [size as i32]),
-            (&attention_weight, attention_shape),
-            (&attention_bias, [size as i32]),
-            (&attention_ln_weight, [size as i32]),
-            (&attention_ln_bias, [size as i32]),
-            (&intermediate_weight, intermediate_shape),
-            (&intermediate_bias, [INTERMEDIATE_SIZE]),
-            (&output_weight, output_shape),
-            (&output_bias, [size as i32]),
-            (&output_ln_weight, [size as i32]),
-            (&output_ln_bias, [size as i32]),
+        let layer: Vec<Array> = [
+            (&query_weight, query_shape.to_vec()),
+            (&query_bias, vec![size as i32]),
+            (&key_weight, key_shape.to_vec()),
+            (&key_bias, vec![size as i32]),
+            (&value_weight, value_shape.to_vec()),
+            (&value_bias, vec![size as i32]),
+            (&attention_weight, attention_shape.to_vec()),
+            (&attention_bias, vec![size as i32]),
+            (&attention_ln_weight, vec![size as i32]),
+            (&attention_ln_bias, vec![size as i32]),
+            (&intermediate_weight, intermediate_shape.to_vec()),
+            (&intermediate_bias, vec![INTERMEDIATE_SIZE]),
+            (&output_weight, output_shape.to_vec()),
+            (&output_bias, vec![size as i32]),
+            (&output_ln_weight, vec![size as i32]),
+            (&output_ln_bias, vec![size as i32]),
         ]
-        .map(|(data, shape)| Array::from_slice(data, &shape));
-        let layer: Vec<Array> = layer_arrays
-            .into_iter()
-            .map(|array| array.as_type::<half::f16>().expect("fp16 weights"))
-            .collect();
+        .into_iter()
+        .map(|(data, shape)| Array::from_slice(data, &shape))
+        .map(|array| array.as_type::<half::f16>().expect("fp16 weights"))
+        .collect();
 
         let hidden_values: Vec<f32> = (0..sequence_length * size)
             .map(|index| pattern(31, index))
@@ -317,11 +320,11 @@ fn a_transformer_layer_matches_the_f64_reference_and_ignores_padded_keys() {
         // every softmax, so the layer output may not depend on it.
         let mask = [1.0_f32, 1.0, 0.0];
         let mask_array = Array::from_slice(&mask, &[1, sequence_length as i32]);
-        let bias = super::super::mask_bias(&mask_array, 1, sequence_length as i32)
-            .expect("mask bias");
+        let bias =
+            super::super::mask_bias(&mask_array, 1, sequence_length as i32).expect("mask bias");
 
-        let output = transformer_layer(&layer, &hidden, &bias, 1, sequence_length as i32)
-            .expect("layer");
+        let output =
+            transformer_layer(&layer, &hidden, &bias, 1, sequence_length as i32).expect("layer");
         let output_values = values(&output);
 
         let layer_reference = vec![
@@ -344,24 +347,27 @@ fn a_transformer_layer_matches_the_f64_reference_and_ignores_padded_keys() {
         ];
         let shapes = [
             query_shape,
-            [size as i32],
+            [size as i32, 1],
             key_shape,
-            [size as i32],
+            [size as i32, 1],
             value_shape,
-            [size as i32],
+            [size as i32, 1],
             attention_shape,
-            [size as i32],
-            [size as i32],
-            [size as i32],
+            [size as i32, 1],
+            [size as i32, 1],
+            [size as i32, 1],
             intermediate_shape,
-            [INTERMEDIATE_SIZE],
+            [INTERMEDIATE_SIZE, 1],
             output_shape,
-            [size as i32],
-            [size as i32],
-            [size as i32],
+            [size as i32, 1],
+            [size as i32, 1],
+            [size as i32, 1],
         ];
         let reference = reference_layer(
-            &hidden_values.iter().map(|value| f64::from(*value)).collect::<Vec<_>>(),
+            &hidden_values
+                .iter()
+                .map(|value| f64::from(*value))
+                .collect::<Vec<_>>(),
             sequence_length,
             &layer_reference,
             &shapes,
@@ -383,14 +389,9 @@ fn a_transformer_layer_matches_the_f64_reference_and_ignores_padded_keys() {
             Array::from_slice(&perturbed, &[1, sequence_length as i32, HIDDEN_SIZE])
                 .as_type::<half::f16>()
                 .expect("fp16 hidden");
-        let perturbed_output = transformer_layer(
-            &layer,
-            &perturbed_hidden,
-            &bias,
-            1,
-            sequence_length as i32,
-        )
-        .expect("layer");
+        let perturbed_output =
+            transformer_layer(&layer, &perturbed_hidden, &bias, 1, sequence_length as i32)
+                .expect("layer");
         let perturbed_values = values(&perturbed_output);
         for index in 0..2 * size {
             assert!(

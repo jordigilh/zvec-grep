@@ -10,10 +10,14 @@
 
 use std::path::Path;
 
-use mlx_rs::{Array, ops::indexing::IndexOp, transforms::{compile, eval}};
+use mlx_rs::{
+    Array, ops,
+    ops::indexing::IndexOp,
+    transforms::{compile::compile, eval},
+};
 
 use super::{
-    CompiledForward, ShapeCache, dense, layer_norm, masked_softmax, mask_bias, mlx_error,
+    CompiledForward, ShapeCache, dense, layer_norm, mask_bias, masked_softmax, mlx_error,
     normalize, pool_and_normalize, split_heads,
 };
 use crate::models::backends::mlx::weights::bert::{
@@ -23,8 +27,10 @@ use crate::models::backends::mlx::weights::bert::{
 use crate::models::backends::mlx::worker::{MlxForward, TokenBatch};
 use crate::models::spi::ModelError;
 
-/// `sqrt(head_size)` with `head_size = 384 / 12 = 32`.
-const ATTENTION_SCALE: f32 = (HEAD_SIZE as f32).sqrt();
+/// `sqrt(head_size)` with `head_size = 384 / 12 = 32`. `f32::sqrt` is not a
+/// const fn, so the value is spelled out; the equality with `(32 as f32)
+/// .sqrt()` is pinned by test.
+const ATTENTION_SCALE: f32 = 5.656_854;
 const FIRST_LAYER_INPUT: usize = EMBEDDING_INPUTS;
 const WEIGHT_INPUTS: usize = EMBEDDING_INPUTS + LAYER_COUNT * BertLayerWeights::INPUTS;
 
@@ -90,16 +96,19 @@ impl BertMlxForward {
         // position + token-type (always segment 0 for single sequences), then
         // the embedding LayerNorm.
         let ids = Array::from_slice(&batch.input_ids, &[batch_size, sequence_length]);
-        let positions: Vec<u32> = (0..u32::try_from(sequence_length).map_err(|_| {
-            ModelError::internal("MLX sequence length does not fit a u32")
-        })?)
-        .collect();
+        let positions: Vec<u32> = (0..u32::try_from(sequence_length)
+            .map_err(|_| ModelError::internal("MLX sequence length does not fit a u32"))?)
+            .collect();
         let positions = Array::from_slice(&positions, &[sequence_length]);
         let type_ids = Array::from_slice(&[0_u32], &[1]);
         let mut hidden = self.weight_inputs[0]
             .take_axis(&ids, 0)
             .map_err(mlx_error)?
-            .add(&self.weight_inputs[1].take_axis(&positions, 0).map_err(mlx_error)?)
+            .add(
+                &self.weight_inputs[1]
+                    .take_axis(&positions, 0)
+                    .map_err(mlx_error)?,
+            )
             .map_err(mlx_error)?
             .add(
                 &self.weight_inputs[2]
@@ -128,10 +137,9 @@ impl BertMlxForward {
         inputs.push(mask_sum);
         inputs.extend(self.weight_inputs.iter().cloned());
         let pooling = self.pooling;
-        let function = self.compiled.slot(
-            (batch_size, sequence_length),
-            move || build_compiled(pooling),
-        );
+        let function = self.compiled.slot((batch_size, sequence_length), move || {
+            build_compiled(pooling)
+        });
         let mut outputs = function(&inputs).map_err(mlx_error)?;
         let output = outputs
             .pop()
@@ -175,7 +183,7 @@ fn build_compiled(pooling: BertPooling) -> CompiledForward {
             BertPooling::Mean => pool_and_normalize(&hidden, mask_pool, mask_sum)?,
             // CLS token, then L2-normalize. The slice uses a constant index,
             // so the graph stays shapeless.
-            BertPooling::Cls => normalize(hidden.index((.., 0, ..)))?,
+            BertPooling::Cls => normalize(&hidden.index((.., 0, ..)))?,
         };
         Ok(vec![pooled])
     };
@@ -231,11 +239,7 @@ fn transformer_layer(
     )?;
     let intermediate = gelu_erf(&dense(&attention_out, &layer[10], &layer[11])?)?;
     let feed_forward = dense(&intermediate, &layer[12], &layer[13])?;
-    layer_norm(
-        &feed_forward.add(&attention_out)?,
-        &layer[14],
-        &layer[15],
-    )
+    layer_norm(&feed_forward.add(&attention_out)?, &layer[14], &layer[15])
 }
 
 /// The erf form of GELU that HF BERT uses (`hidden_act: gelu`), with the

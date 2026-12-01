@@ -163,7 +163,7 @@ pub(crate) struct MlxConfig {
 #[cfg(feature = "mlx")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MlxArchitecture {
-    /// `JinaBERT` (issue #74): ALiBi attention, qk-LayerNorm, gated GLU FFN.
+    /// `JinaBERT` (issue #74): `ALiBi` attention, qk-LayerNorm, gated GLU FFN.
     JinaBert,
     /// Standard BERT (issue #103): learned absolute positions, scaled
     /// dot-product attention with an additive mask, erf-GELU FFN, mean or CLS

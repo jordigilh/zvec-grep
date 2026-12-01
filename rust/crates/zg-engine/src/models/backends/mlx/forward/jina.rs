@@ -6,10 +6,13 @@
 
 use std::path::Path;
 
-use mlx_rs::{Array, transforms::{compile, eval}};
+use mlx_rs::{
+    Array, ops,
+    transforms::{compile::compile, eval},
+};
 
 use super::{
-    CompiledForward, ShapeCache, dense, layer_norm, masked_softmax, mask_bias, mlx_error,
+    CompiledForward, ShapeCache, dense, layer_norm, mask_bias, masked_softmax, mlx_error,
     pool_and_normalize, split_heads,
 };
 use crate::models::backends::mlx::weights::jina::{

@@ -1,6 +1,6 @@
 //! Shared MLX forward machinery (issues #74 and #103).
 //!
-//! One backend hosts several architectures: `jina` (ALiBi `JinaBERT`) and
+//! One backend hosts several architectures: `jina` (`ALiBi` `JinaBERT`) and
 //! `bert` (standard BERT) both implement [`super::worker::MlxForward`] and
 //! share the helpers here — the compiled-graph shape cache, the precision
 //! policy (fp16 activations, fp32 layer-norm statistics and fp32 attention
@@ -14,15 +14,11 @@
 //! requires; a fresh compiled graph is installed when the batch or sequence
 //! length changes, so shape-dependent reshapes are never reused across shapes.
 
-mod bert;
-mod jina;
+pub(super) mod bert;
+pub(super) mod jina;
 
 use half::f16;
-use mlx_rs::{
-    Array,
-    error::Exception,
-    ops,
-};
+use mlx_rs::{Array, error::Exception, ops};
 
 use crate::models::spi::ModelError;
 
@@ -137,11 +133,7 @@ pub(super) fn normalize(input: &Array) -> MlxResult<Array> {
 }
 
 /// `(1 - mask) * -FLT_MAX`, laid out to broadcast over `[b, heads, q, k]`.
-pub(super) fn mask_bias(
-    mask: &Array,
-    batch_size: i32,
-    sequence_length: i32,
-) -> MlxResult<Array> {
+pub(super) fn mask_bias(mask: &Array, batch_size: i32, sequence_length: i32) -> MlxResult<Array> {
     Array::from_f32(1.0)
         .subtract(mask)?
         .multiply(Array::from_f32(MASK_BIAS))?

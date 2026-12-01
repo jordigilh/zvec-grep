@@ -226,7 +226,11 @@ impl JinaLayerWeights {
                 &format!("{attention}.layer_norm_k.weight"),
                 &[HIDDEN_SIZE],
             )?,
-            key_ln_bias: tensor(tensors, &format!("{attention}.layer_norm_k.bias"), &[HIDDEN_SIZE])?,
+            key_ln_bias: tensor(
+                tensors,
+                &format!("{attention}.layer_norm_k.bias"),
+                &[HIDDEN_SIZE],
+            )?,
             output_weight: tensor(
                 tensors,
                 &format!("{output}.dense.weight"),
@@ -311,9 +315,10 @@ mod tests {
     #[test]
     fn a_missing_tensor_is_a_structured_storage_failure() {
         let tensors = HashMap::new();
-        let error = JinaWeights::from_tensors(&tensors, &tokio_util::sync::CancellationToken::new())
-            .err()
-            .expect("empty tensor map");
+        let error =
+            JinaWeights::from_tensors(&tensors, &tokio_util::sync::CancellationToken::new())
+                .err()
+                .expect("empty tensor map");
         assert_eq!(code(&error), crate::EngineError::STORAGE_FAILURE);
         assert!(
             error
