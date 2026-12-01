@@ -15,6 +15,9 @@ pub(crate) const LAYER_COUNT: usize = 6;
 pub(crate) const HEAD_COUNT: i32 = 12;
 pub(crate) const HEAD_SIZE: i32 = HIDDEN_SIZE / HEAD_COUNT;
 pub(crate) const INTERMEDIATE_SIZE: i32 = 1_536;
+/// `max_position_embeddings` of the pinned checkpoint. Every padded bucket
+/// the catalog's 256-token cap can produce fits inside it.
+pub(crate) const POSITION_COUNT: i32 = 512;
 /// Embedding tensors the compiled forward takes as inputs: word, position,
 /// token type, and the embedding `LayerNorm` pair.
 pub(crate) const EMBEDDING_INPUTS: usize = 5;
@@ -118,7 +121,13 @@ impl BertWeights {
             position_embeddings: tensor(
                 tensors,
                 "embeddings.position_embeddings.weight",
-                &[-1, HIDDEN_SIZE],
+                // Rows are pinned to the checkpoint's
+                // `max_position_embeddings` (512): a shorter table would
+                // surface as an out-of-range position lookup at embed time
+                // instead of this structured load failure, and every bucket
+                // the tokenizer can produce (multiples of 128 up to the
+                // 256-token cap) stays within it.
+                &[POSITION_COUNT, HIDDEN_SIZE],
             )?,
             token_type_embeddings: tensor(
                 tensors,
@@ -236,7 +245,8 @@ mod tests {
     use mlx_rs::{Array, Dtype};
 
     use super::{
-        BertWeights, EMBEDDING_INPUTS, HIDDEN_SIZE, INTERMEDIATE_SIZE, LAYER_COUNT, tensor,
+        BertWeights, EMBEDDING_INPUTS, HIDDEN_SIZE, INTERMEDIATE_SIZE, LAYER_COUNT, POSITION_COUNT,
+        tensor,
     };
     use crate::models::spi::ModelError;
 
@@ -480,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn position_embeddings_are_free_sized_but_hidden_pinned() {
+    fn position_embeddings_are_pinned_to_the_checkpoint_table() {
         let mut tensors = HashMap::new();
         tensors.insert(
             "embeddings.position_embeddings.weight".to_owned(),
@@ -492,17 +502,18 @@ mod tests {
         let array = tensor(
             &tensors,
             "embeddings.position_embeddings.weight",
-            &[-1, HIDDEN_SIZE],
+            &[POSITION_COUNT, HIDDEN_SIZE],
         )
         .expect("valid tensor");
         assert_eq!(array.dtype(), Dtype::Float16);
-        // The fixed dimension must still be enforced.
+        // A short position table must fail the load structurally rather than
+        // surface as an out-of-range position lookup at embed time.
         let error = tensor(
             &tensors,
             "embeddings.position_embeddings.weight",
-            &[-1, HIDDEN_SIZE + 1],
+            &[POSITION_COUNT - 1, HIDDEN_SIZE],
         )
-        .expect_err("wrong hidden size");
+        .expect_err("short position table");
         assert_eq!(code(&error), crate::EngineError::STORAGE_FAILURE);
     }
 }

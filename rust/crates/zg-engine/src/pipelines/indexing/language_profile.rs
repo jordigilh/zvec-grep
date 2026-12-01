@@ -192,9 +192,21 @@ mod tests {
 
     /// Issue #103 acceptance: no language route may name an MLX entry, so an
     /// MLX model is reachable only by explicit reference and the measured
-    /// defaults (jina for Rust, gte for Go) are unchanged.
+    /// defaults (jina for Rust, gte for Go) are unchanged. Compared against
+    /// the catalog's actual MLX references, not a name heuristic.
+    #[cfg(feature = "mlx")]
     #[test]
     fn preferred_models_never_name_an_mlx_entry() {
+        let mlx_references: std::collections::HashSet<&'static str> =
+            crate::models::list_embedding_models()
+                .into_iter()
+                .filter(|entry| matches!(entry, crate::models::EmbeddingCatalogEntry::Mlx(_)))
+                .map(crate::models::EmbeddingCatalogEntry::reference)
+                .collect();
+        assert!(
+            !mlx_references.is_empty(),
+            "the mlx feature must compile MLX catalog entries in"
+        );
         for language in [
             CodeLanguage::Go,
             CodeLanguage::Python,
@@ -204,7 +216,7 @@ mod tests {
         ] {
             let model = language.preferred_model();
             assert!(
-                !model.ends_with("-mlx"),
+                !mlx_references.contains(model),
                 "the routing table must not name an MLX entry implicitly ({model})"
             );
         }
