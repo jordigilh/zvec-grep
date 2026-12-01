@@ -296,10 +296,12 @@ that has gone unwritten for `maxAgeDays` (default 30) — meaning every record
 in it is at least that old — is rotated out on the first write after the
 window passes, including the first write after a restart (the restart seeds
 the check as due), with up to half a window of slack on a continuously
-running daemon; a file that keeps receiving writes is bounded by `maxBytes`
-instead. Under the default limits the daemon's whole
-log footprint (request log plus server log, active files plus backups) is
-about **120 MB or 30 days, whichever binds first**; the documented ceiling
+running daemon. The window bounds file inactivity, not individual record
+age: a file that keeps receiving writes is bounded by `maxBytes` only.
+Under the default limits the daemon's whole
+log footprint (request log plus server log, active files plus backups)
+stays around 120 MB, with each file able to exceed its size limit by one
+complete record; the documented ceiling
 is 300 MB and exceeding it requires explicitly raising `maxBytes` or `keep`.
 
 Only MCP `tools/call` traffic is recorded. CLI commands that talk to the

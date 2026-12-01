@@ -80,7 +80,10 @@ pub(crate) fn extract_request_fields(
     let arg = PRIMARY_ARG_FIELDS.iter().find_map(|field| {
         let value = arguments.get(*field)?;
         match value {
-            serde_json::Value::String(text) => Some(text.clone()),
+            // Empty or whitespace-only scalars are absent, mirroring the
+            // search normalizer: `{"query":"","queries":["q"]}` records the
+            // query list, not the empty string.
+            serde_json::Value::String(text) => (!text.trim().is_empty()).then(|| text.clone()),
             serde_json::Value::Array(items) => {
                 let joined = items
                     .iter()
@@ -94,6 +97,20 @@ pub(crate) fn extract_request_fields(
         }
     });
     (root, arg)
+}
+
+/// The first text block of a response, for tool-level error messages.
+fn first_text(response: &CallToolResponse) -> Option<String> {
+    let rmcp::model::CallToolResponse::Complete(result) = response else {
+        return None;
+    };
+    result.content.iter().find_map(|block| {
+        if let ContentBlock::Text(text) = block {
+            Some(text.text.clone())
+        } else {
+            None
+        }
+    })
 }
 
 /// Summarizes a completed tool response: compact result lines (or block
@@ -174,7 +191,12 @@ pub(crate) fn record_tool_call(
                 rmcp::model::CallToolResponse::Complete(result) => result.is_error == Some(true),
                 _ => false,
             };
-            (count, freshness, chars, is_error, None)
+            // A tool-level error carries its message in the response content
+            // (the engine's error_result path); protocol errors carry it in
+            // ErrorData. Record it either way so failed calls are
+            // diagnosable from the log alone.
+            let error = if is_error { first_text(response) } else { None };
+            (count, freshness, chars, is_error, error)
         }
         Err(error) => (None, None, 0, true, Some(error.message.to_string())),
     };
@@ -399,6 +421,16 @@ mod tests {
             "root": "/repo", "queries": ["", ""]
         }))));
         assert_eq!(arg, None);
+        // An empty scalar falls through to the next present field, mirroring
+        // the search normalizer.
+        let (_, arg) = extract_request_fields(Some(&arguments(json!({
+            "root": "/repo", "query": "", "queries": ["retry backoff"]
+        }))));
+        assert_eq!(arg.as_deref(), Some("retry backoff"));
+        let (_, arg) = extract_request_fields(Some(&arguments(json!({
+            "root": "/repo", "query": "   "
+        }))));
+        assert_eq!(arg, None);
         let (_, arg) = extract_request_fields(Some(&arguments(json!({
             "root": "/repo", "source": "FunctionA", "target": "FunctionB"
         }))));
@@ -448,7 +480,11 @@ mod tests {
         assert_eq!(captured[1].result_count, None);
 
         assert!(captured[2].is_error, "a tool-level error must be recorded");
-        assert_eq!(captured[2].error, None, "the message lives in the content");
+        assert_eq!(
+            captured[2].error.as_deref(),
+            Some("query returned no rows"),
+            "the tool-level error message must be captured from the content"
+        );
         assert_eq!(captured[2].result_count, Some(1));
         assert_eq!(
             captured[2].response_chars,

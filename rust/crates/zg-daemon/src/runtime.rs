@@ -107,7 +107,18 @@ fn mcp_server(
     // as the tracing log. A log that cannot open leaves the daemon serving
     // without request records — observability must not gate availability —
     // but the failure is loud in the server log.
-    let log_options = zg_engine::config::daemon_log_options().unwrap_or_default();
+    //
+    // A failed second config read fails closed for privacy: recording must
+    // not be silently re-enabled against an explicit `log.requests: false`
+    // when the file becomes unreadable between the startup read and this
+    // one. The startup read itself hard-fails the daemon.
+    let log_options = zg_engine::config::daemon_log_options().unwrap_or_else(|error| {
+        warn!(%error, "daemon log settings unreadable; request recording disabled");
+        zg_engine::config::DaemonLogOptions {
+            requests: false,
+            ..zg_engine::config::DaemonLogOptions::default()
+        }
+    });
     if !log_options.requests {
         return server;
     }

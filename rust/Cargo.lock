@@ -4428,6 +4428,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "windows-spawn",
  "zg-daemon-protocol",

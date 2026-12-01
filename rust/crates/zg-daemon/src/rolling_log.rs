@@ -114,14 +114,25 @@ impl RollingLog {
     /// until restart — while [`Self::path`] recovers: a path read cannot
     /// corrupt state, but writing through a panic-torn file handle could.
     ///
+    /// Warnings are emitted only after the lock is released: the daemon's
+    /// tracing subscriber writes through a `RollingLog` itself, and an event
+    /// raised inside the lock would re-enter the non-reentrant mutex from
+    /// the writer's drop and deadlock the emitting thread.
+    ///
     /// # Errors
     /// Returns I/O errors from writing or rotating.
     pub fn append(&self, record: &[u8]) -> io::Result<()> {
-        let mut log = self
-            .0
-            .lock()
-            .map_err(|_| io::Error::other("daemon log lock poisoned"))?;
-        log.write_record(record)
+        let outcome = {
+            let mut log = self
+                .0
+                .lock()
+                .map_err(|_| io::Error::other("daemon log lock poisoned"))?;
+            log.write_record(record)
+        };
+        if let Some(error) = outcome.prune_warning {
+            tracing::warn!(%error, "daemon log age-window prune failed");
+        }
+        outcome.result
     }
 
     /// Path of the active log file.
@@ -160,11 +171,45 @@ impl Drop for LogWriter {
     }
 }
 
+/// The result of one append, with any warning that must be emitted only
+/// after the log lock is released. Tracing must never run while the mutex
+/// is held: the daemon's tracing subscriber writes through a `RollingLog`
+/// itself, and re-entering the non-reentrant mutex from the writer's drop
+/// would deadlock the emitting thread.
+struct RecordOutcome {
+    result: io::Result<()>,
+    prune_warning: Option<io::Error>,
+}
+
+impl RecordOutcome {
+    fn ok() -> Self {
+        Self {
+            result: Ok(()),
+            prune_warning: None,
+        }
+    }
+
+    fn failed(error: io::Error) -> Self {
+        Self {
+            result: Err(error),
+            prune_warning: None,
+        }
+    }
+}
+
 impl LogFile {
-    fn write_record(&mut self, record: &[u8]) -> io::Result<()> {
+    /// The write outcome plus any warning that must be emitted only after
+    /// the log lock is released (see [`RollingLog::append`]).
+    fn write_record(&mut self, record: &[u8]) -> RecordOutcome {
         if self.file.is_none() {
-            let file = open_active(&self.path)?;
-            let metadata = file.metadata()?;
+            let file = match open_active(&self.path) {
+                Ok(file) => file,
+                Err(error) => return RecordOutcome::failed(error),
+            };
+            let metadata = match file.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => return RecordOutcome::failed(error),
+            };
             self.bytes = metadata.len();
             self.file = Some(file);
             // A file that aged while this handle was closed gets the same
@@ -182,33 +227,66 @@ impl LogFile {
         // the incoming record lands in a fresh file and the aged file —
         // whose mtime the rename preserves — is immediately expired for the
         // prune; and expired backups are dropped. Prune failures are
-        // reported as themselves, not as failed appends, and the schedule
-        // advances so one bad directory does not retry on every write.
+        // reported as warnings after the lock is released, never as failed
+        // appends, and the schedule advances so one bad directory does not
+        // retry on every write.
+        let mut outcome = RecordOutcome::ok();
         let now = SystemTime::now();
         if now >= self.next_prune {
             self.next_prune = now + prune_interval(self.options.max_age);
             if self.bytes > 0 && self.active_is_aged(now) {
-                self.rotate()?;
+                let rotation = self.rotate();
+                Self::apply(rotation, &mut outcome);
             }
             if let Err(error) =
                 prune_backups(&self.path, self.options.keep, self.options.max_age, now)
             {
-                tracing::warn!(%error, "daemon log age-window prune failed");
+                outcome.prune_warning = Some(error);
             }
         }
         if self.bytes >= self.options.max_bytes {
-            self.rotate()?;
+            let rotation = self.rotate();
+            Self::apply(rotation, &mut outcome);
         }
-        let file = self
-            .file
-            .as_mut()
-            .ok_or_else(|| io::Error::other("daemon log is closed"))?;
-        file.write_all(record)?;
-        self.bytes = self.bytes.saturating_add(record.len() as u64);
-        if self.bytes >= self.options.max_bytes {
-            self.rotate()?;
+        if outcome.result.is_ok() {
+            let write = self
+                .file
+                .as_mut()
+                .ok_or_else(|| io::Error::other("daemon log is closed"))
+                .and_then(|file| file.write_all(record));
+            match write {
+                Ok(()) => {
+                    self.bytes = self.bytes.saturating_add(record.len() as u64);
+                }
+                Err(error) => {
+                    // Roll the partial write back to the record boundary: a
+                    // truncated line would corrupt the JSONL for every
+                    // consumer, and the next append must start clean.
+                    if let Some(file) = self.file.as_ref() {
+                        let _ = file.set_len(self.bytes);
+                    }
+                    outcome.result = Err(error);
+                }
+            }
         }
-        Ok(())
+        if outcome.result.is_ok() && self.bytes >= self.options.max_bytes {
+            let rotation = self.rotate();
+            Self::apply(rotation, &mut outcome);
+        }
+        outcome
+    }
+
+    /// Folds a rotation result into the running outcome: a failed rotation
+    /// fails the append (the file state is uncertain), while the rotation's
+    /// own prune warning is deferred alongside any other.
+    fn apply(rotation: (io::Result<()>, Option<io::Error>), outcome: &mut RecordOutcome) {
+        let (rotation, prune_warning) = rotation;
+        if outcome.result.is_ok() {
+            outcome.result = rotation;
+        }
+        if outcome.prune_warning.is_none() {
+            outcome.prune_warning = prune_warning;
+        }
     }
 
     /// Whether the active file has gone unwritten for the whole age window.
@@ -223,7 +301,10 @@ impl LogFile {
             .is_some_and(|age| age >= self.options.max_age)
     }
 
-    fn rotate(&mut self) -> io::Result<()> {
+    /// Rotates the active file to the newest backup. Returns the rotation
+    /// result plus a prune warning that the caller must emit only after the
+    /// log lock is released.
+    fn rotate(&mut self) -> (io::Result<()>, Option<io::Error>) {
         self.file.take();
         let now = SystemTime::now();
         let rotation = (|| -> io::Result<()> {
@@ -249,19 +330,16 @@ impl LogFile {
         // The age-window prune is housekeeping around the rotation, not part
         // of it: a failed prune must not fail the append that triggered the
         // rotation (the record is either already written or about to be).
-        if rotation.is_ok()
-            && let Err(error) =
-                prune_backups(&self.path, self.options.keep, self.options.max_age, now)
-        {
-            tracing::warn!(%error, "daemon log age-window prune failed");
-        }
+        let prune_warning = rotation
+            .is_ok()
+            .then(|| prune_backups(&self.path, self.options.keep, self.options.max_age, now))
+            .and_then(std::result::Result::err);
         let reopened = open_active(&self.path).and_then(|file| {
             self.bytes = file.metadata()?.len();
             self.file = Some(file);
             Ok(())
         });
-        rotation?;
-        reopened
+        (rotation.and(reopened), prune_warning)
     }
 }
 
@@ -530,6 +608,62 @@ mod tests {
             !backup_path(&path, 1).exists(),
             "the append-path re-check must shed the expired backup"
         );
+    }
+
+    /// No tracing event may be emitted while the log lock is held: the
+    /// daemon's tracing subscriber writes through a `RollingLog` itself, so
+    /// an event inside the lock would re-enter the non-reentrant mutex from
+    /// the writer's drop and deadlock the emitting thread. The probe writer
+    /// try-locks the log on every event — a held lock fails the assertion
+    /// instead of hanging the test.
+    #[test]
+    fn warnings_are_not_emitted_while_the_log_lock_is_held() {
+        struct Probe(RollingLog);
+        impl std::io::Write for Probe {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                assert!(
+                    self.0.0.try_lock().is_ok(),
+                    "tracing event emitted while the log lock is held"
+                );
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let home = tempfile::tempdir().expect("home");
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        fs::create_dir_all(path.parent().expect("logs directory")).expect("directory");
+        // Open with a past clock so the append-path re-check fires on the
+        // first write.
+        let past = SystemTime::now() - Duration::from_hours(24 * 50);
+        let log = RollingLog::open_at(
+            &path,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+            past,
+        )
+        .expect("log");
+        // After the open, sabotage the prune: a directory where a backup
+        // file is expected makes remove_file fail, so the append-path prune
+        // produces a warning.
+        fs::create_dir_all(backup_path(&path, 1)).expect("sabotaged backup");
+        let probe_log = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || Probe(probe_log.clone()))
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+        // If the warning were emitted inside the lock, the probe would
+        // panic; reaching the end proves the deferral.
+        write(&log, "record\n");
     }
 
     #[test]
