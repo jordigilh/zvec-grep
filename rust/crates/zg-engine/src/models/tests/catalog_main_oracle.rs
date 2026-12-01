@@ -54,6 +54,7 @@ fn actual_catalog() -> Value {
             .filter(|entry| {
                 entry.reference() != "local/bekko-256-int8"
                     && entry.reference() != "local/jina-embeddings-v2-base-code-mlx"
+                    && entry.reference() != "local/all-minilm-l6-v2-mlx"
             })
             .map(entry_value)
             .collect(),

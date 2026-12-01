@@ -35,7 +35,8 @@ from replay_normalization import (  # noqa: E402
 
 
 def run_queries(
-    binary: Path, root: Path, queries: list[dict], refresh: str, model_cache: Path
+    binary: Path, root: Path, queries: list[dict], refresh: str, model_cache: Path,
+    device: str = "cpu",
 ) -> list[dict]:
     rows = []
     for query in queries:
@@ -47,7 +48,7 @@ def run_queries(
             "--compact",
             "--preview", "full",
             "--model-cache", str(model_cache),
-            "--device", "cpu",
+            "--device", device,
             "--hybrid", query["query"],
         ]
         completed = subprocess.run(
@@ -77,6 +78,14 @@ def main() -> None:
         default=Path(os.environ.get("ZVEC_GREP_MODEL_CACHE",
                                     str(Path.home() / ".engram/zvec-grep/model"))),
     )
+    # Issue #103: explicit model and device so an opt-in backend (e.g.
+    # local/all-minilm-l6-v2-mlx on metal) can be measured on the same
+    # fixtures as the CPU rows. Defaults keep the historical behavior.
+    parser.add_argument(
+        "--model", default=None,
+        help="embedding reference to index with (default: engine auto-select)",
+    )
+    parser.add_argument("--device", default="cpu", help="zg --device value")
     args = parser.parse_args()
 
     fixture = args.fixture.resolve()
@@ -95,10 +104,27 @@ def main() -> None:
     root = args.work_root.resolve()
     copy_fixture_sources(fixture, manifest, root)
 
+    # Explicit index build when a model is requested: newer binaries require
+    # `zg --index --embedding <model>` before any query (mirrors
+    # run_qeval_multilanguage.py). A failed build is tolerated because the
+    # warmup query then creates the index itself on older binaries.
+    if args.model:
+        subprocess.run(
+            [
+                str(binary),
+                "--index",
+                "--model-cache", str(model_cache),
+                "--device", args.device,
+                "--mode", "direct",
+                "--embedding", args.model,
+            ],
+            cwd=root, capture_output=True, text=True, check=False,
+        )
+
     # Build the index once (refresh wait), then run the measured pass with
     # refresh off so every query sees the same frozen index.
-    run_queries(binary, root, queries[:1], "wait", model_cache)
-    rows = run_queries(binary, root, queries, "off", model_cache)
+    run_queries(binary, root, queries[:1], "wait", model_cache, args.device)
+    rows = run_queries(binary, root, queries, "off", model_cache, args.device)
 
     with binary.open("rb") as binary_file:
         binary_sha256 = hashlib.file_digest(binary_file, "sha256").hexdigest()

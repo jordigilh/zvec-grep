@@ -22,7 +22,7 @@ use crate::{
             ArtifactHttpClient, ArtifactSource, ModelDownloadProgressReporter, ResolveArtifacts,
             resolve_model_artifacts,
         },
-        catalog::TransformersConfig,
+        catalog::{MlxArchitecture, MlxConfig, TransformersConfig},
         runtime::ModelComputeRuntime,
         spi::{
             EmbeddingModel, EmbeddingOptions, EmbeddingPrepareOptions, ModelError, input_text,
@@ -31,14 +31,16 @@ use crate::{
     },
 };
 
-use super::{forward::JinaMlxForward, worker::MlxWorker};
+use super::{
+    forward::bert::BertMlxForward, forward::jina::JinaMlxForward, worker::MlxWorker,
+};
 
 /// Fixed artifact names for the `JinaBERT` MLX entry.
 const WEIGHTS_ARTIFACT: &str = "model.safetensors";
 const TOKENIZER_ARTIFACT: &str = "tokenizer.json";
 
 pub(crate) struct MlxEmbeddingModel {
-    entry: TransformersConfig,
+    entry: MlxConfig,
     info: EmbeddingModelInfo,
     model_cache_dir: PathBuf,
     compute_runtime: ModelComputeRuntime,
@@ -77,7 +79,7 @@ fn resolve_device(device: Option<Device>) -> Result<mlx_rs::DeviceType, ModelErr
 
 impl MlxEmbeddingModel {
     pub(crate) fn new(
-        entry: TransformersConfig,
+        entry: MlxConfig,
         options: ModelConfig,
         compute_runtime: ModelComputeRuntime,
     ) -> Result<Self, ModelError> {
@@ -91,21 +93,21 @@ impl MlxEmbeddingModel {
             .or_else(|| env::var_os("ZVEC_GREP_MODEL_CACHE").map(PathBuf::from))
             .unwrap_or_else(default_model_cache_dir);
         Ok(Self {
-            entry,
             info: EmbeddingModelInfo {
                 model: ModelInfo {
-                    provider: entry.provider.to_owned(),
-                    name: entry.model.to_owned(),
+                    provider: entry.base.provider.to_owned(),
+                    name: entry.base.model.to_owned(),
                     endpoint: None,
                 },
-                dimension: entry.dimension,
-                metric: entry.metric,
-                max_batch_size: entry.max_batch_size,
-                max_input_tokens: Some(entry.max_input_tokens),
+                dimension: entry.base.dimension,
+                metric: entry.base.metric,
+                max_batch_size: entry.base.max_batch_size,
+                max_input_tokens: Some(entry.base.max_input_tokens),
                 max_image_bytes: None,
                 backend: Some(backend.to_owned()),
-                dtype: Some(entry.dtype.to_owned()),
+                dtype: Some(entry.base.dtype.to_owned()),
             },
+            entry,
             model_cache_dir,
             compute_runtime,
             client: ArtifactHttpClient::new(),
@@ -157,9 +159,10 @@ impl MlxEmbeddingModel {
         signal: Option<&CancellationToken>,
     ) -> Result<LoadedMlxModel, ModelError> {
         let reporter = ModelDownloadProgressReporter::new(
-            self.entry.reference,
+            self.entry.base.reference,
             on_progress,
             self.entry
+                .base
                 .download
                 .artifacts
                 .iter()
@@ -168,14 +171,15 @@ impl MlxEmbeddingModel {
         reporter.start();
         let hugging_face = self
             .model_cache_dir
-            .join(self.entry.download.hugging_face.repo)
-            .join(self.entry.download.hugging_face.revision);
+            .join(self.entry.base.download.hugging_face.repo)
+            .join(self.entry.base.download.hugging_face.revision);
         let sources = std::iter::once(ArtifactSource::hugging_face(
-            self.entry.download.hugging_face,
+            self.entry.base.download.hugging_face,
             hugging_face,
         ))
         .chain(
             self.entry
+                .base
                 .download
                 .fallback_source(&self.model_cache_dir, "mlx"),
         )
@@ -183,7 +187,7 @@ impl MlxEmbeddingModel {
         let resolved = resolve_model_artifacts(
             &self.client,
             ResolveArtifacts {
-                model: self.entry.reference,
+                model: self.entry.base.reference,
                 sources,
                 artifacts: self.entry.download.artifacts,
                 reporter: &reporter,
@@ -209,13 +213,24 @@ impl MlxEmbeddingModel {
         let bytes = fs::read(&tokenizer_path).await.map_err(|error| {
             ModelError::storage_failure("Unable to read MLX tokenizer").with_cause(error)
         })?;
-        let tokenizer = Arc::new(prepare_tokenizer(&bytes, self.entry)?);
+        let tokenizer = Arc::new(prepare_tokenizer(&bytes, self.entry.base)?);
+        let pooling = self.entry.base.pooling;
 
-        let worker = MlxWorker::try_spawn(
-            move |signal| JinaMlxForward::load(&weights_path, signal),
-            self.entry.max_batch_size,
-            self.device,
-        )?;
+        // The architecture picks the numerics; the worker, batching and
+        // compiled-graph policy are shared. Both loaders stay on the worker
+        // thread, so no array crosses it.
+        let worker = match self.entry.architecture {
+            MlxArchitecture::JinaBert => MlxWorker::try_spawn(
+                move |signal| JinaMlxForward::load(&weights_path, signal),
+                self.entry.base.max_batch_size,
+                self.device,
+            )?,
+            MlxArchitecture::Bert => MlxWorker::try_spawn(
+                move |signal| BertMlxForward::load(&weights_path, signal, pooling),
+                self.entry.base.max_batch_size,
+                self.device,
+            )?,
+        };
         worker.prepare(signal.cloned()).await?;
         reporter.finish();
         Ok(LoadedMlxModel { tokenizer, worker })
@@ -259,7 +274,7 @@ impl EmbeddingModel for MlxEmbeddingModel {
                     "MLX model preparation failed",
                     Some(format!(
                         "model={} repo={}",
-                        self.entry.reference, self.entry.repo
+                        self.entry.base.reference, self.entry.base.repo
                     )),
                 )
                 .shared()
@@ -288,14 +303,14 @@ impl EmbeddingModel for MlxEmbeddingModel {
                         "MLX embedding failed",
                         Some(format!(
                             "model={} repo={}",
-                            self.entry.reference, self.entry.repo
+                            self.entry.base.reference, self.entry.base.repo
                         )),
                     )
                     .shared()
             })?;
         let prefix = match options.purpose {
-            crate::domain::model::EmbeddingPurpose::Document => self.entry.document_prefix,
-            crate::domain::model::EmbeddingPurpose::Query => self.entry.query_prefix,
+            crate::domain::model::EmbeddingPurpose::Document => self.entry.base.document_prefix,
+            crate::domain::model::EmbeddingPurpose::Query => self.entry.base.query_prefix,
         };
         let texts = inputs
             .iter()
@@ -308,7 +323,7 @@ impl EmbeddingModel for MlxEmbeddingModel {
             })
             .collect::<Result<Vec<_>, ModelError>>()?;
         let tokenizer = Arc::clone(&loaded.tokenizer);
-        let entry = self.entry;
+        let entry = self.entry.base;
         let (ids, truncated) = self
             .compute_runtime
             .run(move || encode_texts(&tokenizer, &texts, entry))

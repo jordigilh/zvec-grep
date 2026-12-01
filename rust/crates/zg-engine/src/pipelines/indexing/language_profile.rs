@@ -189,4 +189,29 @@ mod tests {
             CodeLanguage::TypeScript.preferred_model()
         );
     }
+
+    /// Issue #103 acceptance: no language route may name an MLX entry, so an
+    /// MLX model is reachable only by explicit reference and the measured
+    /// defaults (jina for Rust, gte for Go) are unchanged.
+    #[test]
+    fn preferred_models_never_name_an_mlx_entry() {
+        for language in [
+            CodeLanguage::Go,
+            CodeLanguage::Python,
+            CodeLanguage::Rust,
+            CodeLanguage::TypeScript,
+            CodeLanguage::Java,
+        ] {
+            let model = language.preferred_model();
+            assert!(
+                !model.ends_with("-mlx"),
+                "the routing table must not name an MLX entry implicitly ({model})"
+            );
+        }
+        assert_eq!(
+            CodeLanguage::Rust.preferred_model(),
+            "local/jina-embeddings-v2-base-code",
+            "jina stays the Rust default"
+        );
+    }
 }

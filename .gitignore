@@ -42,3 +42,7 @@ Thumbs.db
 # Local spike environment
 .venv/
 benchmarks/mlx-gpu/.venv/
+
+# MLX spike: materialized ONNX external-data scratch (minilm_mlx_spike.py)
+benchmarks/mlx-gpu/.onnx-cache/
+benchmarks/mlx-gpu/.venv/
