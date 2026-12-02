@@ -17,6 +17,7 @@ Output: { provenance: {sources}, queries: {qid: {pool: [...], arms:
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 
@@ -53,7 +54,23 @@ def main():
     arms = {}
     for path in args.candidates:
         payload = json.loads(Path(path).read_text())
-        arms[arm_name(path, fixture_id)] = payload["queries"]
+        label = arm_name(path, fixture_id)
+        if label in arms:
+            sys.exit(f"duplicate arm label {label!r} from {path}; "
+                     f"already loaded from another file")
+        queries = payload["queries"]
+        truth_ids = {q["id"] for q in truth["queries"]}
+        foreign = set(queries) - truth_ids
+        if foreign:
+            sys.exit(f"candidates file {path} carries query ids not in the "
+                     f"truth suite: {sorted(foreign)}")
+        bad_units = set()
+        for view in queries.values():
+            bad_units |= {u for u in view.get("units", []) if u not in all_units}
+        if bad_units:
+            sys.exit(f"candidates file {path} carries unit ids not in the "
+                     f"fixture manifest: {sorted(bad_units)}")
+        arms[label] = queries
 
     out = {}
     for q in truth["queries"]:

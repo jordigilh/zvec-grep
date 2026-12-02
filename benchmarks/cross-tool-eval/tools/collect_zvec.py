@@ -150,6 +150,7 @@ def main():
     exprs = {e["query_id"]: e for e in arms["expressions"]}
 
     fixture_id = manifest.get("fixture_id", "fixture")
+    drop_failed = None
     with tempfile.TemporaryDirectory(prefix="zvec-arm-") as tmp:
         # Run-unique workspace name (tempdir suffix) so concurrent runs and
         # crashed prior runs cannot collide on the registered name.
@@ -237,14 +238,15 @@ def main():
         finally:
             # Drop runs from the workspace root (cwd identifies it); --name is
             # an indexing option and cannot combine with --drop. A failed
-            # drop leaks a registry entry, so it must not pass silently.
+            # drop leaks a registry entry, so it fails the run (after the
+            # output is written, with drop_failed recorded in provenance).
             drop = subprocess.run(
                 [args.zg, "--index", "--drop", "--yes"],
                 cwd=work_root, capture_output=True, text=True)
             if drop.returncode != 0:
+                drop_failed = drop.stderr.strip()[:500]
                 print(f"warning: workspace drop failed for {run_name}: "
-                      f"{drop.stderr.strip()[:500]}", file=sys.stderr)
-
+                      f"{drop_failed}", file=sys.stderr)
     provenance = {
         "zg_sha256": zg_sha,
         "zg_commit": arms.get("zg_commit"),
@@ -253,6 +255,7 @@ def main():
         "device": config["device"],
         "set_comparison_limit": limit,
         "line_mapping_oracle": "ast-grep declaration index (mapping only)",
+        "drop_failed": drop_failed,
         "host": subprocess.run(["uname", "-sm"], capture_output=True,
                                text=True).stdout.strip(),
     }
@@ -260,6 +263,8 @@ def main():
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(result, indent=2) + "\n")
     print(f"wrote {args.out}: {len(out)} queries")
+    if drop_failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
