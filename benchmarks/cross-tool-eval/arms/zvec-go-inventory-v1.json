@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "arm": "zvec-grep",
+  "fixture_id": "go-inventory-audit-v1",
+  "description": "zvec-grep idiom expressions per query. Category (a) queries run as exact/regex text; category (b) as natural-language hybrid queries. set-comparison limit is pinned at the manifest unit count (45 for this fixture); the same limit feeds candidate pooling per the standard.",
+  "set_comparison_limit": 45,
+  "zg_sha256": "6353ec55c7132968fde86340b52cf5079a589a3743c1f5cb2eb39d4b66076768",
+  "zg_commit": "493f0fdde4f20430aac18187948b1565adb64de0 (rust/ identical to origin/main 0ed2da9)",
+  "model_configs": {
+    "default": {"model": "local/gte-modernbert-base", "device": "cpu"},
+    "model2vec": {"model": "local/potion-code-16m-v2", "device": "cpu"},
+    "best-per-language": {"model": "local/gte-modernbert-base", "device": "cpu", "note": "issue #66 sweep routed Go to gte-modernbert-base, same as default"}
+  },
+  "expressions": [
+    {"query_id": "mutex-deferred-unlock-methods", "expressible": true, "mode": "hybrid", "query": "functions that lock a mutex and defer unlocking it"},
+    {"query_id": "context-value-plumbing", "expressible": true, "mode": "hybrid", "query": "functions that put a value into or get a value from a context"},
+    {"query_id": "error-returning-constructors", "expressible": true, "mode": "hybrid", "query": "functions that return a newly created error"},
+    {"query_id": "ranged-loop-with-skip", "expressible": true, "mode": "hybrid", "query": "range loops that skip elements with continue"},
+    {"query_id": "nil-receiver-guard-methods", "expressible": true, "mode": "hybrid", "query": "methods that return early when a value is nil"},
+    {"query_id": "exact-state-type-name", "expressible": true, "mode": "text", "query": "AssetState"},
+    {"query_id": "regex-access-denied-error", "expressible": true, "mode": "regex", "query": "access denied"},
+    {"query_id": "exact-audit-write-permission", "expressible": true, "mode": "text", "query": "\"audit:write\""},
+    {"query_id": "regex-context-key-type", "expressible": true, "mode": "regex", "query": "assetStateKey"}
+  ]
+}
