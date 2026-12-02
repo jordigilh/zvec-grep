@@ -220,7 +220,7 @@ def main():
                                 seen.add(unit_id)
                                 units.append(unit_id)
                     out[qid] = {
-                        "units": sorted(units),
+                        "units": units,
                         "match_count": len(seen),
                         "raw_match_count": raw_line_hits,
                         "unmatched_count": len(unmatched_lines),

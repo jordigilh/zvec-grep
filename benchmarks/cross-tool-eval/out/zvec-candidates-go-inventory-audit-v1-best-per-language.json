@@ -296,11 +296,11 @@
       "units": [
         "internal/audit/review.go::CheckAccess",
         "internal/inventory/state.go::AssetState",
+        "internal/inventory/state.go::NewAssetState",
         "internal/inventory/state.go::AssetState.Add",
         "internal/inventory/state.go::AssetState.Contains",
-        "internal/inventory/state.go::AssetStateFromContext",
-        "internal/inventory/state.go::NewAssetState",
         "internal/inventory/state.go::WithAssetState",
+        "internal/inventory/state.go::AssetStateFromContext",
         "internal/tools/list_assets.go::ListAssets",
         "internal/tools/list_assets.go::RecordScanned"
       ],
@@ -335,9 +335,9 @@
     },
     "regex-context-key-type": {
       "units": [
-        "internal/inventory/state.go::AssetStateFromContext",
+        "internal/inventory/state.go::assetStateKey",
         "internal/inventory/state.go::WithAssetState",
-        "internal/inventory/state.go::assetStateKey"
+        "internal/inventory/state.go::AssetStateFromContext"
       ],
       "match_count": 3,
       "raw_match_count": 3,

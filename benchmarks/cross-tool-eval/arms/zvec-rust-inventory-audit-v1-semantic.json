@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "arm": "zvec-grep",
+  "fixture_id": "rust-inventory-audit-v1",
+  "description": "zvec-grep semantic-lane (category c) expressions, generated from the existing adjudicated truth.json. ast-grep cannot express these natural-language queries: the semantic lane is zvec-only with ast-grep lane gaps.",
+  "set_comparison_limit": 45,
+  "zg_sha256": "6353ec55c7132968fde86340b52cf5079a589a3743c1f5cb2eb39d4b66076768",
+  "zg_commit": "493f0fdde4f20430aac18187948b1565adb64de0 (rust/ identical to origin/main 0ed2da9)",
+  "model_configs": {
+    "default": {
+      "model": "local/gte-modernbert-base",
+      "device": "cpu"
+    },
+    "model2vec": {
+      "model": "local/potion-code-16m-v2",
+      "device": "cpu"
+    },
+    "best-per-language": {
+      "model": "local/all-minilm-l6-v2",
+      "device": "cpu",
+      "note": "issue #66 sweep leader for NL queries on non-Go languages (Java nDCG .3250->.3710 vs potion)"
+    }
+  },
+  "expressions": [
+    {
+      "query_id": "record-scanned-membership",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "Where are asset IDs returned by list_assets stored for later permission checks?"
+    },
+    {
+      "query_id": "deny-unpermitted-asset",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "How is a registry-known asset refused when policy never granted the permission it needs?"
+    },
+    {
+      "query_id": "forward-tags-to-scan",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "How do raw scanner tags become filters before the registry lists matching assets?"
+    },
+    {
+      "query_id": "preserve-membership-on-recheck",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "How does scanned-asset membership persist across repeated audit rechecks?"
+    },
+    {
+      "query_id": "interactive-selection-guard",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "Where does interactive selection turn down an asset missing from the current scan result?"
+    },
+    {
+      "query_id": "enforce-permission-before-audit",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "Where is the ledger write permission checked before an audit entry is appended?"
+    },
+    {
+      "query_id": "empty-scan-fails-closed",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "What happens when the inventory scan finds nothing and a selection is attempted anyway?"
+    },
+    {
+      "query_id": "copy-selected-asset-details",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "How do the chosen asset's details end up in the final investigation summary?"
+    }
+  ]
+}
