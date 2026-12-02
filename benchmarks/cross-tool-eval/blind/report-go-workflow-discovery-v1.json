@@ -1,0 +1,67 @@
+{
+  "fixture_id": "go-workflow-discovery-v1",
+  "grader": "blind-1",
+  "queries": {
+    "mutex-deferred-unlock-methods": {
+      "judged_units": 38,
+      "threshold_agreement": 66.7,
+      "kappa": 0.975
+    },
+    "context-value-plumbing": {
+      "judged_units": 38,
+      "threshold_agreement": 100.0,
+      "kappa": 0.975
+    },
+    "error-returning-constructors": {
+      "judged_units": 38,
+      "threshold_agreement": 100.0,
+      "kappa": 0.938
+    },
+    "ranged-loop-with-skip": {
+      "judged_units": 38,
+      "threshold_agreement": 100.0,
+      "kappa": 0.943
+    },
+    "variadic-recorder-signature": {
+      "judged_units": 38,
+      "threshold_agreement": 100.0,
+      "kappa": 0.943
+    },
+    "exact-state-type-name": {
+      "judged_units": 38,
+      "threshold_agreement": 100.0,
+      "kappa": 0.98
+    },
+    "regex-missing-parameter-error": {
+      "judged_units": 38,
+      "threshold_agreement": 100.0,
+      "kappa": 1.0
+    },
+    "exact-recommended-source-tag": {
+      "judged_units": 38,
+      "threshold_agreement": 100.0,
+      "kappa": 1.0
+    },
+    "regex-context-key-type": {
+      "judged_units": 38,
+      "threshold_agreement": 100.0,
+      "kappa": 0.96
+    }
+  },
+  "overall": {
+    "threshold_agreement": 95.7,
+    "exact_agreement": 96.8,
+    "quadratic_weighted_kappa": 0.966,
+    "threshold_disagreements": 1
+  },
+  "disagreements": [
+    {
+      "query_id": "mutex-deferred-unlock-methods",
+      "unit_id": "internal/discovery/state.go::WorkflowState",
+      "draft": 2,
+      "blind": 1,
+      "draft_rationale": "Declares the guarded mutex and map fields the pattern protects.",
+      "blind_rationale": "Declares the guarded fields `mu sync.RWMutex` and `ids map[string]struct{}` but does not itself lock or defer."
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "fixture_id": "python-inventory-audit-v1",
+  "grader": "blind-1",
+  "queries": {
+    "dataclass-state-declarations": {
+      "judged_units": 45,
+      "threshold_agreement": 100.0,
+      "kappa": 1.0
+    },
+    "dict-get-default-lookup": {
+      "judged_units": 45,
+      "threshold_agreement": 100.0,
+      "kappa": 0.939
+    },
+    "raise-on-enforcement-failure": {
+      "judged_units": 45,
+      "threshold_agreement": 100.0,
+      "kappa": 0.894
+    },
+    "comprehension-with-condition": {
+      "judged_units": 45,
+      "threshold_agreement": 100.0,
+      "kappa": 0.939
+    },
+    "none-guard-early-returns": {
+      "judged_units": 45,
+      "threshold_agreement": 50.0,
+      "kappa": 0.92
+    },
+    "exact-state-type-name": {
+      "judged_units": 45,
+      "threshold_agreement": 66.7,
+      "kappa": 0.966
+    },
+    "regex-access-denied-error": {
+      "judged_units": 45,
+      "threshold_agreement": 50.0,
+      "kappa": 0.773
+    },
+    "exact-audit-write-permission": {
+      "judged_units": 45,
+      "threshold_agreement": 100.0,
+      "kappa": 0.943
+    },
+    "regex-context-key": {
+      "judged_units": 45,
+      "threshold_agreement": 100.0,
+      "kappa": 0.971
+    }
+  },
+  "overall": {
+    "threshold_agreement": 90.3,
+    "exact_agreement": 95.1,
+    "quadratic_weighted_kappa": 0.95,
+    "threshold_disagreements": 3
+  },
+  "disagreements": [
+    {
+      "query_id": "none-guard-early-returns",
+      "unit_id": "tools/select_asset.py::handle_select_asset",
+      "draft": 2,
+      "blind": 1,
+      "draft_rationale": "if asset is None: raise KeyError(asset_id) guards the lookup, but raises instead of early-returning; a None-parameter guard, not a plain early return.",
+      "blind_rationale": "select_asset.py:45-46: guards 'if asset is None' but raises KeyError instead of returning early; adjacent."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "audit/review.py::check_access",
+      "draft": 1,
+      "blind": 2,
+      "draft_rationale": "isinstance(state, ScanState) recheck; qualifier-only usage reached via the inventory.state import.",
+      "blind_rationale": "review.py:13-14: isinstance(state, ScanState) and state.contains exercise the type."
+    },
+    {
+      "query_id": "regex-access-denied-error",
+      "unit_id": "permissions/enforcer.py::AccessDenied",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "enforcer.py:6-13: class span includes the 'access denied' message text in __str__."
+    }
+  ]
+}

@@ -1,0 +1,147 @@
+{
+  "fixture_id": "rust-workflow-discovery-v1",
+  "grader": "blind-1",
+  "queries": {
+    "guarded-shared-state-mutation": {
+      "judged_units": 39,
+      "threshold_agreement": 66.7,
+      "kappa": 0.787
+    },
+    "context-state-extraction": {
+      "judged_units": 39,
+      "threshold_agreement": 50.0,
+      "kappa": 0.919
+    },
+    "error-returning-constructors": {
+      "judged_units": 39,
+      "threshold_agreement": 57.1,
+      "kappa": 0.853
+    },
+    "iterator-filter-collect": {
+      "judged_units": 39,
+      "threshold_agreement": 100.0,
+      "kappa": 0.907
+    },
+    "slice-recorder-signature": {
+      "judged_units": 39,
+      "threshold_agreement": 100.0,
+      "kappa": 0.912
+    },
+    "exact-state-type-name": {
+      "judged_units": 39,
+      "threshold_agreement": 33.3,
+      "kappa": 0.866
+    },
+    "regex-invalid-parameters-error": {
+      "judged_units": 39,
+      "threshold_agreement": 100.0,
+      "kappa": 0.829
+    },
+    "exact-recommended-source-tag": {
+      "judged_units": 39,
+      "threshold_agreement": 100.0,
+      "kappa": 0.886
+    },
+    "regex-context-key": {
+      "judged_units": 39,
+      "threshold_agreement": 80.0,
+      "kappa": 0.962
+    }
+  },
+  "overall": {
+    "threshold_agreement": 67.6,
+    "exact_agreement": 90.3,
+    "quadratic_weighted_kappa": 0.884,
+    "threshold_disagreements": 11
+  },
+  "disagreements": [
+    {
+      "query_id": "guarded-shared-state-mutation",
+      "unit_id": "src/tools/workflows.rs::list_workflows",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Takes state: &mut WorkflowState and records into shared state via record_discovered_workflows (workflows.rs:16-22)."
+    },
+    {
+      "query_id": "guarded-shared-state-mutation",
+      "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Mutates shared WorkflowState through &mut reference via state.add (workflows.rs:26-28)."
+    },
+    {
+      "query_id": "context-state-extraction",
+      "unit_id": "src/discovery/state.rs::WorkflowState",
+      "draft": 2,
+      "blind": 1,
+      "draft_rationale": "The value type stored in the context map (HashMap<String, WorkflowState>).",
+      "blind_rationale": "The state type extracted from the context map, adjacent to the extraction itself (state.rs:4)."
+    },
+    {
+      "query_id": "error-returning-constructors",
+      "unit_id": "src/selection/retry.rs::select_with_retry",
+      "draft": 2,
+      "blind": 1,
+      "draft_rationale": "Delegates the error arm to self_correct_selection via match; constructs no new error.",
+      "blind_rationale": "Returns Result but only propagates an existing error, constructs no new one (retry.rs:8-11)."
+    },
+    {
+      "query_id": "error-returning-constructors",
+      "unit_id": "src/selection/retry.rs::self_correct_selection",
+      "draft": 2,
+      "blind": 1,
+      "draft_rationale": "Propagates the error with the ? operator (validator.validate(workflow_id)?) but constructs no new error.",
+      "blind_rationale": "Propagates the validator's error via ?, constructs no new error (retry.rs:18)."
+    },
+    {
+      "query_id": "error-returning-constructors",
+      "unit_id": "src/selection/validator.rs::ValidationError",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Defines the error value newly constructed on failure (validator.rs:4-6)."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "src/selection/validator.rs::WorkflowValidator",
+      "draft": 1,
+      "blind": 2,
+      "draft_rationale": "Holds a field of the type; references it via the crate path (workflow_state: Option<WorkflowState>).",
+      "blind_rationale": "Uses WorkflowState as the field type: workflow_state: Option<WorkflowState> (validator.rs:10)."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+      "draft": 1,
+      "blind": 2,
+      "draft_rationale": "Accepts the type as a parameter (state: WorkflowState); qualifier-only reference.",
+      "blind_rationale": "Accepts a WorkflowState parameter and stores it (validator.rs:21)."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "src/tools/workflows.rs::list_workflows",
+      "draft": 1,
+      "blind": 2,
+      "draft_rationale": "Accepts the type as a parameter (state: &mut WorkflowState); qualifier-only reference.",
+      "blind_rationale": "Takes state: &mut WorkflowState and mutates it (workflows.rs:16)."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
+      "draft": 1,
+      "blind": 2,
+      "draft_rationale": "Accepts the type as a parameter (state: &mut WorkflowState); qualifier-only reference.",
+      "blind_rationale": "Takes state: &mut WorkflowState and calls state.add (workflows.rs:26)."
+    },
+    {
+      "query_id": "regex-context-key",
+      "unit_id": "src/selection/validator.rs::WorkflowValidator.new",
+      "draft": 2,
+      "blind": 1,
+      "draft_rationale": "Initializes the field: workflow_state: None.",
+      "blind_rationale": "Incidental occurrence initializing workflow_state: None (validator.rs:17)."
+    }
+  ]
+}

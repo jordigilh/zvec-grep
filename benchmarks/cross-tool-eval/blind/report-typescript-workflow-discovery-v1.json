@@ -1,0 +1,123 @@
+{
+  "fixture_id": "typescript-workflow-discovery-v1",
+  "grader": "blind-1",
+  "queries": {
+    "interface-value-declarations": {
+      "judged_units": 33,
+      "threshold_agreement": 100.0,
+      "kappa": 1.0
+    },
+    "instanceof-ternary-fallback": {
+      "judged_units": 33,
+      "threshold_agreement": 50.0,
+      "kappa": 0.837
+    },
+    "throw-on-policy-failure": {
+      "judged_units": 33,
+      "threshold_agreement": 100.0,
+      "kappa": 0.921
+    },
+    "array-filter-pipeline": {
+      "judged_units": 33,
+      "threshold_agreement": 75.0,
+      "kappa": 0.854
+    },
+    "guarded-set-insertion": {
+      "judged_units": 33,
+      "threshold_agreement": 50.0,
+      "kappa": 0.959
+    },
+    "exact-state-type-name": {
+      "judged_units": 33,
+      "threshold_agreement": 33.3,
+      "kappa": 0.828
+    },
+    "regex-invalid-parameters-error": {
+      "judged_units": 33,
+      "threshold_agreement": 100.0,
+      "kappa": 1.0
+    },
+    "exact-recommended-source-tag": {
+      "judged_units": 33,
+      "threshold_agreement": 50.0,
+      "kappa": 0.714
+    },
+    "regex-context-key": {
+      "judged_units": 33,
+      "threshold_agreement": 100.0,
+      "kappa": 1.0
+    }
+  },
+  "overall": {
+    "threshold_agreement": 70.4,
+    "exact_agreement": 93.6,
+    "quadratic_weighted_kappa": 0.917,
+    "threshold_disagreements": 8
+  },
+  "disagreements": [
+    {
+      "query_id": "instanceof-ternary-fallback",
+      "unit_id": "discovery/state.ts::WorkflowState",
+      "draft": 2,
+      "blind": 0,
+      "draft_rationale": "Declares the class the instanceof test and the fallback constructor use.",
+      "blind_rationale": ""
+    },
+    {
+      "query_id": "array-filter-pipeline",
+      "unit_id": "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+      "draft": 2,
+      "blind": 0,
+      "draft_rationale": "Narrows with a predicate callback but via .find(...), not .filter \u2014 the findFirst analog.",
+      "blind_rationale": ""
+    },
+    {
+      "query_id": "guarded-set-insertion",
+      "unit_id": "discovery/state.ts::WorkflowState",
+      "draft": 2,
+      "blind": 1,
+      "draft_rationale": "Declares the private readonly ids Set the guard protects.",
+      "blind_rationale": "state.ts:2 declares the private 'ids = new Set<string>()' whose guarded insertion lives inside this class span"
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "selection/validator.ts::WorkflowValidator",
+      "draft": 1,
+      "blind": 2,
+      "draft_rationale": "Holds a field of the type; qualifier-only reference via the type-only import.",
+      "blind_rationale": "validator.ts:6 field 'workflowState: WorkflowState | undefined' \u2014 typed use of the exact name in span"
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "selection/validator.ts::WorkflowValidator.setWorkflowState",
+      "draft": 1,
+      "blind": 2,
+      "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+      "blind_rationale": "validator.ts:10 parameter 'state: WorkflowState' \u2014 typed use of the exact name"
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "tools/workflows.ts::listWorkflows",
+      "draft": 1,
+      "blind": 2,
+      "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+      "blind_rationale": "workflows.ts:14 parameter 'state: WorkflowState' \u2014 typed use of the exact name"
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "tools/workflows.ts::recordDiscoveredWorkflows",
+      "draft": 1,
+      "blind": 2,
+      "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+      "blind_rationale": "workflows.ts:20 parameter 'state: WorkflowState' \u2014 typed use of the exact name"
+    },
+    {
+      "query_id": "exact-recommended-source-tag",
+      "unit_id": "tools/workflows.ts::DiscoveryResult",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "workflows.ts:5 'recommended: string' declares the recommended-path field of DiscoveryResult"
+    }
+  ]
+}

@@ -1,0 +1,163 @@
+{
+  "fixture_id": "typescript-inventory-audit-v1",
+  "grader": "blind-1",
+  "queries": {
+    "guarded-set-insertion": {
+      "judged_units": 43,
+      "threshold_agreement": 66.7,
+      "kappa": 0.638
+    },
+    "context-map-plumbing": {
+      "judged_units": 43,
+      "threshold_agreement": 33.3,
+      "kappa": 0.905
+    },
+    "throw-on-policy-failure": {
+      "judged_units": 43,
+      "threshold_agreement": 25.0,
+      "kappa": 0.477
+    },
+    "array-filter-pipeline": {
+      "judged_units": 43,
+      "threshold_agreement": 50.0,
+      "kappa": 0.681
+    },
+    "undefined-guard-early-exit": {
+      "judged_units": 43,
+      "threshold_agreement": 75.0,
+      "kappa": 0.829
+    },
+    "exact-state-type-name": {
+      "judged_units": 43,
+      "threshold_agreement": 50.0,
+      "kappa": 0.928
+    },
+    "regex-access-denied-error": {
+      "judged_units": 43,
+      "threshold_agreement": 100.0,
+      "kappa": 0.96
+    },
+    "exact-audit-write-permission": {
+      "judged_units": 43,
+      "threshold_agreement": 50.0,
+      "kappa": 0.716
+    },
+    "regex-context-key": {
+      "judged_units": 43,
+      "threshold_agreement": 100.0,
+      "kappa": 0.971
+    }
+  },
+  "overall": {
+    "threshold_agreement": 56.7,
+    "exact_agreement": 91.5,
+    "quadratic_weighted_kappa": 0.795,
+    "threshold_disagreements": 13
+  },
+  "disagreements": [
+    {
+      "query_id": "guarded-set-insertion",
+      "unit_id": "tools/list_assets.ts::recordScanned",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Exercises the guarded Set insertion by calling state.add (list_assets.ts:19)."
+    },
+    {
+      "query_id": "context-map-plumbing",
+      "unit_id": "inventory/state.ts::AssetState",
+      "draft": 2,
+      "blind": 1,
+      "draft_rationale": "Declares the class the instanceof test and the fallback constructor use.",
+      "blind_rationale": "The type checked via instanceof and the fresh instance constructed on mismatch (state.ts:19)."
+    },
+    {
+      "query_id": "context-map-plumbing",
+      "unit_id": "inventory/state.ts::assetStateKey",
+      "draft": 2,
+      "blind": 1,
+      "draft_rationale": "Defines the unexported key constant used by the reader.",
+      "blind_rationale": "The context key constant read by stateFromContext's context.get (state.ts:15,18)."
+    },
+    {
+      "query_id": "throw-on-policy-failure",
+      "unit_id": "permissions/enforcer.ts::AccessDenied",
+      "draft": 2,
+      "blind": 1,
+      "draft_rationale": "Declares the fail-closed error subclass whose instances handleSelectAsset rethrows via throw denied / throw recorded.",
+      "blind_rationale": "Defines the Error subclass constructed on policy failure, but is not itself a throw site (enforcer.ts:4)."
+    },
+    {
+      "query_id": "throw-on-policy-failure",
+      "unit_id": "permissions/enforcer.ts::Enforcer.requirePermission",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Constructs the new AccessDenied (Error subclass) on policy failure for callers to throw (enforcer.ts:20)."
+    },
+    {
+      "query_id": "throw-on-policy-failure",
+      "unit_id": "tools/select_asset.ts::authorizeAccess",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Constructs new Error on scan-policy failure and surfaces AccessDenied, both thrown by its caller (select_asset.ts:25-28)."
+    },
+    {
+      "query_id": "array-filter-pipeline",
+      "unit_id": "audit/ledger.ts::AuditLedger",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Span contains the entries .filter pipeline (ledger.ts:23)."
+    },
+    {
+      "query_id": "array-filter-pipeline",
+      "unit_id": "inventory/filters.ts::applyTagFilters",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "The predicate callback invoked inside the listAssets .filter pipeline (registry.ts:16)."
+    },
+    {
+      "query_id": "array-filter-pipeline",
+      "unit_id": "inventory/registry.ts::AssetRegistry",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Span contains the listAssets filter pipeline (registry.ts:16)."
+    },
+    {
+      "query_id": "undefined-guard-early-exit",
+      "unit_id": "audit/ledger.ts::AuditLedger",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Span contains record's undefined-check early return (ledger.ts:17)."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "tools/list_assets.ts::listAssets",
+      "draft": 1,
+      "blind": 2,
+      "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+      "blind_rationale": "AssetState appears in span as the state parameter's type annotation (list_assets.ts:10)."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "tools/list_assets.ts::recordScanned",
+      "draft": 1,
+      "blind": 2,
+      "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+      "blind_rationale": "AssetState appears in span as the state parameter's type annotation (list_assets.ts:18)."
+    },
+    {
+      "query_id": "exact-audit-write-permission",
+      "unit_id": "audit/ledger.ts::AuditLedger",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Span contains the \"audit:write\" enforcement in record (ledger.ts:16)."
+    }
+  ]
+}
