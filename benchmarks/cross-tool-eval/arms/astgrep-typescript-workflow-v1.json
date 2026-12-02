@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "arm": "ast-grep",
+  "fixture_id": "typescript-workflow-discovery-v1",
+  "language": "typescript",
+  "description": "ast-grep idiom expressions per query. expressible=false entries are lane gaps recorded per the cross-tool evaluation standard. Patterns are ast-grep pattern strings (TypeScript); rules are ast-grep YAML rule bodies run via `ast-grep scan --inline-rules`. Every pattern and rule below was executed against the fixture with the pinned binary before authoring.",
+  "ast_grep_version": "0.51.3",
+  "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
+  "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+  "invocation": "ast-grep run --json -p <pattern> -l typescript <root> | ast-grep scan --json --inline-rules <rule> <root>",
+  "expressions": [
+    {
+      "query_id": "interface-value-declarations",
+      "expressible": true,
+      "rule": "language: TypeScript\nrule:\n  kind: interface_declaration",
+      "note": "The interface_declaration kind matches all five interfaces; a pattern form would need one pattern per body shape."
+    },
+    {
+      "query_id": "instanceof-ternary-fallback",
+      "expressible": true,
+      "pattern": "$STATE instanceof $TYPE ? $A : $B"
+    },
+    {
+      "query_id": "throw-on-policy-failure",
+      "expressible": true,
+      "patterns": ["throw new Error($MSG);", "throw new ValidationError($MSG);"]
+    },
+    {
+      "query_id": "array-filter-pipeline",
+      "expressible": true,
+      "pattern": "$X.filter($F)",
+      "note": "Matches every .filter(...) call site including multi-line predicate bodies; the .find(...) analog in getWorkflow is deliberately not matched, mirroring the Java arm's toList-only pattern."
+    },
+    {
+      "query_id": "guarded-set-insertion",
+      "expressible": true,
+      "pattern": "if ($COND) $X.add($V);"
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "expressible": true,
+      "rule": "language: TypeScript\nrule:\n  any:\n    - kind: identifier\n      regex: \"^WorkflowState$\"\n    - kind: type_identifier\n      regex: \"^WorkflowState$\"",
+      "note": "Whole-identifier matching via kind+regex rules; in TypeScript the class name and type positions are type_identifier and value positions are identifier."
+    },
+    {
+      "query_id": "regex-invalid-parameters-error",
+      "expressible": true,
+      "rule": "language: TypeScript\nrule:\n  kind: template_string\n  regex: workflow parameters",
+      "note": "The message lives in a template literal (backticks with ${...} substitutions), so the string kind does not match; the template_string kind with a regex does."
+    },
+    {
+      "query_id": "exact-recommended-source-tag",
+      "expressible": true,
+      "pattern": "\"recommended\""
+    },
+    {
+      "query_id": "regex-context-key",
+      "expressible": true,
+      "rule": "language: TypeScript\nrule:\n  kind: string\n  regex: \"^\\\"workflowState\\\"$\"",
+      "note": "Anchored to the quoted string literal, so the like-named private field identifier in validator.ts does not match; the field occurrences are covered by zvec's substring text mode and graded in the truth."
+    }
+  ]
+}

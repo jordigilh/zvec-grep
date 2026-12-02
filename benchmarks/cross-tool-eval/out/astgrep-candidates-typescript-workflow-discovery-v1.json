@@ -1,0 +1,107 @@
+{
+  "provenance": {
+    "ast_grep_version": "0.51.3",
+    "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
+    "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+    "host": "Darwin arm64"
+  },
+  "queries": {
+    "interface-value-declarations": {
+      "units": [
+        "discovery/catalog.ts::Workflow",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/filters.ts::Signal",
+        "tools/workflows.ts::DiscoveryResult",
+        "tools/workflows.ts::WorkflowResult"
+      ],
+      "match_count": 5,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "instanceof-ternary-fallback": {
+      "units": [
+        "discovery/state.ts::stateFromContext"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "throw-on-policy-failure": {
+      "units": [
+        "execution/runner.ts::validateWorkflowParameters",
+        "selection/validator.ts::WorkflowValidator.validate",
+        "tools/workflows.ts::authorizeSelectionDriver",
+        "tools/workflows.ts::handleSelectWorkflow"
+      ],
+      "match_count": 4,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "array-filter-pipeline": {
+      "units": [
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "discovery/filters.ts::applyLabelFilters",
+        "execution/runner.ts::validateWorkflowParameters"
+      ],
+      "match_count": 5,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "guarded-set-insertion": {
+      "units": [
+        "discovery/state.ts::WorkflowState.add"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "exact-state-type-name": {
+      "units": [
+        "discovery/state.ts::WorkflowState",
+        "discovery/state.ts::stateFromContext",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "tools/workflows.ts::listWorkflows",
+        "tools/workflows.ts::recordDiscoveredWorkflows"
+      ],
+      "match_count": 10,
+      "unmatched_count": 2,
+      "unmatched": [
+        {
+          "file": "selection/validator.ts",
+          "line": 1,
+          "text": "WorkflowState"
+        },
+        {
+          "file": "tools/workflows.ts",
+          "line": 2,
+          "text": "WorkflowState"
+        }
+      ]
+    },
+    "regex-invalid-parameters-error": {
+      "units": [
+        "execution/runner.ts::validateWorkflowParameters"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "exact-recommended-source-tag": {
+      "units": [
+        "tools/workflows.ts::lookupDiscoveredParameters"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "regex-context-key": {
+      "units": [
+        "discovery/state.ts::stateFromContext"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    }
+  }
+}

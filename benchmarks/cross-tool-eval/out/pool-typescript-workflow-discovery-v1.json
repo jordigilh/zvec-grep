@@ -1,0 +1,798 @@
+{
+  "provenance": {
+    "sources": [
+      "out/astgrep-candidates-typescript-workflow-discovery-v1.json",
+      "out/zvec-candidates-typescript-workflow-discovery-v1-default.json",
+      "out/zvec-candidates-typescript-workflow-discovery-v1-best-per-language.json"
+    ],
+    "manifest_units": 33
+  },
+  "queries": {
+    "interface-value-declarations": {
+      "pool": [
+        "discovery/catalog.ts::Workflow",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+        "discovery/catalog.ts::WorkflowCatalog.listActions",
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/filters.ts::Signal",
+        "discovery/filters.ts::applyLabelFilters",
+        "discovery/filters.ts::filtersFromSignal",
+        "discovery/state.ts::WorkflowState",
+        "discovery/state.ts::WorkflowState.add",
+        "discovery/state.ts::WorkflowState.contains",
+        "discovery/state.ts::stateFromContext",
+        "execution/runner.ts::validateWorkflowParameters",
+        "metrics/validator.ts::validateMetricName",
+        "selection/retry.ts::selectWithRetry",
+        "selection/retry.ts::selfCorrectSelection",
+        "selection/validator.ts::ValidationError",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "selection/validator.ts::WorkflowValidator.validate",
+        "tools/workflows.ts::DiscoveryResult",
+        "tools/workflows.ts::WorkflowResult",
+        "tools/workflows.ts::applySelectedWorkflow",
+        "tools/workflows.ts::authorizeSelectionDriver",
+        "tools/workflows.ts::handleSelectWorkflow",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "tools/workflows.ts::listWorkflows",
+        "tools/workflows.ts::lookupDiscoveredParameters",
+        "tools/workflows.ts::recordDiscoveredWorkflows"
+      ],
+      "pool_size": 33,
+      "candidate_pool_complete": true,
+      "arms": {
+        "ast-grep": {
+          "units": [
+            "discovery/catalog.ts::Workflow",
+            "discovery/filters.ts::DiscoveryFilters",
+            "discovery/filters.ts::Signal",
+            "tools/workflows.ts::DiscoveryResult",
+            "tools/workflows.ts::WorkflowResult"
+          ],
+          "lane_gap": false
+        },
+        "zvec/default": {
+          "units": [
+            "discovery/catalog.ts::Workflow",
+            "discovery/catalog.ts::WorkflowCatalog.constructor",
+            "discovery/filters.ts::DiscoveryFilters",
+            "discovery/filters.ts::Signal",
+            "discovery/filters.ts::filtersFromSignal",
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::WorkflowState.add",
+            "discovery/state.ts::stateFromContext",
+            "execution/runner.ts::validateWorkflowParameters",
+            "selection/retry.ts::selfCorrectSelection",
+            "selection/validator.ts::ValidationError",
+            "selection/validator.ts::WorkflowValidator",
+            "selection/validator.ts::WorkflowValidator.constructor",
+            "selection/validator.ts::WorkflowValidator.isAllowed",
+            "selection/validator.ts::WorkflowValidator.setWorkflowState",
+            "selection/validator.ts::WorkflowValidator.validate",
+            "tools/workflows.ts::DiscoveryResult",
+            "tools/workflows.ts::WorkflowResult",
+            "tools/workflows.ts::authorizeSelectionDriver",
+            "tools/workflows.ts::lookupDiscoveredParameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/best-per-language": {
+          "units": [
+            "discovery/catalog.ts::Workflow",
+            "discovery/catalog.ts::WorkflowCatalog",
+            "discovery/catalog.ts::WorkflowCatalog.constructor",
+            "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+            "discovery/filters.ts::DiscoveryFilters",
+            "discovery/filters.ts::Signal",
+            "discovery/filters.ts::applyLabelFilters",
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::WorkflowState.add",
+            "discovery/state.ts::stateFromContext",
+            "selection/retry.ts::selfCorrectSelection",
+            "selection/validator.ts::ValidationError",
+            "selection/validator.ts::WorkflowValidator",
+            "selection/validator.ts::WorkflowValidator.constructor",
+            "selection/validator.ts::WorkflowValidator.isAllowed",
+            "selection/validator.ts::WorkflowValidator.setWorkflowState",
+            "tools/workflows.ts::DiscoveryResult",
+            "tools/workflows.ts::WorkflowResult",
+            "tools/workflows.ts::handleSelectWorkflow",
+            "tools/workflows.ts::listWorkflows",
+            "tools/workflows.ts::recordDiscoveredWorkflows"
+          ],
+          "lane_gap": false
+        }
+      }
+    },
+    "instanceof-ternary-fallback": {
+      "pool": [
+        "discovery/catalog.ts::Workflow",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+        "discovery/catalog.ts::WorkflowCatalog.listActions",
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/filters.ts::Signal",
+        "discovery/filters.ts::applyLabelFilters",
+        "discovery/filters.ts::filtersFromSignal",
+        "discovery/state.ts::WorkflowState",
+        "discovery/state.ts::WorkflowState.add",
+        "discovery/state.ts::WorkflowState.contains",
+        "discovery/state.ts::stateFromContext",
+        "execution/runner.ts::validateWorkflowParameters",
+        "metrics/validator.ts::validateMetricName",
+        "selection/retry.ts::selectWithRetry",
+        "selection/retry.ts::selfCorrectSelection",
+        "selection/validator.ts::ValidationError",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "selection/validator.ts::WorkflowValidator.validate",
+        "tools/workflows.ts::DiscoveryResult",
+        "tools/workflows.ts::WorkflowResult",
+        "tools/workflows.ts::applySelectedWorkflow",
+        "tools/workflows.ts::authorizeSelectionDriver",
+        "tools/workflows.ts::handleSelectWorkflow",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "tools/workflows.ts::listWorkflows",
+        "tools/workflows.ts::lookupDiscoveredParameters",
+        "tools/workflows.ts::recordDiscoveredWorkflows"
+      ],
+      "pool_size": 33,
+      "candidate_pool_complete": true,
+      "arms": {
+        "ast-grep": {
+          "units": [
+            "discovery/state.ts::stateFromContext"
+          ],
+          "lane_gap": false
+        },
+        "zvec/default": {
+          "units": [
+            "discovery/catalog.ts::Workflow",
+            "discovery/catalog.ts::WorkflowCatalog.constructor",
+            "discovery/filters.ts::DiscoveryFilters",
+            "discovery/filters.ts::Signal",
+            "discovery/filters.ts::applyLabelFilters",
+            "discovery/filters.ts::filtersFromSignal",
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::WorkflowState.add",
+            "discovery/state.ts::WorkflowState.contains",
+            "discovery/state.ts::stateFromContext",
+            "execution/runner.ts::validateWorkflowParameters",
+            "selection/retry.ts::selectWithRetry",
+            "selection/retry.ts::selfCorrectSelection",
+            "selection/validator.ts::WorkflowValidator.constructor",
+            "selection/validator.ts::WorkflowValidator.isAllowed",
+            "tools/workflows.ts::DiscoveryResult",
+            "tools/workflows.ts::WorkflowResult",
+            "tools/workflows.ts::applySelectedWorkflow",
+            "tools/workflows.ts::authorizeSelectionDriver",
+            "tools/workflows.ts::handleSelectWorkflow",
+            "tools/workflows.ts::lookupDiscoveredParameters",
+            "tools/workflows.ts::recordDiscoveredWorkflows"
+          ],
+          "lane_gap": false
+        },
+        "zvec/best-per-language": {
+          "units": [
+            "discovery/catalog.ts::Workflow",
+            "discovery/catalog.ts::WorkflowCatalog",
+            "discovery/catalog.ts::WorkflowCatalog.constructor",
+            "discovery/catalog.ts::WorkflowCatalog.listActions",
+            "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+            "discovery/filters.ts::DiscoveryFilters",
+            "discovery/filters.ts::Signal",
+            "discovery/filters.ts::applyLabelFilters",
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::WorkflowState.add",
+            "discovery/state.ts::WorkflowState.contains",
+            "discovery/state.ts::stateFromContext",
+            "execution/runner.ts::validateWorkflowParameters",
+            "metrics/validator.ts::validateMetricName",
+            "selection/retry.ts::selfCorrectSelection",
+            "selection/validator.ts::WorkflowValidator.constructor",
+            "selection/validator.ts::WorkflowValidator.isAllowed",
+            "tools/workflows.ts::DiscoveryResult",
+            "tools/workflows.ts::WorkflowResult",
+            "tools/workflows.ts::isWorkflowInDiscoveryResult",
+            "tools/workflows.ts::lookupDiscoveredParameters"
+          ],
+          "lane_gap": false
+        }
+      }
+    },
+    "throw-on-policy-failure": {
+      "pool": [
+        "discovery/catalog.ts::Workflow",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+        "discovery/catalog.ts::WorkflowCatalog.listActions",
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/filters.ts::Signal",
+        "discovery/filters.ts::applyLabelFilters",
+        "discovery/filters.ts::filtersFromSignal",
+        "discovery/state.ts::WorkflowState",
+        "discovery/state.ts::WorkflowState.add",
+        "discovery/state.ts::WorkflowState.contains",
+        "discovery/state.ts::stateFromContext",
+        "execution/runner.ts::validateWorkflowParameters",
+        "metrics/validator.ts::validateMetricName",
+        "selection/retry.ts::selectWithRetry",
+        "selection/retry.ts::selfCorrectSelection",
+        "selection/validator.ts::ValidationError",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "selection/validator.ts::WorkflowValidator.validate",
+        "tools/workflows.ts::DiscoveryResult",
+        "tools/workflows.ts::WorkflowResult",
+        "tools/workflows.ts::applySelectedWorkflow",
+        "tools/workflows.ts::authorizeSelectionDriver",
+        "tools/workflows.ts::handleSelectWorkflow",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "tools/workflows.ts::listWorkflows",
+        "tools/workflows.ts::lookupDiscoveredParameters",
+        "tools/workflows.ts::recordDiscoveredWorkflows"
+      ],
+      "pool_size": 33,
+      "candidate_pool_complete": true,
+      "arms": {
+        "ast-grep": {
+          "units": [
+            "execution/runner.ts::validateWorkflowParameters",
+            "selection/validator.ts::WorkflowValidator.validate",
+            "tools/workflows.ts::authorizeSelectionDriver",
+            "tools/workflows.ts::handleSelectWorkflow"
+          ],
+          "lane_gap": false
+        },
+        "zvec/default": {
+          "units": [
+            "discovery/catalog.ts::Workflow",
+            "discovery/catalog.ts::WorkflowCatalog.constructor",
+            "discovery/catalog.ts::WorkflowCatalog.listActions",
+            "discovery/filters.ts::DiscoveryFilters",
+            "discovery/filters.ts::Signal",
+            "discovery/filters.ts::applyLabelFilters",
+            "discovery/filters.ts::filtersFromSignal",
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::WorkflowState.add",
+            "discovery/state.ts::stateFromContext",
+            "execution/runner.ts::validateWorkflowParameters",
+            "metrics/validator.ts::validateMetricName",
+            "selection/retry.ts::selectWithRetry",
+            "selection/retry.ts::selfCorrectSelection",
+            "selection/validator.ts::ValidationError",
+            "selection/validator.ts::WorkflowValidator",
+            "selection/validator.ts::WorkflowValidator.constructor",
+            "selection/validator.ts::WorkflowValidator.isAllowed",
+            "selection/validator.ts::WorkflowValidator.setWorkflowState",
+            "selection/validator.ts::WorkflowValidator.validate",
+            "tools/workflows.ts::DiscoveryResult",
+            "tools/workflows.ts::WorkflowResult",
+            "tools/workflows.ts::authorizeSelectionDriver",
+            "tools/workflows.ts::lookupDiscoveredParameters",
+            "tools/workflows.ts::recordDiscoveredWorkflows"
+          ],
+          "lane_gap": false
+        },
+        "zvec/best-per-language": {
+          "units": [
+            "discovery/catalog.ts::Workflow",
+            "discovery/catalog.ts::WorkflowCatalog",
+            "discovery/catalog.ts::WorkflowCatalog.constructor",
+            "discovery/catalog.ts::WorkflowCatalog.listActions",
+            "discovery/filters.ts::DiscoveryFilters",
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::WorkflowState.add",
+            "discovery/state.ts::WorkflowState.contains",
+            "discovery/state.ts::stateFromContext",
+            "execution/runner.ts::validateWorkflowParameters",
+            "metrics/validator.ts::validateMetricName",
+            "selection/retry.ts::selectWithRetry",
+            "selection/retry.ts::selfCorrectSelection",
+            "selection/validator.ts::ValidationError",
+            "selection/validator.ts::WorkflowValidator",
+            "selection/validator.ts::WorkflowValidator.constructor",
+            "selection/validator.ts::WorkflowValidator.isAllowed",
+            "selection/validator.ts::WorkflowValidator.validate",
+            "tools/workflows.ts::DiscoveryResult",
+            "tools/workflows.ts::WorkflowResult",
+            "tools/workflows.ts::authorizeSelectionDriver",
+            "tools/workflows.ts::handleSelectWorkflow",
+            "tools/workflows.ts::isWorkflowInDiscoveryResult",
+            "tools/workflows.ts::lookupDiscoveredParameters",
+            "tools/workflows.ts::recordDiscoveredWorkflows"
+          ],
+          "lane_gap": false
+        }
+      }
+    },
+    "array-filter-pipeline": {
+      "pool": [
+        "discovery/catalog.ts::Workflow",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+        "discovery/catalog.ts::WorkflowCatalog.listActions",
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/filters.ts::Signal",
+        "discovery/filters.ts::applyLabelFilters",
+        "discovery/filters.ts::filtersFromSignal",
+        "discovery/state.ts::WorkflowState",
+        "discovery/state.ts::WorkflowState.add",
+        "discovery/state.ts::WorkflowState.contains",
+        "discovery/state.ts::stateFromContext",
+        "execution/runner.ts::validateWorkflowParameters",
+        "metrics/validator.ts::validateMetricName",
+        "selection/retry.ts::selectWithRetry",
+        "selection/retry.ts::selfCorrectSelection",
+        "selection/validator.ts::ValidationError",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "selection/validator.ts::WorkflowValidator.validate",
+        "tools/workflows.ts::DiscoveryResult",
+        "tools/workflows.ts::WorkflowResult",
+        "tools/workflows.ts::applySelectedWorkflow",
+        "tools/workflows.ts::authorizeSelectionDriver",
+        "tools/workflows.ts::handleSelectWorkflow",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "tools/workflows.ts::listWorkflows",
+        "tools/workflows.ts::lookupDiscoveredParameters",
+        "tools/workflows.ts::recordDiscoveredWorkflows"
+      ],
+      "pool_size": 33,
+      "candidate_pool_complete": true,
+      "arms": {
+        "ast-grep": {
+          "units": [
+            "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+            "discovery/filters.ts::applyLabelFilters",
+            "execution/runner.ts::validateWorkflowParameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/default": {
+          "units": [
+            "discovery/catalog.ts::Workflow",
+            "discovery/catalog.ts::WorkflowCatalog",
+            "discovery/catalog.ts::WorkflowCatalog.constructor",
+            "discovery/catalog.ts::WorkflowCatalog.listActions",
+            "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+            "discovery/filters.ts::DiscoveryFilters",
+            "discovery/filters.ts::Signal",
+            "discovery/filters.ts::applyLabelFilters",
+            "discovery/filters.ts::filtersFromSignal",
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::WorkflowState.add",
+            "discovery/state.ts::WorkflowState.contains",
+            "execution/runner.ts::validateWorkflowParameters",
+            "selection/retry.ts::selectWithRetry",
+            "selection/retry.ts::selfCorrectSelection",
+            "selection/validator.ts::WorkflowValidator",
+            "selection/validator.ts::WorkflowValidator.constructor",
+            "selection/validator.ts::WorkflowValidator.validate",
+            "tools/workflows.ts::DiscoveryResult",
+            "tools/workflows.ts::WorkflowResult",
+            "tools/workflows.ts::applySelectedWorkflow",
+            "tools/workflows.ts::authorizeSelectionDriver",
+            "tools/workflows.ts::isWorkflowInDiscoveryResult",
+            "tools/workflows.ts::listWorkflows",
+            "tools/workflows.ts::lookupDiscoveredParameters",
+            "tools/workflows.ts::recordDiscoveredWorkflows"
+          ],
+          "lane_gap": false
+        },
+        "zvec/best-per-language": {
+          "units": [
+            "discovery/catalog.ts::Workflow",
+            "discovery/catalog.ts::WorkflowCatalog",
+            "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+            "discovery/catalog.ts::WorkflowCatalog.listActions",
+            "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+            "discovery/filters.ts::DiscoveryFilters",
+            "discovery/filters.ts::Signal",
+            "discovery/filters.ts::applyLabelFilters",
+            "discovery/filters.ts::filtersFromSignal",
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::WorkflowState.add",
+            "discovery/state.ts::WorkflowState.contains",
+            "discovery/state.ts::stateFromContext",
+            "execution/runner.ts::validateWorkflowParameters",
+            "selection/retry.ts::selectWithRetry",
+            "selection/validator.ts::WorkflowValidator.isAllowed",
+            "tools/workflows.ts::DiscoveryResult",
+            "tools/workflows.ts::WorkflowResult",
+            "tools/workflows.ts::applySelectedWorkflow",
+            "tools/workflows.ts::handleSelectWorkflow",
+            "tools/workflows.ts::isWorkflowInDiscoveryResult",
+            "tools/workflows.ts::listWorkflows",
+            "tools/workflows.ts::lookupDiscoveredParameters",
+            "tools/workflows.ts::recordDiscoveredWorkflows"
+          ],
+          "lane_gap": false
+        }
+      }
+    },
+    "guarded-set-insertion": {
+      "pool": [
+        "discovery/catalog.ts::Workflow",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+        "discovery/catalog.ts::WorkflowCatalog.listActions",
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/filters.ts::Signal",
+        "discovery/filters.ts::applyLabelFilters",
+        "discovery/filters.ts::filtersFromSignal",
+        "discovery/state.ts::WorkflowState",
+        "discovery/state.ts::WorkflowState.add",
+        "discovery/state.ts::WorkflowState.contains",
+        "discovery/state.ts::stateFromContext",
+        "execution/runner.ts::validateWorkflowParameters",
+        "metrics/validator.ts::validateMetricName",
+        "selection/retry.ts::selectWithRetry",
+        "selection/retry.ts::selfCorrectSelection",
+        "selection/validator.ts::ValidationError",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "selection/validator.ts::WorkflowValidator.validate",
+        "tools/workflows.ts::DiscoveryResult",
+        "tools/workflows.ts::WorkflowResult",
+        "tools/workflows.ts::applySelectedWorkflow",
+        "tools/workflows.ts::authorizeSelectionDriver",
+        "tools/workflows.ts::handleSelectWorkflow",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "tools/workflows.ts::listWorkflows",
+        "tools/workflows.ts::lookupDiscoveredParameters",
+        "tools/workflows.ts::recordDiscoveredWorkflows"
+      ],
+      "pool_size": 33,
+      "candidate_pool_complete": true,
+      "arms": {
+        "ast-grep": {
+          "units": [
+            "discovery/state.ts::WorkflowState.add"
+          ],
+          "lane_gap": false
+        },
+        "zvec/default": {
+          "units": [
+            "discovery/catalog.ts::Workflow",
+            "discovery/catalog.ts::WorkflowCatalog.constructor",
+            "discovery/catalog.ts::WorkflowCatalog.listActions",
+            "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+            "discovery/filters.ts::DiscoveryFilters",
+            "discovery/filters.ts::Signal",
+            "discovery/filters.ts::applyLabelFilters",
+            "discovery/filters.ts::filtersFromSignal",
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::WorkflowState.add",
+            "discovery/state.ts::WorkflowState.contains",
+            "execution/runner.ts::validateWorkflowParameters",
+            "metrics/validator.ts::validateMetricName",
+            "selection/retry.ts::selectWithRetry",
+            "selection/retry.ts::selfCorrectSelection",
+            "selection/validator.ts::ValidationError",
+            "selection/validator.ts::WorkflowValidator",
+            "selection/validator.ts::WorkflowValidator.constructor",
+            "selection/validator.ts::WorkflowValidator.isAllowed",
+            "selection/validator.ts::WorkflowValidator.setWorkflowState",
+            "selection/validator.ts::WorkflowValidator.validate",
+            "tools/workflows.ts::DiscoveryResult",
+            "tools/workflows.ts::WorkflowResult",
+            "tools/workflows.ts::authorizeSelectionDriver",
+            "tools/workflows.ts::recordDiscoveredWorkflows"
+          ],
+          "lane_gap": false
+        },
+        "zvec/best-per-language": {
+          "units": [
+            "discovery/catalog.ts::Workflow",
+            "discovery/catalog.ts::WorkflowCatalog",
+            "discovery/catalog.ts::WorkflowCatalog.constructor",
+            "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+            "discovery/filters.ts::DiscoveryFilters",
+            "discovery/filters.ts::Signal",
+            "discovery/filters.ts::applyLabelFilters",
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::WorkflowState.add",
+            "discovery/state.ts::WorkflowState.contains",
+            "discovery/state.ts::stateFromContext",
+            "execution/runner.ts::validateWorkflowParameters",
+            "metrics/validator.ts::validateMetricName",
+            "selection/retry.ts::selectWithRetry",
+            "selection/retry.ts::selfCorrectSelection",
+            "selection/validator.ts::WorkflowValidator",
+            "selection/validator.ts::WorkflowValidator.constructor",
+            "selection/validator.ts::WorkflowValidator.isAllowed",
+            "selection/validator.ts::WorkflowValidator.setWorkflowState",
+            "selection/validator.ts::WorkflowValidator.validate",
+            "tools/workflows.ts::DiscoveryResult",
+            "tools/workflows.ts::WorkflowResult",
+            "tools/workflows.ts::authorizeSelectionDriver",
+            "tools/workflows.ts::isWorkflowInDiscoveryResult",
+            "tools/workflows.ts::listWorkflows",
+            "tools/workflows.ts::recordDiscoveredWorkflows"
+          ],
+          "lane_gap": false
+        }
+      }
+    },
+    "exact-state-type-name": {
+      "pool": [
+        "discovery/catalog.ts::Workflow",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+        "discovery/catalog.ts::WorkflowCatalog.listActions",
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/filters.ts::Signal",
+        "discovery/filters.ts::applyLabelFilters",
+        "discovery/filters.ts::filtersFromSignal",
+        "discovery/state.ts::WorkflowState",
+        "discovery/state.ts::WorkflowState.add",
+        "discovery/state.ts::WorkflowState.contains",
+        "discovery/state.ts::stateFromContext",
+        "execution/runner.ts::validateWorkflowParameters",
+        "metrics/validator.ts::validateMetricName",
+        "selection/retry.ts::selectWithRetry",
+        "selection/retry.ts::selfCorrectSelection",
+        "selection/validator.ts::ValidationError",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "selection/validator.ts::WorkflowValidator.validate",
+        "tools/workflows.ts::DiscoveryResult",
+        "tools/workflows.ts::WorkflowResult",
+        "tools/workflows.ts::applySelectedWorkflow",
+        "tools/workflows.ts::authorizeSelectionDriver",
+        "tools/workflows.ts::handleSelectWorkflow",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "tools/workflows.ts::listWorkflows",
+        "tools/workflows.ts::lookupDiscoveredParameters",
+        "tools/workflows.ts::recordDiscoveredWorkflows"
+      ],
+      "pool_size": 33,
+      "candidate_pool_complete": true,
+      "arms": {
+        "ast-grep": {
+          "units": [
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::stateFromContext",
+            "selection/validator.ts::WorkflowValidator",
+            "selection/validator.ts::WorkflowValidator.setWorkflowState",
+            "tools/workflows.ts::listWorkflows",
+            "tools/workflows.ts::recordDiscoveredWorkflows"
+          ],
+          "lane_gap": false
+        },
+        "zvec/default": {
+          "units": [
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::stateFromContext",
+            "selection/validator.ts::WorkflowValidator",
+            "selection/validator.ts::WorkflowValidator.setWorkflowState",
+            "tools/workflows.ts::listWorkflows",
+            "tools/workflows.ts::recordDiscoveredWorkflows"
+          ],
+          "lane_gap": false
+        },
+        "zvec/best-per-language": {
+          "units": [
+            "discovery/state.ts::WorkflowState",
+            "discovery/state.ts::stateFromContext",
+            "selection/validator.ts::WorkflowValidator",
+            "selection/validator.ts::WorkflowValidator.setWorkflowState",
+            "tools/workflows.ts::listWorkflows",
+            "tools/workflows.ts::recordDiscoveredWorkflows"
+          ],
+          "lane_gap": false
+        }
+      }
+    },
+    "regex-invalid-parameters-error": {
+      "pool": [
+        "discovery/catalog.ts::Workflow",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+        "discovery/catalog.ts::WorkflowCatalog.listActions",
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/filters.ts::Signal",
+        "discovery/filters.ts::applyLabelFilters",
+        "discovery/filters.ts::filtersFromSignal",
+        "discovery/state.ts::WorkflowState",
+        "discovery/state.ts::WorkflowState.add",
+        "discovery/state.ts::WorkflowState.contains",
+        "discovery/state.ts::stateFromContext",
+        "execution/runner.ts::validateWorkflowParameters",
+        "metrics/validator.ts::validateMetricName",
+        "selection/retry.ts::selectWithRetry",
+        "selection/retry.ts::selfCorrectSelection",
+        "selection/validator.ts::ValidationError",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "selection/validator.ts::WorkflowValidator.validate",
+        "tools/workflows.ts::DiscoveryResult",
+        "tools/workflows.ts::WorkflowResult",
+        "tools/workflows.ts::applySelectedWorkflow",
+        "tools/workflows.ts::authorizeSelectionDriver",
+        "tools/workflows.ts::handleSelectWorkflow",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "tools/workflows.ts::listWorkflows",
+        "tools/workflows.ts::lookupDiscoveredParameters",
+        "tools/workflows.ts::recordDiscoveredWorkflows"
+      ],
+      "pool_size": 33,
+      "candidate_pool_complete": true,
+      "arms": {
+        "ast-grep": {
+          "units": [
+            "execution/runner.ts::validateWorkflowParameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/default": {
+          "units": [
+            "execution/runner.ts::validateWorkflowParameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/best-per-language": {
+          "units": [
+            "execution/runner.ts::validateWorkflowParameters"
+          ],
+          "lane_gap": false
+        }
+      }
+    },
+    "exact-recommended-source-tag": {
+      "pool": [
+        "discovery/catalog.ts::Workflow",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+        "discovery/catalog.ts::WorkflowCatalog.listActions",
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/filters.ts::Signal",
+        "discovery/filters.ts::applyLabelFilters",
+        "discovery/filters.ts::filtersFromSignal",
+        "discovery/state.ts::WorkflowState",
+        "discovery/state.ts::WorkflowState.add",
+        "discovery/state.ts::WorkflowState.contains",
+        "discovery/state.ts::stateFromContext",
+        "execution/runner.ts::validateWorkflowParameters",
+        "metrics/validator.ts::validateMetricName",
+        "selection/retry.ts::selectWithRetry",
+        "selection/retry.ts::selfCorrectSelection",
+        "selection/validator.ts::ValidationError",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "selection/validator.ts::WorkflowValidator.validate",
+        "tools/workflows.ts::DiscoveryResult",
+        "tools/workflows.ts::WorkflowResult",
+        "tools/workflows.ts::applySelectedWorkflow",
+        "tools/workflows.ts::authorizeSelectionDriver",
+        "tools/workflows.ts::handleSelectWorkflow",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "tools/workflows.ts::listWorkflows",
+        "tools/workflows.ts::lookupDiscoveredParameters",
+        "tools/workflows.ts::recordDiscoveredWorkflows"
+      ],
+      "pool_size": 33,
+      "candidate_pool_complete": true,
+      "arms": {
+        "ast-grep": {
+          "units": [
+            "tools/workflows.ts::lookupDiscoveredParameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/default": {
+          "units": [
+            "tools/workflows.ts::lookupDiscoveredParameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/best-per-language": {
+          "units": [
+            "tools/workflows.ts::lookupDiscoveredParameters"
+          ],
+          "lane_gap": false
+        }
+      }
+    },
+    "regex-context-key": {
+      "pool": [
+        "discovery/catalog.ts::Workflow",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+        "discovery/catalog.ts::WorkflowCatalog.listActions",
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/filters.ts::Signal",
+        "discovery/filters.ts::applyLabelFilters",
+        "discovery/filters.ts::filtersFromSignal",
+        "discovery/state.ts::WorkflowState",
+        "discovery/state.ts::WorkflowState.add",
+        "discovery/state.ts::WorkflowState.contains",
+        "discovery/state.ts::stateFromContext",
+        "execution/runner.ts::validateWorkflowParameters",
+        "metrics/validator.ts::validateMetricName",
+        "selection/retry.ts::selectWithRetry",
+        "selection/retry.ts::selfCorrectSelection",
+        "selection/validator.ts::ValidationError",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "selection/validator.ts::WorkflowValidator.validate",
+        "tools/workflows.ts::DiscoveryResult",
+        "tools/workflows.ts::WorkflowResult",
+        "tools/workflows.ts::applySelectedWorkflow",
+        "tools/workflows.ts::authorizeSelectionDriver",
+        "tools/workflows.ts::handleSelectWorkflow",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "tools/workflows.ts::listWorkflows",
+        "tools/workflows.ts::lookupDiscoveredParameters",
+        "tools/workflows.ts::recordDiscoveredWorkflows"
+      ],
+      "pool_size": 33,
+      "candidate_pool_complete": true,
+      "arms": {
+        "ast-grep": {
+          "units": [
+            "discovery/state.ts::stateFromContext"
+          ],
+          "lane_gap": false
+        },
+        "zvec/default": {
+          "units": [
+            "discovery/state.ts::stateFromContext",
+            "selection/validator.ts::WorkflowValidator",
+            "selection/validator.ts::WorkflowValidator.isAllowed",
+            "selection/validator.ts::WorkflowValidator.setWorkflowState"
+          ],
+          "lane_gap": false
+        },
+        "zvec/best-per-language": {
+          "units": [
+            "discovery/state.ts::stateFromContext",
+            "selection/validator.ts::WorkflowValidator",
+            "selection/validator.ts::WorkflowValidator.isAllowed",
+            "selection/validator.ts::WorkflowValidator.setWorkflowState"
+          ],
+          "lane_gap": false
+        }
+      }
+    }
+  }
+}

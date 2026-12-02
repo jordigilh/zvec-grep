@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "arm": "ast-grep",
+  "fixture_id": "rust-workflow-discovery-v1",
+  "language": "rust",
+  "description": "ast-grep idiom expressions per query. expressible=false entries are lane gaps recorded per the cross-tool evaluation standard. Patterns are ast-grep pattern strings (Rust); rules are ast-grep YAML rule bodies run via `ast-grep scan --inline-rules`. Verified against tree-sitter-rust node kinds: string literals are kind string_literal, struct/impl names are type_identifier, struct fields are field_identifier, functions and impl methods are function_item.",
+  "ast_grep_version": "0.51.3",
+  "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
+  "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+  "invocation": "ast-grep run --json -p <pattern> -l rust <root> | ast-grep scan --json --inline-rules <rule> <root>",
+  "expressions": [
+    {
+      "query_id": "guarded-shared-state-mutation",
+      "expressible": true,
+      "rule": "language: Rust\nrule:\n  kind: function_item\n  regex: \"&mut self\"",
+      "note": "Pattern form `fn $NAME(&mut self$$$REST)` matches nothing ($$$ after self in the parameter list does not match the Rust grammar); a kind+regex rule over function_item text is used instead. Matches exactly WorkflowState.add and WorkflowValidator.set_workflow_state."
+    },
+    {
+      "query_id": "context-state-extraction",
+      "expressible": true,
+      "pattern": "$CTX.get(\"workflow_state\")",
+      "note": "Matches the context-map read in state_from_context; the .cloned().unwrap_or_default() suffix is left open so the chain shape does not over-constrain."
+    },
+    {
+      "query_id": "error-returning-constructors",
+      "expressible": true,
+      "patterns": ["Err($E)", "$X.ok_or($M)?"],
+      "note": "Err($E) matches the three direct constructors (ValidationError literal, format! call, str literal); the ok_or-then-? pattern covers handle_select_workflow's propagated constructor. The `?`-only propagators in retry.rs construct no error node and are not ast-grep-expressible as construction; they are covered by the zvec arm."
+    },
+    {
+      "query_id": "iterator-filter-collect",
+      "expressible": true,
+      "patterns": ["$X.filter($P).collect()", "$X.filter($P).cloned().collect()", "$X.filter($P).cloned()"],
+      "note": "Three chain shapes: direct filter+collect (apply_label_filters), filter+cloned+collect (list_workflows), and filter+cloned consumed by extend or a turbofish collect::<Vec<_>>() (WorkflowState.add, validate_workflow_parameters). The turbofish collect is not matched by $X.filter($P).cloned().collect() because of the generic argument node."
+    },
+    {
+      "query_id": "slice-recorder-signature",
+      "expressible": true,
+      "rule": "language: Rust\nrule:\n  kind: function_item\n  regex: 'workflow_ids: &\\[String\\]'",
+      "note": "Slice-typed parameter text matched over function_item nodes; a pattern with $$$ in parameter position does not match (same variadic quirk as Go). Matches WorkflowState.add and record_discovered_workflows."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "expressible": true,
+      "rule": "language: Rust\nrule:\n  kind: type_identifier\n  regex: \"^WorkflowState$\"",
+      "note": "Whole-identifier matching via kind+regex rules; matches the type name wherever it appears as a complete type identifier."
+    },
+    {
+      "query_id": "regex-invalid-parameters-error",
+      "expressible": true,
+      "rule": "language: Rust\nrule:\n  kind: string_literal\n  regex: \"workflow parameters\"",
+      "note": "Regex over string-literal nodes; matches the invalid-parameters rejection message."
+    },
+    {
+      "query_id": "exact-recommended-source-tag",
+      "expressible": true,
+      "pattern": "\"recommended\"",
+      "note": "Matchable as a Rust string-literal node; matches only the source-tag literal, not the unquoted recommended field accesses."
+    },
+    {
+      "query_id": "regex-context-key",
+      "expressible": true,
+      "rule": "language: Rust\nrule:\n  any:\n    - kind: field_identifier\n      regex: \"^workflow_state$\"\n    - kind: identifier\n      regex: \"^workflow_state$\"\n    - kind: string_literal\n      regex: \"^\\\"workflow_state\\\"$\"",
+      "note": "Anchored whole-identifier matching over field_identifier (struct field decl/uses) plus the quoted string-literal key; matches the context key and the validator field occurrences."
+    }
+  ]
+}

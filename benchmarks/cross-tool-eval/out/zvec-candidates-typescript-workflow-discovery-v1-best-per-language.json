@@ -1,0 +1,248 @@
+{
+  "provenance": {
+    "zg_sha256": "6353ec55c7132968fde86340b52cf5079a589a3743c1f5cb2eb39d4b66076768",
+    "zg_commit": "493f0fdde4f20430aac18187948b1565adb64de0 (rust/ identical to origin/main 0ed2da9)",
+    "model_config": "best-per-language",
+    "model": "local/all-minilm-l6-v2",
+    "device": "cpu",
+    "set_comparison_limit": 33,
+    "line_mapping_oracle": "manifest spans",
+    "index_source": "manifest-spans",
+    "drop_failed": null,
+    "host": "Darwin arm64"
+  },
+  "queries": {
+    "interface-value-declarations": {
+      "units": [
+        "tools/workflows.ts::DiscoveryResult",
+        "discovery/catalog.ts::Workflow",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/state.ts::WorkflowState",
+        "tools/workflows.ts::WorkflowResult",
+        "discovery/state.ts::WorkflowState.add",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "discovery/filters.ts::applyLabelFilters",
+        "selection/validator.ts::WorkflowValidator",
+        "discovery/filters.ts::Signal",
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "tools/workflows.ts::handleSelectWorkflow",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "tools/workflows.ts::listWorkflows",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "selection/retry.ts::selfCorrectSelection",
+        "selection/validator.ts::ValidationError",
+        "tools/workflows.ts::recordDiscoveredWorkflows",
+        "discovery/state.ts::stateFromContext"
+      ],
+      "match_count": 21,
+      "unmatched_count": 0,
+      "unmatched": [],
+      "resolved_by": {
+        "resolved_by_symbol": 20,
+        "resolved_by_span": 1,
+        "unmatched": 0
+      }
+    },
+    "instanceof-ternary-fallback": {
+      "units": [
+        "discovery/filters.ts::applyLabelFilters",
+        "tools/workflows.ts::DiscoveryResult",
+        "discovery/state.ts::WorkflowState",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/filters.ts::Signal",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "discovery/catalog.ts::Workflow",
+        "discovery/state.ts::WorkflowState.contains",
+        "tools/workflows.ts::WorkflowResult",
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "metrics/validator.ts::validateMetricName",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "discovery/state.ts::stateFromContext",
+        "tools/workflows.ts::lookupDiscoveredParameters",
+        "discovery/state.ts::WorkflowState.add",
+        "execution/runner.ts::validateWorkflowParameters",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "discovery/catalog.ts::WorkflowCatalog.listActions",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "selection/retry.ts::selfCorrectSelection"
+      ],
+      "match_count": 21,
+      "unmatched_count": 0,
+      "unmatched": [],
+      "resolved_by": {
+        "resolved_by_symbol": 16,
+        "resolved_by_span": 5,
+        "unmatched": 0
+      }
+    },
+    "throw-on-policy-failure": {
+      "units": [
+        "execution/runner.ts::validateWorkflowParameters",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/retry.ts::selectWithRetry",
+        "discovery/state.ts::WorkflowState",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "discovery/state.ts::WorkflowState.add",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "selection/validator.ts::WorkflowValidator.validate",
+        "selection/validator.ts::ValidationError",
+        "selection/retry.ts::selfCorrectSelection",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/state.ts::WorkflowState.contains",
+        "discovery/state.ts::stateFromContext",
+        "tools/workflows.ts::recordDiscoveredWorkflows",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "tools/workflows.ts::DiscoveryResult",
+        "discovery/catalog.ts::WorkflowCatalog.listActions",
+        "tools/workflows.ts::WorkflowResult",
+        "discovery/catalog.ts::Workflow",
+        "tools/workflows.ts::authorizeSelectionDriver",
+        "metrics/validator.ts::validateMetricName",
+        "tools/workflows.ts::handleSelectWorkflow",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "tools/workflows.ts::lookupDiscoveredParameters"
+      ],
+      "match_count": 25,
+      "unmatched_count": 0,
+      "unmatched": [],
+      "resolved_by": {
+        "resolved_by_symbol": 22,
+        "resolved_by_span": 3,
+        "unmatched": 0
+      }
+    },
+    "array-filter-pipeline": {
+      "units": [
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "discovery/filters.ts::filtersFromSignal",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "discovery/filters.ts::applyLabelFilters",
+        "tools/workflows.ts::lookupDiscoveredParameters",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "discovery/catalog.ts::WorkflowCatalog.listActions",
+        "discovery/filters.ts::DiscoveryFilters",
+        "tools/workflows.ts::listWorkflows",
+        "discovery/state.ts::WorkflowState.add",
+        "discovery/state.ts::stateFromContext",
+        "discovery/state.ts::WorkflowState.contains",
+        "tools/workflows.ts::applySelectedWorkflow",
+        "tools/workflows.ts::WorkflowResult",
+        "tools/workflows.ts::recordDiscoveredWorkflows",
+        "execution/runner.ts::validateWorkflowParameters",
+        "discovery/catalog.ts::Workflow",
+        "discovery/state.ts::WorkflowState",
+        "tools/workflows.ts::DiscoveryResult",
+        "selection/retry.ts::selectWithRetry",
+        "discovery/filters.ts::Signal",
+        "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+        "tools/workflows.ts::handleSelectWorkflow"
+      ],
+      "match_count": 24,
+      "unmatched_count": 0,
+      "unmatched": [],
+      "resolved_by": {
+        "resolved_by_symbol": 21,
+        "resolved_by_span": 3,
+        "unmatched": 0
+      }
+    },
+    "guarded-set-insertion": {
+      "units": [
+        "selection/validator.ts::WorkflowValidator.validate",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/retry.ts::selectWithRetry",
+        "discovery/state.ts::WorkflowState",
+        "discovery/filters.ts::applyLabelFilters",
+        "discovery/state.ts::WorkflowState.contains",
+        "discovery/state.ts::WorkflowState.add",
+        "execution/runner.ts::validateWorkflowParameters",
+        "tools/workflows.ts::isWorkflowInDiscoveryResult",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "tools/workflows.ts::recordDiscoveredWorkflows",
+        "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+        "selection/validator.ts::WorkflowValidator.constructor",
+        "discovery/catalog.ts::WorkflowCatalog",
+        "tools/workflows.ts::DiscoveryResult",
+        "discovery/state.ts::stateFromContext",
+        "metrics/validator.ts::validateMetricName",
+        "selection/retry.ts::selfCorrectSelection",
+        "tools/workflows.ts::listWorkflows",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "discovery/catalog.ts::WorkflowCatalog.constructor",
+        "discovery/filters.ts::DiscoveryFilters",
+        "discovery/catalog.ts::Workflow",
+        "discovery/filters.ts::Signal",
+        "tools/workflows.ts::WorkflowResult",
+        "tools/workflows.ts::authorizeSelectionDriver"
+      ],
+      "match_count": 26,
+      "unmatched_count": 0,
+      "unmatched": [],
+      "resolved_by": {
+        "resolved_by_symbol": 21,
+        "resolved_by_span": 5,
+        "unmatched": 0
+      }
+    },
+    "exact-state-type-name": {
+      "units": [
+        "discovery/state.ts::WorkflowState",
+        "discovery/state.ts::stateFromContext",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "tools/workflows.ts::listWorkflows",
+        "tools/workflows.ts::recordDiscoveredWorkflows"
+      ],
+      "match_count": 6,
+      "raw_match_count": 9,
+      "unmatched_count": 2,
+      "unmatched": [
+        {
+          "path": "selection/validator.ts",
+          "line": 1,
+          "text": " import type { WorkflowState } from \"../discovery/state.js\";"
+        },
+        {
+          "path": "tools/workflows.ts",
+          "line": 2,
+          "text": " import type { WorkflowState } from \"../discovery/state.js\";"
+        }
+      ]
+    },
+    "regex-invalid-parameters-error": {
+      "units": [
+        "execution/runner.ts::validateWorkflowParameters"
+      ],
+      "match_count": 1,
+      "raw_match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "exact-recommended-source-tag": {
+      "units": [
+        "tools/workflows.ts::lookupDiscoveredParameters"
+      ],
+      "match_count": 1,
+      "raw_match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "regex-context-key": {
+      "units": [
+        "discovery/state.ts::stateFromContext",
+        "selection/validator.ts::WorkflowValidator",
+        "selection/validator.ts::WorkflowValidator.isAllowed",
+        "selection/validator.ts::WorkflowValidator.setWorkflowState"
+      ],
+      "match_count": 4,
+      "raw_match_count": 4,
+      "unmatched_count": 0,
+      "unmatched": []
+    }
+  }
+}
