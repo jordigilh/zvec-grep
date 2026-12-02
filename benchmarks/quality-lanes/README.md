@@ -3,6 +3,9 @@
 Retrieval-quality and graph-quality regression gates for the fork. Implements
 [jordigilh/zvec-grep#49](https://github.com/jordigilh/zvec-grep/issues/49).
 
+For evaluating zvec-grep against another tool (ast-grep, rgctl, CocoIndex, …),
+follow the [cross-tool evaluation standard](./CROSS_TOOL_EVALUATION.md).
+
 Three lanes run on every PR whose diff touches their trigger paths (see
 [`.github/workflows/quality-lanes.yml`](../../.github/workflows/quality-lanes.yml)):
 
