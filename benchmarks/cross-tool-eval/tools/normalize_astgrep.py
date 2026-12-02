@@ -40,11 +40,18 @@ DECL_PATTERNS = [
 def run_astgrep(binary, root, pattern, lang):
     """Run `ast-grep run` with --json and return parsed matches.
 
-    Exit-code semantics in 0.51.3 are inconsistent across failure modes:
-    a populated root with no matches exits 0 with [], an empty root exits
-    1 with [], and genuine errors (e.g. nonexistent path) ALSO exit 1
-    with [] and the error only on stderr. So: the root must exist, and
-    rc==1 is accepted only when stderr carries no ERROR line.
+    Exit-code semantics in 0.51.3 are inconsistent: a populated root with
+    no matches usually exits 0 with [], but some no-match patterns (e.g.
+    a const pattern on a fixture with no consts) exit 1 with [] and
+    empty stderr; empty or all-unreadable roots also exit 1, sometimes
+    with no stderr signal; genuine errors exit 1+ or 2 with an ERROR
+    line on stderr. Therefore: the root must exist, rc must be 0 or 1,
+    and an ERROR line on stderr fails. The rc-1-with-empty-stderr
+    ambiguity (no-match vs nothing-scannable) is a documented
+    limitation: in this harness roots are populated fixture trees, the
+    decl-pattern index fails closed on unindexed manifest units, and
+    per-query unmatched hits are reported. Do NOT tighten rc==1 to an
+    error — it breaks legitimate no-match patterns on populated roots.
     """
     root_path = Path(root)
     if not root_path.is_dir():
