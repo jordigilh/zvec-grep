@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Collect ast-grep candidate units per query for one fixture.
+
+Reads the ast-grep arm expressions (arms/astgrep-<fixture>.json), runs every
+expressible pattern with the pinned binary, normalizes matches to manifest
+unit IDs via normalize_astgrep, and writes one candidate file:
+
+  out_dir/astgrep-candidates-<fixture>.json
+    { query_id: { units: [...], match_count: N, unmatched: [...] } }
+
+Lane-gap queries (expressible=false) are recorded with units: [] and a
+lane_gap: true marker, never silently omitted.
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import normalize_astgrep  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ast-grep", default="ast-grep")
+    ap.add_argument("--fixture-root", required=True)
+    ap.add_argument("--manifest", required=True)
+    ap.add_argument("--arms", required=True)
+    ap.add_argument("--lang", default="go")
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+
+    root = Path(args.fixture_root).resolve()
+    arms = json.loads(Path(args.arms).read_text())
+
+    out = {}
+    for expr in arms["expressions"]:
+        qid = expr["query_id"]
+        if not expr.get("expressible"):
+            out[qid] = {"units": [], "lane_gap": True, "reason": expr.get("reason", "")}
+            continue
+
+        patterns = expr.get("patterns") or ([expr["pattern"]] if "pattern" in expr else [])
+        rule = expr.get("rule")
+        raw = []
+        for p in patterns:
+            for m in normalize_astgrep.run_astgrep(args.ast_grep, root, p, args.lang):
+                m["query_id"] = qid
+                raw.append(m)
+        if rule:
+            for m in normalize_astgrep.run_astgrep_rule(args.ast_grep, root, rule):
+                m["query_id"] = qid
+                raw.append(m)
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(raw, f)
+            tmp = f.name
+        proc = subprocess.run(
+            [sys.executable, str(Path(__file__).parent / "normalize_astgrep.py"),
+             "--ast-grep", args.ast_grep, "--fixture-root", str(root),
+             "--manifest", args.manifest, "--matches", tmp, "--lang", args.lang],
+            capture_output=True, text=True)
+        Path(tmp).unlink()
+        if proc.returncode != 0:
+            sys.exit(proc.stderr)
+        norm = json.loads(proc.stdout)
+        units = sorted(u for u, v in norm["unit_hits"].items()
+                       if qid in v["query_ids"])
+        out[qid] = {
+            "units": units,
+            "match_count": norm["matches_total"],
+            "unmatched_count": len(norm["unmatched"]),
+        }
+
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
+    print(f"wrote {args.out}: {len(out)} queries")
+
+
+if __name__ == "__main__":
+    main()
