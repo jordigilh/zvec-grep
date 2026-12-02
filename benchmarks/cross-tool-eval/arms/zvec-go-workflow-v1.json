@@ -4,6 +4,13 @@
   "fixture_id": "go-workflow-discovery-v1",
   "description": "zvec-grep idiom expressions per query. Category (a) queries run as exact/regex text; category (b) as natural-language hybrid queries. set-comparison limit is pinned at >= manifest unit count (38 for this fixture); the same limit feeds candidate pooling per the standard.",
   "set_comparison_limit": 38,
+  "zg_sha256": "6353ec55c7132968fde86340b52cf5079a589a3743c1f5cb2eb39d4b66076768",
+  "zg_commit": "493f0fdde4f20430aac18187948b1565adb64de0 (rust/ identical to origin/main 0ed2da9)",
+  "model_configs": {
+    "default": {"model": "local/gte-modernbert-base", "device": "cpu"},
+    "model2vec": {"model": "local/potion-code-16m-v2", "device": "cpu"},
+    "best-per-language": {"model": "local/all-minilm-l6-v2", "device": "cpu", "note": "issue #66 sweep leader for this fixture's language; refine per language at rollout"}
+  },
   "expressions": [
     {"query_id": "mutex-deferred-unlock-methods", "expressible": true, "mode": "hybrid", "query": "functions that lock a mutex and defer unlocking it"},
     {"query_id": "context-value-plumbing", "expressible": true, "mode": "hybrid", "query": "functions that put a value into or get a value from a context"},
