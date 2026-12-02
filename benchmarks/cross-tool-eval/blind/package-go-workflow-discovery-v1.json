@@ -1,0 +1,282 @@
+{
+  "fixture_id": "go-workflow-discovery-v1",
+  "language": "go",
+  "source_root": "/Users/jgil/go/src/github.com/jordigilh/zvec-grep-fork/benchmarks/quality-lanes/fixtures/go-workflow-discovery-v1",
+  "grading_scale": {
+    "0": "not relevant to the query",
+    "1": "marginally related (incidental text occurrence, qualifier-only reference, or adjacent concept)",
+    "2": "relevant (defines or exercises the queried concept; same-file defining usage)",
+    "3": "core answer (the declaration, sole site, or primary implementation of the queried behavior)"
+  },
+  "queries": [
+    {
+      "id": "mutex-deferred-unlock-methods",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Methods that acquire a state mutex and defer its release before touching the shared map.",
+      "query": "functions that lock a mutex and defer unlocking it"
+    },
+    {
+      "id": "context-value-plumbing",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that store or read a typed value in a context.Context.",
+      "query": "functions that put a value into or get a value from a context"
+    },
+    {
+      "id": "error-returning-constructors",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that return a newly constructed error value (fmt.Errorf or a composite error struct).",
+      "query": "functions that return a newly created error"
+    },
+    {
+      "id": "ranged-loop-with-skip",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Ranged loops that filter by skipping non-matching elements with continue.",
+      "query": "range loops that skip elements with continue"
+    },
+    {
+      "id": "variadic-recorder-signature",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Methods accepting a variadic string slice used to record many IDs at once.",
+      "query": "methods that accept variadic string arguments"
+    },
+    {
+      "id": "exact-state-type-name",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Locate the shared discovery-state type by its exact name.",
+      "query": "WorkflowState"
+    },
+    {
+      "id": "regex-missing-parameter-error",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the error message emitted when a required workflow parameter is absent.",
+      "query": "missing workflow parameter"
+    },
+    {
+      "id": "exact-recommended-source-tag",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find where the recommended-path parameter source tag is assigned.",
+      "query": "\"source\": \"recommended\""
+    },
+    {
+      "id": "regex-context-key-type",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the unexported context key type and its users.",
+      "query": "workflowStateKey"
+    }
+  ],
+  "units": [
+    {
+      "unit_id": "internal/discovery/state.go::WorkflowState",
+      "path": "internal/discovery/state.go",
+      "symbol": "WorkflowState"
+    },
+    {
+      "unit_id": "internal/discovery/state.go::NewWorkflowState",
+      "path": "internal/discovery/state.go",
+      "symbol": "NewWorkflowState"
+    },
+    {
+      "unit_id": "internal/discovery/state.go::WorkflowState.Add",
+      "path": "internal/discovery/state.go",
+      "symbol": "WorkflowState.Add"
+    },
+    {
+      "unit_id": "internal/discovery/state.go::WorkflowState.Contains",
+      "path": "internal/discovery/state.go",
+      "symbol": "WorkflowState.Contains"
+    },
+    {
+      "unit_id": "internal/discovery/state.go::workflowStateKey",
+      "path": "internal/discovery/state.go",
+      "symbol": "workflowStateKey"
+    },
+    {
+      "unit_id": "internal/discovery/state.go::WithWorkflowState",
+      "path": "internal/discovery/state.go",
+      "symbol": "WithWorkflowState"
+    },
+    {
+      "unit_id": "internal/discovery/state.go::WorkflowStateFromContext",
+      "path": "internal/discovery/state.go",
+      "symbol": "WorkflowStateFromContext"
+    },
+    {
+      "unit_id": "internal/discovery/catalog.go::Workflow",
+      "path": "internal/discovery/catalog.go",
+      "symbol": "Workflow"
+    },
+    {
+      "unit_id": "internal/discovery/catalog.go::WorkflowCatalog",
+      "path": "internal/discovery/catalog.go",
+      "symbol": "WorkflowCatalog"
+    },
+    {
+      "unit_id": "internal/discovery/catalog.go::WorkflowCatalog.ListWorkflows",
+      "path": "internal/discovery/catalog.go",
+      "symbol": "WorkflowCatalog.ListWorkflows"
+    },
+    {
+      "unit_id": "internal/discovery/catalog.go::WorkflowCatalog.ListActions",
+      "path": "internal/discovery/catalog.go",
+      "symbol": "WorkflowCatalog.ListActions"
+    },
+    {
+      "unit_id": "internal/discovery/catalog.go::WorkflowCatalog.GetWorkflow",
+      "path": "internal/discovery/catalog.go",
+      "symbol": "WorkflowCatalog.GetWorkflow"
+    },
+    {
+      "unit_id": "internal/discovery/filters.go::Signal",
+      "path": "internal/discovery/filters.go",
+      "symbol": "Signal"
+    },
+    {
+      "unit_id": "internal/discovery/filters.go::DiscoveryFilters",
+      "path": "internal/discovery/filters.go",
+      "symbol": "DiscoveryFilters"
+    },
+    {
+      "unit_id": "internal/discovery/filters.go::FiltersFromSignal",
+      "path": "internal/discovery/filters.go",
+      "symbol": "FiltersFromSignal"
+    },
+    {
+      "unit_id": "internal/discovery/filters.go::ApplyLabelFilters",
+      "path": "internal/discovery/filters.go",
+      "symbol": "ApplyLabelFilters"
+    },
+    {
+      "unit_id": "internal/selection/validator.go::NewValidator",
+      "path": "internal/selection/validator.go",
+      "symbol": "NewValidator"
+    },
+    {
+      "unit_id": "internal/selection/validator.go::Validator",
+      "path": "internal/selection/validator.go",
+      "symbol": "Validator"
+    },
+    {
+      "unit_id": "internal/selection/validator.go::Validator.SetWorkflowState",
+      "path": "internal/selection/validator.go",
+      "symbol": "Validator.SetWorkflowState"
+    },
+    {
+      "unit_id": "internal/selection/validator.go::Validator.IsAllowed",
+      "path": "internal/selection/validator.go",
+      "symbol": "Validator.IsAllowed"
+    },
+    {
+      "unit_id": "internal/selection/validator.go::Validator.Validate",
+      "path": "internal/selection/validator.go",
+      "symbol": "Validator.Validate"
+    },
+    {
+      "unit_id": "internal/selection/validator.go::ValidationError",
+      "path": "internal/selection/validator.go",
+      "symbol": "ValidationError"
+    },
+    {
+      "unit_id": "internal/selection/validator.go::ValidationError.Error",
+      "path": "internal/selection/validator.go",
+      "symbol": "ValidationError.Error"
+    },
+    {
+      "unit_id": "internal/selection/retry.go::SelfCorrectSelection",
+      "path": "internal/selection/retry.go",
+      "symbol": "SelfCorrectSelection"
+    },
+    {
+      "unit_id": "internal/selection/retry.go::SelectWithRetry",
+      "path": "internal/selection/retry.go",
+      "symbol": "SelectWithRetry"
+    },
+    {
+      "unit_id": "internal/selection/retry.go::retrySelection",
+      "path": "internal/selection/retry.go",
+      "symbol": "retrySelection"
+    },
+    {
+      "unit_id": "internal/tools/list_workflows.go::ListWorkflows",
+      "path": "internal/tools/list_workflows.go",
+      "symbol": "ListWorkflows"
+    },
+    {
+      "unit_id": "internal/tools/list_workflows.go::RecordDiscovered",
+      "path": "internal/tools/list_workflows.go",
+      "symbol": "RecordDiscovered"
+    },
+    {
+      "unit_id": "internal/tools/select_workflow.go::DiscoveryResult",
+      "path": "internal/tools/select_workflow.go",
+      "symbol": "DiscoveryResult"
+    },
+    {
+      "unit_id": "internal/tools/select_workflow.go::isWorkflowInDiscoveryResult",
+      "path": "internal/tools/select_workflow.go",
+      "symbol": "isWorkflowInDiscoveryResult"
+    },
+    {
+      "unit_id": "internal/tools/select_workflow.go::authorizeSelectionDriver",
+      "path": "internal/tools/select_workflow.go",
+      "symbol": "authorizeSelectionDriver"
+    },
+    {
+      "unit_id": "internal/tools/select_workflow.go::HandleSelectWorkflow",
+      "path": "internal/tools/select_workflow.go",
+      "symbol": "HandleSelectWorkflow"
+    },
+    {
+      "unit_id": "internal/tools/select_workflow.go::applySelectedWorkflow",
+      "path": "internal/tools/select_workflow.go",
+      "symbol": "applySelectedWorkflow"
+    },
+    {
+      "unit_id": "internal/tools/select_workflow.go::lookupDiscoveredParameters",
+      "path": "internal/tools/select_workflow.go",
+      "symbol": "lookupDiscoveredParameters"
+    },
+    {
+      "unit_id": "internal/tools/select_workflow.go::WorkflowResult",
+      "path": "internal/tools/select_workflow.go",
+      "symbol": "WorkflowResult"
+    },
+    {
+      "unit_id": "internal/execution/runner.go::ValidateWorkflowParameters",
+      "path": "internal/execution/runner.go",
+      "symbol": "ValidateWorkflowParameters"
+    },
+    {
+      "unit_id": "internal/metrics/validator.go::ValidateMetricName",
+      "path": "internal/metrics/validator.go",
+      "symbol": "ValidateMetricName"
+    },
+    {
+      "unit_id": "internal/api/types.go::WorkflowSummary",
+      "path": "internal/api/types.go",
+      "symbol": "WorkflowSummary"
+    }
+  ],
+  "output_format": {
+    "fixture_id": "<fixture id>",
+    "grader": "<grader name>",
+    "grades": {
+      "<query_id>": [
+        {
+          "unit_id": "<unit id>",
+          "grade": 0,
+          "rationale": "..."
+        }
+      ]
+    },
+    "note": "Grade EVERY unit for EVERY query from source alone. Rationale is required for every grade >= 1. Units outside the query's concern get grade 0 with an empty rationale."
+  }
+}

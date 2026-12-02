@@ -1,0 +1,99 @@
+{
+  "fixture_id": "go-inventory-audit-v1",
+  "grader": "blind-1",
+  "queries": {
+    "mutex-deferred-unlock-methods": {
+      "judged_units": 45,
+      "threshold_agreement": 66.7,
+      "kappa": 0.976
+    },
+    "context-value-plumbing": {
+      "judged_units": 45,
+      "threshold_agreement": 75.0,
+      "kappa": 0.879
+    },
+    "error-returning-constructors": {
+      "judged_units": 45,
+      "threshold_agreement": 100.0,
+      "kappa": 0.921
+    },
+    "ranged-loop-with-skip": {
+      "judged_units": 45,
+      "threshold_agreement": 100.0,
+      "kappa": 0.716
+    },
+    "nil-receiver-guard-methods": {
+      "judged_units": 45,
+      "threshold_agreement": 83.3,
+      "kappa": 0.902
+    },
+    "exact-state-type-name": {
+      "judged_units": 45,
+      "threshold_agreement": 100.0,
+      "kappa": 0.981
+    },
+    "regex-access-denied-error": {
+      "judged_units": 45,
+      "threshold_agreement": 33.3,
+      "kappa": 0.375
+    },
+    "exact-audit-write-permission": {
+      "judged_units": 45,
+      "threshold_agreement": 100.0,
+      "kappa": 0.943
+    },
+    "regex-context-key-type": {
+      "judged_units": 45,
+      "threshold_agreement": 100.0,
+      "kappa": 0.96
+    }
+  },
+  "overall": {
+    "threshold_agreement": 83.3,
+    "exact_agreement": 93.8,
+    "quadratic_weighted_kappa": 0.899,
+    "threshold_disagreements": 5
+  },
+  "disagreements": [
+    {
+      "query_id": "mutex-deferred-unlock-methods",
+      "unit_id": "internal/inventory/state.go::AssetState",
+      "draft": 2,
+      "blind": 1,
+      "draft_rationale": "Declares the guarded mutex and map fields the pattern protects.",
+      "blind_rationale": "Declares the mu sync.RWMutex field the pattern operates on (state.go:11) but never locks it itself."
+    },
+    {
+      "query_id": "context-value-plumbing",
+      "unit_id": "internal/audit/review.go::CheckAccess",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Exercises the typed context read via inventory.AssetStateFromContext(ctx) (review.go:14)."
+    },
+    {
+      "query_id": "nil-receiver-guard-methods",
+      "unit_id": "internal/tools/list_assets.go::RecordScanned",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Guards nil state before touching it, but wraps the call in if state != nil instead of an early return (list_assets.go:23-25)."
+    },
+    {
+      "query_id": "regex-access-denied-error",
+      "unit_id": "internal/permissions/enforcer.go::AccessDenied",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Declares the fail-closed enforcement error type carrying the message (enforcer.go:26-29)."
+    },
+    {
+      "query_id": "regex-access-denied-error",
+      "unit_id": "internal/permissions/enforcer.go::Enforcer.RequirePermission",
+      "draft": 0,
+      "blind": 2,
+      "draft_rationale": "",
+      "blind_rationale": "Constructs and returns the AccessDenied fail-closed error when enforcement fails (enforcer.go:19-24)."
+    }
+  ]
+}
