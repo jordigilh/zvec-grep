@@ -2,7 +2,7 @@
   "schema_version": 1,
   "suite_id": "cross-tool-go-workflow-discovery",
   "fixture_id": "go-workflow-discovery-v1",
-  "judgment_status": "draft",
+  "judgment_status": "adjudicated",
   "description": "Cross-tool query suite (categories a and b) for the Go workflow-discovery fixture. Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
   "queries": [
     {
@@ -226,5 +226,13 @@
         }
       ]
     }
-  ]
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "threshold_agreement": 95.7,
+    "exact_agreement": 96.8,
+    "quadratic_weighted_kappa": 0.966,
+    "reconciled_disagreements": 1,
+    "reconciliation_file": "blind/reconciliation-go-workflow-discovery-v1.json"
+  }
 }

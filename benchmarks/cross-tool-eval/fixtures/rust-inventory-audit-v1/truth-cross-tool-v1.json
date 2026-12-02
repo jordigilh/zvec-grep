@@ -2,7 +2,7 @@
   "schema_version": 1,
   "suite_id": "cross-tool-rust-inventory-audit",
   "fixture_id": "rust-inventory-audit-v1",
-  "judgment_status": "draft",
+  "judgment_status": "adjudicated",
   "description": "Cross-tool query suite (categories a and b) for the Rust inventory-audit fixture, translating the Go inventory-audit intents into Rust idioms (mutex-guarded mutation -> &mut self methods, context.Value -> context-map extraction, errors.New -> Err/ok_or constructors, ranged-loop skip -> iterator filter chains, nil-receiver guards -> precondition early returns). Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here. Grading criterion (uniform, text-containment): 3 = declaration/core defining occurrence, 2 = same-file defining usage, 1 = qualifier-only or incidental occurrence.",
   "queries": [
     {
@@ -57,9 +57,9 @@
           "rationale": "Reads the state via context.get(\"scan_state\").cloned().unwrap_or_default()."
         },
         {
-          "unit_id": "src/inventory/state.rs::ScanState",
+          "unit_id": "src/audit/review.rs::check_access",
           "grade": 2,
-          "rationale": "The value type stored in the context map (HashMap<String, ScanState>)."
+          "rationale": "Adjudicated: R3 (indirect exerciser). check_access calls the extraction accessor and consumes the extracted state: let state = scan_state_from_context(context); if !state.contains(asset_id) (review.rs:14-15). Per-query rule: callers that invoke the extraction accessor and consume its result exercise the queried concept (2); units that merely forward the context map (handle_select_asset, select_asset.rs:42,50, blind grade 1) stay adjacent (1). Consistent within the query: check_access is the only accessor-consuming caller among the graded units."
         }
       ]
     },
@@ -87,8 +87,8 @@
         },
         {
           "unit_id": "src/audit/ledger.rs::AuditLedger.record",
-          "grade": 2,
-          "rationale": "Propagates the enforcement error with the ? operator (self.enforcer.require_permission(\"audit:write\")?) but constructs no new error."
+          "grade": 1,
+          "rationale": "Adjudicated: R3 (indirect exerciser / propagator). record returns Result<(), AccessDenied> but only propagates the enforcement error via self.enforcer.require_permission(\"audit:write\")? (ledger.rs:26) and constructs no new error value anywhere in its span (ledger.rs:25-29). The query targets constructors of fresh errors; a pure propagator is adjacent. Draft's own rationale concedes 'constructs no new error'; blind correct."
         }
       ]
     },
@@ -130,18 +130,33 @@
       "judgments": [
         {
           "unit_id": "src/inventory/filters.rs::apply_tag_filters",
-          "grade": 3,
-          "rationale": "if filters.required_tags.is_empty() { return true; } guards the tag iteration before any matching."
+          "grade": 2,
+          "rationale": "if filters.required_tags.is_empty() { return true; } guards the tag iteration before any matching. [post-reconciliation: demoted 3->2 — five symmetric precondition-guard sites in one query, no sole site; within-query uniformity per R4]"
         },
         {
           "unit_id": "src/audit/review.rs::check_access",
-          "grade": 3,
-          "rationale": "if !state.contains(asset_id) { return false; } guards the ledger-coverage read."
+          "grade": 2,
+          "rationale": "if !state.contains(asset_id) { return false; } guards the ledger-coverage read. [post-reconciliation: demoted 3->2 — five symmetric precondition-guard sites in one query, no sole site; within-query uniformity per R4]"
         },
         {
           "unit_id": "src/tools/select_asset.rs::is_asset_in_scan_result",
+          "grade": 1,
+          "rationale": "Adjudicated: if result.recommended_id == asset_id { return true; } (select_asset.rs:18-20) is a positive fast-path return on success, not an early return on a failed precondition; the query intent explicitly targets guards that fire when a precondition fails (empty collection or absent membership) before touching dependent state. Adjacent early-return shape only. Blind correct."
+        },
+        {
+          "unit_id": "src/permissions/enforcer.rs::Enforcer.require_permission",
           "grade": 2,
-          "rationale": "if result.recommended_id == asset_id { return true; } is a positive fast-path early return, not a failure guard."
+          "rationale": "Adjudicated: Own span contains a failed-precondition early return: if !self.check_access(name) { return Err(AccessDenied { .. }) } before any other effect (enforcer.rs:21-25). R4: guard-early-returns has multiple symmetric sites across the fixture (apply_tag_filters, review::check_access, require_permission, authorize_access, handle_select_asset) and no sole site, so symmetric sites grade 2, never 3. Blind correct; draft missed the site."
+        },
+        {
+          "unit_id": "src/tools/select_asset.rs::authorize_access",
+          "grade": 2,
+          "rationale": "Adjudicated: First statement early-returns Err when the membership precondition fails: if !is_asset_in_scan_result(result, asset_id) { return Err(\"asset not in current scan result\") } (select_asset.rs:31-33). R4: symmetric site among several, no sole site - grade 2. Blind correct; draft missed the site."
+        },
+        {
+          "unit_id": "src/tools/select_asset.rs::handle_select_asset",
+          "grade": 2,
+          "rationale": "Adjudicated: Early Err returns on failed preconditions before registry/ledger state is touched: authorize_access(...)? then if !check_access(context, ledger, asset_id) { return Err(\"asset not covered by audit ledger\") } (select_asset.rs:49-52). R4: symmetric site among several, no sole site - grade 2. Blind correct; draft missed the site."
         }
       ]
     },
@@ -236,5 +251,13 @@
         }
       ]
     }
-  ]
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "threshold_agreement": 55.0,
+    "exact_agreement": 89.1,
+    "quadratic_weighted_kappa": 0.788,
+    "reconciled_disagreements": 18,
+    "reconciliation_file": "blind/reconciliation-rust-inventory-audit-v1.json"
+  }
 }

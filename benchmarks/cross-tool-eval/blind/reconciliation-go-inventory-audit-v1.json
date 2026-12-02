@@ -1,0 +1,76 @@
+{
+  "fixture_id": "go-inventory-audit-v1",
+  "arbiter": "reconciliation-arbiter",
+  "grader": "blind-1",
+  "disagreements": [
+    {
+      "query_id": "mutex-deferred-unlock-methods",
+      "unit_id": "internal/inventory/state.go::AssetState",
+      "draft": 2,
+      "blind": 1,
+      "final": 2,
+      "rationale": "AssetState's own span declares the central fields the pattern guards — mu sync.RWMutex at state.go:11 and the shared ids map at state.go:12 — which is exactly the declaration-level container relation (state.go:10-13). The blind grader's 'never locks it itself' observation is why the grade is 2 and not 3, not why it should drop to 1; R2 keeps declaring containers at 2."
+    },
+    {
+      "query_id": "context-value-plumbing",
+      "unit_id": "internal/audit/review.go::CheckAccess",
+      "draft": 0,
+      "blind": 2,
+      "final": 1,
+      "both_wrong": true,
+      "rationale": "CheckAccess reads the state via inventory.AssetStateFromContext(ctx) (review.go:14), not via a direct ctx.Value/context.WithValue in its own span. The go-workflow precedent grades the equivalent indirect reader SelfCorrectSelection 1 (blind grade on go-workflow-discovery-v1 context-value-plumbing: 'Consumes the context value indirectly via discovery.WorkflowStateFromContext(ctx); not a direct...' = 1). Draft 0 (not judged) was too harsh — the unit does exercise the plumbing through the accessor; blind 2 was too generous — the pattern site is not in its span. Final 1: incidental/indirect exerciser."
+    },
+    {
+      "query_id": "nil-receiver-guard-methods",
+      "unit_id": "internal/tools/list_assets.go::RecordScanned",
+      "draft": 0,
+      "blind": 2,
+      "final": 1,
+      "both_wrong": true,
+      "rationale": "RecordScanned guards nil state by wrapping the mutation in if state != nil { state.Add(...) } (list_assets.go:23-25). The query intent is 'Functions whose first statement guards a nil pointer before touching state' — a leading early-return guard. This unit checks nil and does touch state through it, so it is not irrelevant (draft 0 too harsh), but the wrapped if-guard is not the pattern's site shape, and it guards a parameter, not a receiver (blind 2 too generous). Final 1: partial/incidental match, consistent with the grade-1 partial matches in this query (AssetStateFromContext, NewAssetRegistry)."
+    },
+    {
+      "query_id": "regex-access-denied-error",
+      "unit_id": "internal/permissions/enforcer.go::AccessDenied",
+      "draft": 0,
+      "blind": 2,
+      "final": 0,
+      "rationale": "Category (a) regex rule: a unit is judged when the query text appears in its own span, excluding text arriving only through a nested unit. AccessDenied's span (enforcer.go:26-29) declares the struct and its Permission field; the text 'access denied' appears only inside the nested Error method it declares (enforcer.go:31-33). The blind rationale ('carrying the message') conflates declaring the type that carries the message with containing the message text. The R2 container rule applies to structural queries and to containers declaring the central fields; this is an exact-text query where the container rule says NOT judged. Final 0; blind overreach, draft upheld."
+    },
+    {
+      "query_id": "regex-access-denied-error",
+      "unit_id": "internal/permissions/enforcer.go::Enforcer.RequirePermission",
+      "draft": 0,
+      "blind": 2,
+      "final": 0,
+      "rationale": "RequirePermission constructs and returns &AccessDenied{Permission: name} (enforcer.go:19-24), but the query text 'access denied' does not appear in its own span — the message is produced only by the nested AccessDenied.Error method. Same category-(a) own-span rule as the AccessDenied disagreement: constructing the error is an indirect relation to the message text, not the text's site. The regex query is about the message, not the construction site. Final 0; blind overreach, draft upheld."
+    }
+  ],
+  "rules_applied": [
+    "R2 (declaring containers): internal/inventory/state.go::AssetState on mutex-deferred-unlock-methods stays 2 — its span declares the guarded mutex and shared map (state.go:11-12), the central fields of the pattern; the blind 1 conflated 'does not exercise' with 'not judged at 2'.",
+    "R3 (indirect exercisers): context-value-plumbing — the analogous go-workflow indirect reader SelfCorrectSelection is graded 1 by the same blind grader (blind/grades-go-workflow-discovery-v1.json, context-value-plumbing), so internal/audit/review.go::CheckAccess is 1, not 2; consistency within the query family is preserved.",
+    "R3 (indirect exercisers): nil-receiver-guard-methods — internal/tools/list_assets.go::RecordScanned guards nil by wrapping the call (list_assets.go:23-25) rather than a first-statement early return, and guards a parameter, not a receiver; decided against query intent at 1, consistent with the query's other partial matches (AssetStateFromContext's folded nil check at 1).",
+    "R3/container rule (exact-text): regex-access-denied-error — the message text lives only in AccessDenied.Error's span (enforcer.go:31-33); the declaring container AccessDenied and the constructor Enforcer.RequirePermission are NOT judged (0) per the category-(a) own-span rule excluding text arriving through a nested unit. The blind 2s applied a structural-relation reading to an exact-text query.",
+    "R4 (multi-site no-sole-site / canonical-guard reading): the blind grader gave all five nil-guard implementations 3 ('each is its own type's canonical guard'); the draft graded them 3/3/3/3/2. This pair does not cross the relevance threshold (both grades >= 2), so it is not among the five threshold disagreements and the truth keeps the draft grades. Decision recorded: isAssetInScanResult stays 2 — its guard is a nil-PARAMETER guard (if result == nil, select_asset.go:21-23), not a nil-RECEIVER guard; the query intent names receiver guards, so the draft's receiver-vs-parameter distinction is upheld and the four receiver guards keep 3 as each type's sole canonical guard site."
+  ],
+  "both_wrong_cases": [
+    {
+      "query_id": "context-value-plumbing",
+      "unit_id": "internal/audit/review.go::CheckAccess",
+      "source_correct_grade": 1,
+      "flag": "draft 0 and blind 2 both missed the indirect-reader middle ground fixed at 1 by the SelfCorrectSelection precedent"
+    },
+    {
+      "query_id": "nil-receiver-guard-methods",
+      "unit_id": "internal/tools/list_assets.go::RecordScanned",
+      "source_correct_grade": 1,
+      "flag": "draft 0 and blind 2 both missed the wrapped-guard middle ground fixed at 1"
+    }
+  ],
+  "draft_vs_final_agreement": {
+    "of_disagreements": 5,
+    "draft_upheld": 3,
+    "draft_adjusted": 2,
+    "summary": "Finals match the draft grade on 3 of 5 (AssetState 2, AccessDenied 0, RequirePermission 0); two draft 0s were corrected to 1 (CheckAccess, RecordScanned); no draft grade was moved to the blind grade."
+  }
+}

@@ -1,0 +1,102 @@
+{
+  "fixture_id": "java-inventory-audit-v1",
+  "arbiter": "reconciliation-arbiter",
+  "source_report": "report-java-inventory-audit-v1.json",
+  "disagreements": [
+    {
+      "query_id": "guarded-set-insertion",
+      "unit_id": "inventory/ScanState.java::ScanState",
+      "draft": 2,
+      "blind": 0,
+      "final": 2,
+      "rationale": "R2 declaring container. The class span declares the guarded field itself: `private final Set<String> ids = new LinkedHashSet<>()` (ScanState.java:20); the guarded insertion `ids.add(assetId)` under `assetId != null && !assetId.isBlank()` (ScanState.java:22-24) mutates that field. Declaration-level relation to the pattern, so the container grades 2; nesting-only is not at issue because the class adds the field declaration."
+    },
+    {
+      "query_id": "state-from-context",
+      "unit_id": "audit/Review.java::Review.checkAccess",
+      "draft": 0,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R3 indirect exerciser, both-wrong. Source: `ScanState state = ScanState.stateFromContext(context);` (Review.java:23) calls the accessor but the method's own span contains neither the context-map read nor the fresh-instance fallback — the pattern site lives entirely in ScanState.stateFromContext (ScanState.java:32-35). Per-query rule (state-from-context): direct callers that consume the accessor's result grade 1 (they exercise the pattern without containing it); only the accessor containing the site grades 3 and the declaring container grades 2. The method does not itself pull state out of a context map, so blind's 2 overstates it; draft's 0 ignores the direct call. Final 1."
+    },
+    {
+      "query_id": "state-from-context",
+      "unit_id": "inventory/ScanState.java::ScanState",
+      "draft": 2,
+      "blind": 0,
+      "final": 2,
+      "rationale": "R2 declaring container. The class declares the type the fallback constructs: `new ScanState()` inside stateFromContext (ScanState.java:35) instantiates the very type the class declares (ScanState.java:17). Declaration-level relation (declares the central type), so the container grades 2."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "audit/Review.java::Review.checkAccess",
+      "draft": 1,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R1 qualifier/consumer-only reference. The method's own span contains `ScanState state = ScanState.stateFromContext(context);` (Review.java:23): one local-variable type annotation plus a static-call qualifier. Neither use is declaration-level (the type is declared in inventory/ScanState.java), and Java methods carry no receiver names, so the unit's own span is all that counts. Consumer-only occurrence of the exact text grades 1 per policy."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "tools/Assets.java::Assets.listAssets",
+      "draft": 1,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R1 consumer-only reference. The method's own span mentions ScanState only as a parameter type and passes it along: `listAssets(AssetRegistry registry, ScanState state, ScanFilters filters)` then `recordScanned(state, ...)` (Assets.java:29-32). Parameter-type and pass-through uses are not declaration-level; policy grades consumer-only occurrences of the exact text 1."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "tools/Assets.java::Assets.recordScanned",
+      "draft": 1,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R1 consumer-only reference. The method's own span mentions ScanState only as a parameter type and calls a member on it: `recordScanned(ScanState state, List<String> assetIds)` then `state.add(assetIds)` under a null guard (Assets.java:35-39). Not declaration-level; consumer-only occurrence grades 1 per policy."
+    }
+  ],
+  "flagged_resolutions": [
+    {
+      "query_id": "null-guard-early-returns",
+      "unit_id": "inventory/ScanFilters.java::Normalize.term",
+      "draft": 2,
+      "blind": 2,
+      "final": 2,
+      "rationale": "Grader flag resolved against query intent with source. Source: `return value == null ? \"\" : value.strip().toLowerCase(Locale.ROOT);` (ScanFilters.java:43). The intent is 'methods that skip work or return early when a value is null'; this ternary substitutes a default rather than skipping work, so it is not a primary site (no 3), but it does branch on null and handle it in the unit's own span — a partial, honest 2. Draft and blind agree at 2; unchanged."
+    },
+    {
+      "query_id": "stream-filter-skip",
+      "unit_id": "inventory/AssetRegistry.java::AssetRegistry.getAsset",
+      "draft": 3,
+      "blind": 2,
+      "final": 2,
+      "rationale": "R4 multi-site no-sole-site. Three symmetric stream-filter sites exist (AssetRegistry.getAsset AssetsRegistry.java:26-28, ScanFilters.applyTagFilters ScanFilters.java:34-37, AuditLedger.entries AuditLedger.java:25-27); none is sole. All symmetric sites grade 2; no 3. Draft's 3 corrected to 2 in the adjudicated truth."
+    },
+    {
+      "query_id": "stream-filter-skip",
+      "unit_id": "inventory/ScanFilters.java::ScanFilters.applyTagFilters",
+      "draft": 3,
+      "blind": 2,
+      "final": 2,
+      "rationale": "R4 multi-site no-sole-site: one of three symmetric stream-filter sites; grades 2, not 3. Draft's 3 corrected to 2."
+    },
+    {
+      "query_id": "stream-filter-skip",
+      "unit_id": "audit/AuditLedger.java::AuditLedger.entries",
+      "draft": 3,
+      "blind": 2,
+      "final": 2,
+      "rationale": "R4 multi-site no-sole-site: one of three symmetric stream-filter sites; grades 2, not 3. Draft's 3 corrected to 2."
+    }
+  ],
+  "rules_applied": [
+    "R1 qualifier/consumer-only references of the exact type name (exact-state-type-name: Review.checkAccess, Assets.listAssets, Assets.recordScanned) grade 1: Java methods carry no receiver names and the units' own spans contain only parameter/local/qualifier uses, none declaration-level.",
+    "R2 declaring containers grade 2 when they declare the central field or type: ScanState declares the guarded ids set (guarded-set-insertion) and the type the fallback constructs (state-from-context). Nesting-only spans remain not judged.",
+    "R3 indirect exercisers for state-from-context: direct callers that consume the accessor's result but do not contain the pattern site grade 1 (Review.checkAccess, final 1 — a both-wrong case: draft 0, blind 2). Per-query rule recorded: accessor-with-site 3, declaring container 2, direct caller 1.",
+    "R4 multi-site no-sole-site: the three symmetric stream-filter-skip sites (AssetRegistry.getAsset, ScanFilters.applyTagFilters, AuditLedger.entries) all grade 2; no 3. Draft 3s corrected to 2 (exact-grade, not threshold, disagreements — recorded here as flagged resolutions).",
+    "Both-wrong: state-from-context/Review.checkAccess (draft 0, blind 2, source-correct final 1), flagged."
+  ],
+  "stats": {
+    "disagreements_reconciled": 6,
+    "final_matches_draft": 5,
+    "final_matches_blind": 0,
+    "both_wrong": 1
+  }
+}

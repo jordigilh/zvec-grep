@@ -2,7 +2,7 @@
   "schema_version": 1,
   "suite_id": "cross-tool-go-inventory-audit",
   "fixture_id": "go-inventory-audit-v1",
-  "judgment_status": "draft",
+  "judgment_status": "adjudicated",
   "description": "Cross-tool query suite (categories a and b) for the Go inventory-audit fixture, mirroring the workflow-discovery intents in the inventory/audit/permissions domain. Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
   "queries": [
     {
@@ -25,7 +25,7 @@
         {
           "unit_id": "internal/inventory/state.go::AssetState",
           "grade": 2,
-          "rationale": "Declares the guarded mutex and map fields the pattern protects."
+          "rationale": "AssetState's own span declares the central fields the pattern guards — mu sync.RWMutex at state.go:11 and the shared ids map at state.go:12 — which is exactly the declaration-level container relation (state.go:10-13). The blind grader's 'never locks it itself' observation is why the grade is 2 and not 3, not why it should drop to 1; R2 keeps declaring containers at 2."
         }
       ]
     },
@@ -50,6 +50,11 @@
           "unit_id": "internal/inventory/state.go::assetStateKey",
           "grade": 2,
           "rationale": "Defines the unexported key type used by both accessors."
+        },
+        {
+          "unit_id": "internal/audit/review.go::CheckAccess",
+          "grade": 1,
+          "rationale": "CheckAccess reads the state via inventory.AssetStateFromContext(ctx) (review.go:14), not via a direct ctx.Value/context.WithValue in its own span. The go-workflow precedent grades the equivalent indirect reader SelfCorrectSelection 1 (blind grade on go-workflow-discovery-v1 context-value-plumbing: 'Consumes the context value indirectly via discovery.WorkflowStateFromContext(ctx); not a direct...' = 1). Draft 0 (not judged) was too harsh — the unit does exercise the plumbing through the accessor; blind 2 was too generous — the pattern site is not in its span. Final 1: incidental/indirect exerciser."
         }
       ]
     },
@@ -122,6 +127,11 @@
           "unit_id": "internal/tools/select_asset.go::isAssetInScanResult",
           "grade": 2,
           "rationale": "if result == nil { return false } guards the scan-result read; a nil-parameter guard, not a receiver guard."
+        },
+        {
+          "unit_id": "internal/tools/list_assets.go::RecordScanned",
+          "grade": 1,
+          "rationale": "RecordScanned guards nil state by wrapping the mutation in if state != nil { state.Add(...) } (list_assets.go:23-25). The query intent is 'Functions whose first statement guards a nil pointer before touching state' — a leading early-return guard. This unit checks nil and does touch state through it, so it is not irrelevant (draft 0 too harsh), but the wrapped if-guard is not the pattern's site shape, and it guards a parameter, not a receiver (blind 2 too generous). Final 1: partial/incidental match, consistent with the grade-1 partial matches in this query (AssetStateFromContext, NewAssetRegistry)."
         }
       ]
     },
@@ -231,5 +241,17 @@
         }
       ]
     }
-  ]
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "stats": {
+      "threshold_agreement": 83.3,
+      "exact_agreement": 93.8,
+      "quadratic_weighted_kappa": 0.899,
+      "threshold_disagreements": 5,
+      "judged_units_per_query": 45
+    },
+    "reconciled_disagreements": 5,
+    "reconciliation_path": "blind/reconciliation-go-inventory-audit-v1.json"
+  }
 }

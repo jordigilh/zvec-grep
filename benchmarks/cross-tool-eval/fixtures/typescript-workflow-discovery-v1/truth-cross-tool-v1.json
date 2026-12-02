@@ -2,7 +2,7 @@
   "schema_version": 1,
   "suite_id": "cross-tool-typescript-workflow-discovery",
   "fixture_id": "typescript-workflow-discovery-v1",
-  "judgment_status": "draft",
+  "judgment_status": "adjudicated",
   "description": "Cross-tool query suite (categories a and b) for the TypeScript workflow-discovery fixture, mirroring the Go/Java intents in TypeScript idioms. Judgments are source-authored drafts pending M2 pooling and blind adjudication; category (a) judgments follow the uniform text-containment criterion over the manifest's 1-based line spans (grade 3 = declaration/core site, 2 = same-file defining usage, 1 = qualifier-only or incidental occurrence). Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
   "queries": [
     {
@@ -111,8 +111,8 @@
         },
         {
           "unit_id": "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
-          "grade": 2,
-          "rationale": "Narrows with a predicate callback but via .find(...), not .filter — the findFirst analog."
+          "grade": 1,
+          "rationale": "Adjudicated: narrows with a predicate callback but via .find(...), not .filter (catalog.ts:21) — the findFirst analog, recorded as an honest near-miss rather than a pipeline site."
         }
       ]
     },
@@ -154,23 +154,23 @@
         },
         {
           "unit_id": "selection/validator.ts::WorkflowValidator",
-          "grade": 1,
-          "rationale": "Holds a field of the type; qualifier-only reference via the type-only import."
+          "grade": 2,
+          "rationale": "Adjudicated: field 'workflowState: WorkflowState | undefined' (validator.ts:6) is a verbatim in-span typed use of the exact name — not qualifier-only."
         },
         {
           "unit_id": "selection/validator.ts::WorkflowValidator.setWorkflowState",
-          "grade": 1,
-          "rationale": "Accepts the type as a parameter; qualifier-only reference."
+          "grade": 2,
+          "rationale": "Adjudicated: parameter 'state: WorkflowState' (validator.ts:10) is a verbatim in-span typed use of the exact name."
         },
         {
           "unit_id": "tools/workflows.ts::listWorkflows",
-          "grade": 1,
-          "rationale": "Accepts the type as a parameter; qualifier-only reference."
+          "grade": 2,
+          "rationale": "Adjudicated: parameter 'state: WorkflowState' (workflows.ts:14) is a verbatim in-span typed use of the exact name."
         },
         {
           "unit_id": "tools/workflows.ts::recordDiscoveredWorkflows",
-          "grade": 1,
-          "rationale": "Accepts the type as a parameter; qualifier-only reference."
+          "grade": 2,
+          "rationale": "Adjudicated: parameter 'state: WorkflowState' (workflows.ts:20) is a verbatim in-span typed use of the exact name."
         }
       ]
     },
@@ -199,6 +199,16 @@
           "unit_id": "tools/workflows.ts::lookupDiscoveredParameters",
           "grade": 3,
           "rationale": "Only unit containing the quoted literal, in the ternary assigning the source tag."
+        },
+        {
+          "unit_id": "tools/workflows.ts::DiscoveryResult",
+          "grade": 1,
+          "rationale": "Adjudicated (R3 consistency): the query is the quoted literal \"recommended\"; workflows.ts:5 declares the field name 'recommended' without quotes — same word, different concept, incidental occurrence."
+        },
+        {
+          "unit_id": "tools/workflows.ts::isWorkflowInDiscoveryResult",
+          "grade": 1,
+          "rationale": "Adjudicated (R3 consistency): workflows.ts:28 reads 'result.recommended' — bare-identifier occurrence of the same word, not the quoted tag."
         }
       ]
     },
@@ -231,5 +241,18 @@
         }
       ]
     }
-  ]
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "report": {
+      "judged_units_per_query": 33,
+      "queries": 9,
+      "threshold_agreement": 70.4,
+      "exact_agreement": 93.6,
+      "quadratic_weighted_kappa": 0.917,
+      "threshold_disagreements": 8
+    },
+    "reconciled_disagreements": 8,
+    "reconciliation": "blind/reconciliation-typescript-workflow-discovery-v1.json"
+  }
 }

@@ -1,0 +1,85 @@
+{
+  "fixture_id": "java-workflow-discovery-v1",
+  "grader": "blind-1",
+  "source_report": "report-java-workflow-discovery-v1.json",
+  "rules_applied": {
+    "R1": "Qualifier-only references (draft 1 vs blind 2, all on exact-state-type-name): the README policy grades qualifier-only or incidental occurrences 1. Java methods carry no receiver names, so the check is the unit's own span only: in all four units the type name appears solely in type position (field type at selection/WorkflowValidator.java:16; parameter types at selection/WorkflowValidator.java:22, tools/Workflows.java:25 and tools/Workflows.java:32-33) qualifying a variable the unit is about, never as a substantive use of the type. Contrast discovery/WorkflowState.java:32-34 (stateFromContext, agreed 2), which constructs, matches, and returns the type. Per-query rule for exact-state-type-name: declaration 3, substantive use (construct/match/return) 2, type-position-only occurrence 1. Final 1 for all four; draft upheld.",
+    "R2": "Declaring containers (draft 2 vs blind 0/1): per the README container rule, containers that add a declaration-level relation — they declare the guarded fields, the key type, the exception type, the central type — grade 2; mere span nesting is not judged. Applied to discovery/WorkflowState.java::WorkflowState (declares the WorkflowState type the fallback constructs, discovery/WorkflowState.java:17; declares the guarded shared set ids, discovery/WorkflowState.java:18) and selection/WorkflowValidator.java::ValidationException (declares the RuntimeException raised on selection-policy failure, selection/WorkflowValidator.java:7). Final 2 for all three.",
+    "R3": "Indirect exercisers (draft 0 vs blind 2): no instance of this class survived to a final grade — the one draft-0/blind-2 disagreement (throw-on-policy-failure / ValidationException) is a declaring container and was resolved under R2 instead. Recorded per-query rule for throw-on-policy-failure, for completeness: a unit that only delegates to or catches from a throwing unit, without a throw of its own, grades at most 1 (consistent with the blind grades for WorkflowRunner.run, RetryPolicy.selectWithRetry, WorkflowValidator.isAllowed). The grader's 'recommended'-literal note is affirmed as policy: for exact-recommended-source-tag the query is the quoted literal \"recommended\", so quoted-literal containment decides, and unquoted identifier uses (the DiscoveryResult.recommended component and its accessor) are grade 1 at most — this matched both arms already (100% agreement, no change).",
+    "R4": "Multi-site no-sole-site: no instance — every structural query in this fixture has a sole grade-3 site (instanceof-ternary at discovery/WorkflowState.java:34, guarded insertion at discovery/WorkflowState.java:22-23, filter-toList at discovery/DiscoveryFilters.java:34-38), so no symmetric multi-site grading arose.",
+    "policy-structural-site": "stream-filter-tolist / WorkflowCatalog.getWorkflow (draft 2 vs blind 1): the README requires a structural query's pattern site in the unit's own span. catalog/WorkflowCatalog.java:44-46 filters a stream but collects with findFirst, not toList — the filter-to-list site is absent, making the unit a near-miss with only half the pattern, not an exerciser of it. Final 1; blind upheld."
+  },
+  "disagreements": [
+    {
+      "query_id": "instanceof-ternary-fallback",
+      "unit_id": "discovery/WorkflowState.java::WorkflowState",
+      "draft": 2,
+      "blind": 1,
+      "final": 2,
+      "rationale": "R2 (declaring container). discovery/WorkflowState.java:17 — the class unit is the declaration of the WorkflowState type the fallback's else-branch constructs (discovery/WorkflowState.java:34). A declaration-level relation, not mere span nesting. Draft upheld; the blind grade treated only the enclosing-of-pattern view."
+    },
+    {
+      "query_id": "throw-on-policy-failure",
+      "unit_id": "selection/WorkflowValidator.java::ValidationException",
+      "draft": 0,
+      "blind": 2,
+      "final": 2,
+      "rationale": "R2 (declaring container). selection/WorkflowValidator.java:7 — declares the RuntimeException that validate throws when the selection policy fails (selection/WorkflowValidator.java:33-36). The draft omitted the exception-type declaration entirely; blind upheld."
+    },
+    {
+      "query_id": "stream-filter-tolist",
+      "unit_id": "catalog/WorkflowCatalog.java::WorkflowCatalog.getWorkflow",
+      "draft": 2,
+      "blind": 1,
+      "final": 1,
+      "rationale": "Documented structural-site policy. catalog/WorkflowCatalog.java:44-46 — stream().filter(...).findFirst(): filters a stream but never collects to a list, so the queried pattern site (filter collected to a list) is not in the unit's span. Near-miss with half the pattern; grade 1 with an honest rationale, consistent with the draft's own factual finding. Blind upheld."
+    },
+    {
+      "query_id": "guarded-set-insertion",
+      "unit_id": "discovery/WorkflowState.java::WorkflowState",
+      "draft": 2,
+      "blind": 1,
+      "final": 2,
+      "rationale": "R2 (declaring container). discovery/WorkflowState.java:18 — the class declares the shared insertion-ordered LinkedHashSet (ids) that the guarded add (lines 22-23) inserts into. Declaration-level relation on the guarded field. Draft upheld."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "selection/WorkflowValidator.java::WorkflowValidator",
+      "draft": 1,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R1 (qualifier-only reference). selection/WorkflowValidator.java:16 — 'WorkflowState' appears in the class's own span only as the type of the private field workflowState; a type-position occurrence qualifying a field, not a substantive use of the type. Policy grades it 1. Draft upheld."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "selection/WorkflowValidator.java::WorkflowValidator.setWorkflowState",
+      "draft": 1,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R1 (qualifier-only reference). selection/WorkflowValidator.java:22-24 — 'WorkflowState' appears only as the parameter type in the signature; the body uses the parameter, not the type. Java methods carry no receiver names, and the own-span check shows no substantive use of the type. Policy grades it 1. Draft upheld."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "tools/Workflows.java::Workflows.listWorkflows",
+      "draft": 1,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R1 (qualifier-only reference). tools/Workflows.java:25-28 — 'WorkflowState' appears only as the parameter type of catalog.listWorkflows' state argument; the body passes it through to recordDiscoveredWorkflows without a substantive use of the type itself. Policy grades it 1. Draft upheld."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "tools/Workflows.java::Workflows.recordDiscoveredWorkflows",
+      "draft": 1,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R1 (qualifier-only reference). tools/Workflows.java:32-34 — 'WorkflowState' appears only as the parameter type in the signature; the body calls state.add on the value (an identifier use, not the type name). Policy grades it 1. Draft upheld."
+    }
+  ],
+  "summary": {
+    "total_disagreements": 8,
+    "resolved_to_draft": 6,
+    "resolved_to_blind": 2,
+    "both_wrong": 0,
+    "notes": "No both-wrong cases: every final grade matches at least one arm. Draft-vs-final agreement 6/8 (75%); blind-vs-final 2/8. Two grades changed in the truth (getWorkflow 2->1; ValidationException added at 2); six finals confirmed existing draft grades."
+  }
+}
