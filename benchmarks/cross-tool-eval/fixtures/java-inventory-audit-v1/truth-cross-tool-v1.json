@@ -12,8 +12,16 @@
       "intent": "Insertions into the shared scan-state set guarded by a null and blank check.",
       "query": "set insertions guarded by null and blank checks",
       "judgments": [
-        {"unit_id": "inventory/ScanState.java::ScanState.add", "grade": 3, "rationale": "if (assetId != null && !assetId.isBlank()) guards ids.add(assetId) inside the loop."},
-        {"unit_id": "inventory/ScanState.java::ScanState", "grade": 2, "rationale": "Declares the insertion-ordered ids set that the guarded insertion mutates."}
+        {
+          "unit_id": "inventory/ScanState.java::ScanState.add",
+          "grade": 3,
+          "rationale": "if (assetId != null && !assetId.isBlank()) guards ids.add(assetId) inside the loop."
+        },
+        {
+          "unit_id": "inventory/ScanState.java::ScanState",
+          "grade": 2,
+          "rationale": "Declares the insertion-ordered ids set that the guarded insertion mutates."
+        }
       ]
     },
     {
@@ -23,8 +31,16 @@
       "intent": "Accessors that pull a typed state object out of a context map with a fresh-instance fallback.",
       "query": "accessors that read a typed state object from a context map, constructing a fresh one when absent",
       "judgments": [
-        {"unit_id": "inventory/ScanState.java::ScanState.stateFromContext", "grade": 3, "rationale": "context.get(\"scanState\") followed by state instanceof ScanState existing ? existing : new ScanState()."},
-        {"unit_id": "inventory/ScanState.java::ScanState", "grade": 2, "rationale": "Declares the type the fallback constructs."}
+        {
+          "unit_id": "inventory/ScanState.java::ScanState.stateFromContext",
+          "grade": 3,
+          "rationale": "context.get(\"scanState\") followed by state instanceof ScanState existing ? existing : new ScanState()."
+        },
+        {
+          "unit_id": "inventory/ScanState.java::ScanState",
+          "grade": 2,
+          "rationale": "Declares the type the fallback constructs."
+        }
       ]
     },
     {
@@ -34,10 +50,26 @@
       "intent": "Methods that throw a runtime exception when enforcement or a lookup fails.",
       "query": "throw statements raising runtime exceptions on failure",
       "judgments": [
-        {"unit_id": "permissions/Enforcer.java::Enforcer.requirePermission", "grade": 3, "rationale": "throw new AccessDenied(permission) when checkAccess fails."},
-        {"unit_id": "tools/Assets.java::Assets.authorizeAccess", "grade": 3, "rationale": "throw new IllegalArgumentException(\"asset not in current scan result\")."},
-        {"unit_id": "tools/Assets.java::Assets.handleSelectAsset", "grade": 3, "rationale": "throw new IllegalStateException(\"asset not covered by audit ledger\") plus orElseThrow(() -> new IllegalArgumentException(\"unknown asset: \" + assetId))."},
-        {"unit_id": "permissions/Enforcer.java::Enforcer.AccessDenied", "grade": 2, "rationale": "Declares the RuntimeException subclass the enforcement throw constructs."}
+        {
+          "unit_id": "permissions/Enforcer.java::Enforcer.requirePermission",
+          "grade": 3,
+          "rationale": "throw new AccessDenied(permission) when checkAccess fails."
+        },
+        {
+          "unit_id": "tools/Assets.java::Assets.authorizeAccess",
+          "grade": 3,
+          "rationale": "throw new IllegalArgumentException(\"asset not in current scan result\")."
+        },
+        {
+          "unit_id": "tools/Assets.java::Assets.handleSelectAsset",
+          "grade": 3,
+          "rationale": "throw new IllegalStateException(\"asset not covered by audit ledger\") plus orElseThrow(() -> new IllegalArgumentException(\"unknown asset: \" + assetId))."
+        },
+        {
+          "unit_id": "permissions/Enforcer.java::Enforcer.AccessDenied",
+          "grade": 2,
+          "rationale": "Declares the RuntimeException subclass the enforcement throw constructs."
+        }
       ]
     },
     {
@@ -47,9 +79,21 @@
       "intent": "Stream pipelines that filter out non-matching assets before collecting results.",
       "query": "stream pipelines with filter collected to a list or optional",
       "judgments": [
-        {"unit_id": "inventory/AssetRegistry.java::AssetRegistry.getAsset", "grade": 3, "rationale": "assets.stream().filter(asset -> asset.assetId().equals(assetId)).findFirst()."},
-        {"unit_id": "inventory/ScanFilters.java::ScanFilters.applyTagFilters", "grade": 3, "rationale": "assets.stream().filter(asset -> ...allMatch...).toList()."},
-        {"unit_id": "audit/AuditLedger.java::AuditLedger.entries", "grade": 3, "rationale": "entries.stream().filter(entry -> entry.assetId().equals(assetId)).toList()."}
+        {
+          "unit_id": "inventory/AssetRegistry.java::AssetRegistry.getAsset",
+          "grade": 3,
+          "rationale": "assets.stream().filter(asset -> asset.assetId().equals(assetId)).findFirst()."
+        },
+        {
+          "unit_id": "inventory/ScanFilters.java::ScanFilters.applyTagFilters",
+          "grade": 3,
+          "rationale": "assets.stream().filter(asset -> ...allMatch...).toList()."
+        },
+        {
+          "unit_id": "audit/AuditLedger.java::AuditLedger.entries",
+          "grade": 3,
+          "rationale": "entries.stream().filter(entry -> entry.assetId().equals(assetId)).toList()."
+        }
       ]
     },
     {
@@ -59,9 +103,21 @@
       "intent": "Methods that skip work or return early when a value is null.",
       "query": "methods that skip work or return early when a value is null",
       "judgments": [
-        {"unit_id": "tools/Assets.java::Assets.recordScanned", "grade": 3, "rationale": "if (state != null) guards state.add(assetIds); early-return-shaped null guard on a parameter."},
-        {"unit_id": "inventory/ScanState.java::ScanState.add", "grade": 2, "rationale": "Per-element assetId != null guard; combined with the blank check rather than a standalone early return."},
-        {"unit_id": "inventory/ScanFilters.java::Normalize.term", "grade": 2, "rationale": "return value == null ? \"\" : value.strip()...; ternary null fallback rather than an early return."}
+        {
+          "unit_id": "tools/Assets.java::Assets.recordScanned",
+          "grade": 3,
+          "rationale": "if (state != null) guards state.add(assetIds); early-return-shaped null guard on a parameter."
+        },
+        {
+          "unit_id": "inventory/ScanState.java::ScanState.add",
+          "grade": 2,
+          "rationale": "Per-element assetId != null guard; combined with the blank check rather than a standalone early return."
+        },
+        {
+          "unit_id": "inventory/ScanFilters.java::Normalize.term",
+          "grade": 2,
+          "rationale": "return value == null ? \"\" : value.strip()...; ternary null fallback rather than an early return."
+        }
       ]
     },
     {
@@ -71,11 +127,31 @@
       "intent": "Locate the shared scan-state type by its exact name.",
       "query": "ScanState",
       "judgments": [
-        {"unit_id": "inventory/ScanState.java::ScanState", "grade": 3, "rationale": "The class declaration itself."},
-        {"unit_id": "inventory/ScanState.java::ScanState.stateFromContext", "grade": 2, "rationale": "Return type and instanceof type; the name appears twice in the accessor."},
-        {"unit_id": "audit/Review.java::Review.checkAccess", "grade": 1, "rationale": "Local declaration ScanState state = ScanState.stateFromContext(context); consumer in another package."},
-        {"unit_id": "tools/Assets.java::Assets.listAssets", "grade": 1, "rationale": "Accepts the type as a parameter; qualifier-only reference."},
-        {"unit_id": "tools/Assets.java::Assets.recordScanned", "grade": 1, "rationale": "Accepts the type as a parameter; qualifier-only reference."}
+        {
+          "unit_id": "inventory/ScanState.java::ScanState",
+          "grade": 3,
+          "rationale": "The class declaration itself."
+        },
+        {
+          "unit_id": "inventory/ScanState.java::ScanState.stateFromContext",
+          "grade": 2,
+          "rationale": "Return type and instanceof type; the name appears twice in the accessor."
+        },
+        {
+          "unit_id": "audit/Review.java::Review.checkAccess",
+          "grade": 1,
+          "rationale": "Local declaration ScanState state = ScanState.stateFromContext(context); consumer in another package."
+        },
+        {
+          "unit_id": "tools/Assets.java::Assets.listAssets",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter; qualifier-only reference."
+        },
+        {
+          "unit_id": "tools/Assets.java::Assets.recordScanned",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter; qualifier-only reference."
+        }
       ]
     },
     {
@@ -85,7 +161,11 @@
       "intent": "Find the fail-closed enforcement error message.",
       "query": "permission not granted",
       "judgments": [
-        {"unit_id": "permissions/Enforcer.java::Enforcer.AccessDenied", "grade": 3, "rationale": "Only unit whose source contains the message text: super(\"permission not granted: \" + permission)."}
+        {
+          "unit_id": "permissions/Enforcer.java::Enforcer.AccessDenied",
+          "grade": 3,
+          "rationale": "Only unit whose source contains the message text: super(\"permission not granted: \" + permission)."
+        }
       ]
     },
     {
@@ -95,7 +175,11 @@
       "intent": "Find where the audit-write permission is enforced before appending a ledger entry.",
       "query": "\"audit:write\"",
       "judgments": [
-        {"unit_id": "audit/AuditLedger.java::AuditLedger.append", "grade": 3, "rationale": "Enforces audit:write via requirePermission before appending; only unit containing the literal."}
+        {
+          "unit_id": "audit/AuditLedger.java::AuditLedger.append",
+          "grade": 3,
+          "rationale": "Enforces audit:write via requirePermission before appending; only unit containing the literal."
+        }
       ]
     },
     {
@@ -105,7 +189,11 @@
       "intent": "Find the context-map key and its users.",
       "query": "scanState",
       "judgments": [
-        {"unit_id": "inventory/ScanState.java::ScanState.stateFromContext", "grade": 3, "rationale": "Reads the key via context.get(\"scanState\"); only unit containing the key literal."}
+        {
+          "unit_id": "inventory/ScanState.java::ScanState.stateFromContext",
+          "grade": 3,
+          "rationale": "Reads the key via context.get(\"scanState\"); only unit containing the key literal."
+        }
       ]
     }
   ]
