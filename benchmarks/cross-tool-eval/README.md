@@ -1,5 +1,20 @@
 # Cross-tool evaluation workspace (issue #116, M1)
 
+## Grading policy (draft truths, pre-M2)
+
+Judgments follow one uniform criterion across all fixtures:
+
+- A unit is judged for an exact-text/regex query when the query text appears
+  in the unit's own span. Qualifier-only or incidental occurrences are
+  graded 1 with an honest rationale.
+- A unit is judged for a structural query when its span contains the
+  pattern's site; enclosing container units are graded only when they add a
+  declaration-level relation (they declare the guarded fields, the key type,
+  the exception type). Mere span nesting — the text appearing in a container
+  only through a nested unit — is NOT judged.
+- Grade 3 requires a declaration-level or sole-site justification.
+
+
 Working area for the zvec-grep vs ast-grep evaluation defined in
 [jordigilh/zvec-grep#116](https://github.com/jordigilh/zvec-grep/issues/116),
 executed against the
@@ -26,6 +41,11 @@ Layout:
   of the M3 CI lane, which owns this tree's hash pinning. The guard must
   exclude `provenance.host` (or pin generation to one host) so the artifact
   stays byte-comparable across the macOS dev box and the linux CI runner.
+- Pool provenance `sources` lists the pooling arms (ast-grep + zvec default
+  + best-per-language per the #116 amendment); model2vec candidate files are
+  scored but not pooled. Because manifest units are always pooled in, every
+  pool is the full unit universe and the source list is informational — no
+  arm's recall is capped by the pooling pair choice.
 
 The `(c)` semantic lane reuses the existing adjudicated qrels in
 `benchmarks/quality-lanes/fixtures/*/qrels.json` unchanged.
