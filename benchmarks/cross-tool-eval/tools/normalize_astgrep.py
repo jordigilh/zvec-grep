@@ -40,15 +40,21 @@ DECL_PATTERNS = [
 def run_astgrep(binary, root, pattern, lang):
     """Run `ast-grep run` with --json and return parsed matches.
 
-    ast-grep run uses grep exit semantics: 1 means no matches (with valid
-    empty JSON on stdout), not failure. Any other nonzero code, or output
-    that does not parse as JSON, is an error.
+    Exit-code semantics in 0.51.3 are inconsistent across failure modes:
+    a populated root with no matches exits 0 with [], an empty root exits
+    1 with [], and genuine errors (e.g. nonexistent path) ALSO exit 1
+    with [] and the error only on stderr. So: the root must exist, and
+    rc==1 is accepted only when stderr carries no ERROR line.
     """
+    root_path = Path(root)
+    if not root_path.is_dir():
+        sys.exit(f"ast-grep scan root {root!r} is not a directory")
     proc = subprocess.run(
         [binary, "run", "--json", "--pattern", pattern, "--lang", lang, str(root)],
         capture_output=True, text=True,
     )
-    if proc.returncode not in (0, 1):
+    has_error = any(l.startswith("ERROR") for l in proc.stderr.splitlines())
+    if proc.returncode not in (0, 1) or has_error:
         sys.exit(f"ast-grep failed (pattern {pattern!r}): {proc.stderr}")
     try:
         return json.loads(proc.stdout)
@@ -132,7 +138,14 @@ def build_unit_index(binary, root, manifest, lang):
 
 
 def map_line(index_for_path, start_line, end_line):
-    """Innermost declaration whose line span contains the match, or None."""
+    """Innermost declaration whose line span contains the match, or None.
+
+    Tie policy: when two spans have identical size and both contain the
+    match, the first in index order wins (manifest order for span-based
+    indexes, pattern order for decl-pattern indexes). No current fixture
+    has equal-size overlapping spans; if one appears, this policy is the
+    documented behavior.
+    """
     best = None
     for (dstart, dend, unit_id) in index_for_path:
         if dstart <= start_line and end_line <= dend:
