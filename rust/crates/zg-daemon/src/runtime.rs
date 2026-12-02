@@ -123,19 +123,30 @@ fn mcp_server(
             ..zg_engine::config::DaemonLogOptions::default()
         }
     });
-    if !log_options.requests {
-        return (server, None);
-    }
-    match crate::request_log::RequestLog::open(&config.home, log_options) {
-        Ok(request_log) => {
-            let request_log: Arc<crate::request_log::RequestLog> = Arc::new(request_log);
-            let recorder: Arc<dyn zg_transport_mcp::RequestRecorder> =
-                Arc::clone(&request_log) as Arc<dyn zg_transport_mcp::RequestRecorder>;
-            (server.with_request_recorder(recorder), Some(request_log))
+    let opened = crate::request_log::RequestLog::open(&config.home, log_options);
+    if log_options.requests {
+        match opened {
+            Ok(request_log) => {
+                let request_log: Arc<crate::request_log::RequestLog> = Arc::new(request_log);
+                let recorder: Arc<dyn zg_transport_mcp::RequestRecorder> =
+                    Arc::clone(&request_log) as Arc<dyn zg_transport_mcp::RequestRecorder>;
+                (server.with_request_recorder(recorder), Some(request_log))
+            }
+            Err(error) => {
+                warn!(%error, "daemon request log unavailable; tool calls are not recorded");
+                (server, None)
+            }
         }
-        Err(error) => {
-            warn!(%error, "daemon request log unavailable; tool calls are not recorded");
-            (server, None)
+    } else {
+        // Recording is off, but an existing requests.log from an earlier run
+        // still holds clear-text records: open it for maintenance only (no
+        // recorder installed) so the age window keeps expiring them.
+        match opened {
+            Ok(request_log) => (server, Some(Arc::new(request_log))),
+            Err(error) => {
+                warn!(%error, "daemon request log unavailable for maintenance");
+                (server, None)
+            }
         }
     }
 }

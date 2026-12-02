@@ -306,6 +306,15 @@ impl LogFile {
         }
         let mut outcome = RecordOutcome::ok();
         let now = SystemTime::now();
+        // An empty file has no records to expire, and its accumulation
+        // clock may be stale (a rotation that left it empty, or a stale
+        // sidecar): the clock restarts when the first record lands, so a
+        // fresh record in an empty file is never rotated out by a stale
+        // clock. A non-empty aged file still rotates below.
+        if self.bytes == 0 {
+            self.active_since = now;
+            let _ = write_since(&self.path, now);
+        }
         // Records are expired by accumulation age, not by the last write: a
         // file that has been receiving small daily writes would refresh its
         // mtime forever and keep its oldest records indefinitely. The check
@@ -384,14 +393,17 @@ impl LogFile {
     }
 
     /// Restores a clean record boundary after a partial write that could
-    /// not be truncated: try the truncation again, then rotate the corrupt
-    /// file aside. Recovery success clears the corrupt state; failure is
-    /// returned so the caller rejects the append.
+    /// not be truncated: try the truncation again (only when the file is
+    /// longer than the boundary — extending a shorter file with zero bytes
+    /// would corrupt the JSONL), then rotate the corrupt file aside.
+    /// Recovery success clears the corrupt state; failure is returned so
+    /// the caller rejects the append.
     fn recover(&mut self, boundary: u64) -> io::Result<()> {
-        let recovered = self
-            .file
-            .as_ref()
-            .is_some_and(|file| file.set_len(boundary).is_ok());
+        let recovered = self.file.as_ref().is_some_and(|file| {
+            file.metadata()
+                .is_ok_and(|metadata| metadata.len() > boundary)
+                && file.set_len(boundary).is_ok()
+        });
         if recovered {
             self.bytes = boundary;
             self.corrupt_boundary = None;
@@ -496,7 +508,12 @@ impl LogFile {
         });
         // The fresh active file starts a new accumulation clock; the sidecar
         // write above persists it (its failure rides the warning channel).
+        // A successful rotation also clears any corrupt boundary: the
+        // corrupt file has been moved aside and the fresh active is clean.
         self.active_since = now;
+        if rotation.is_ok() && reopened.is_ok() {
+            self.corrupt_boundary = None;
+        }
         (rotation.and(reopened), prune_warning)
     }
 }
@@ -1118,6 +1135,85 @@ mod tests {
         );
     }
 
+    /// The non-divisible rotation case: records that do not evenly divide
+    /// `max_bytes` (5-byte records against a 12-byte limit) still never let
+    /// a file exceed the limit — the pre-write rotation fires when the
+    /// incoming record would cross it, mid-file.
+    #[test]
+    fn a_non_divisible_record_still_never_exceeds_the_size_limit() {
+        let home = tempfile::tempdir().expect("home");
+        let log = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 12,
+                keep: 2,
+                debug: false,
+                max_age: Duration::from_hours(24 * 30),
+                requests: true,
+            },
+        )
+        .expect("log");
+        for index in 0..5 {
+            write(&log, &format!("{index:04}\n")); // 5 bytes each; 12/5 is not integral
+        }
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        let active = fs::read(&path).expect("active log");
+        assert!(
+            active.len() <= 12,
+            "the active file must never exceed max_bytes: {} bytes",
+            active.len()
+        );
+        for index in 1..=2 {
+            if let Ok(backup) = fs::read(backup_path(&path, index)) {
+                assert!(
+                    backup.len() <= 12,
+                    "backup {index} must never exceed max_bytes: {} bytes",
+                    backup.len()
+                );
+            }
+        }
+    }
+
+    /// The first record landing in an empty file restarts the accumulation
+    /// clock: a stale clock (from the rotation that left the file empty, or
+    /// a stale sidecar) must not rotate a seconds-old record out on the
+    /// next append — the weekend-gap-with-short-window case.
+    #[test]
+    fn a_first_record_into_an_empty_file_is_not_expired_by_a_stale_clock() {
+        let home = tempfile::tempdir().expect("home");
+        let log = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24),
+                requests: true,
+            },
+        )
+        .expect("log");
+        // The empty active file carries a stale clock (a rotation left it
+        // empty "40 days ago" via the sidecar).
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        write_since(&path, SystemTime::now() - Duration::from_hours(24 * 40)).expect("stale clock");
+        log.0.lock().expect("log lock").active_since =
+            SystemTime::now() - Duration::from_hours(24 * 40);
+        write(&log, "fresh record\n");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "fresh record\n",
+            "the first record into an empty file restarts the clock and is kept"
+        );
+        // The second write also lands normally (the clock is now fresh).
+        write(&log, "second record\n");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "fresh record\nsecond record\n"
+        );
+    }
+
     /// Append-independent expiry: an idle active file past the window is
     /// rotated out by `maintain`, without any append arriving. The aged
     /// clock is set in memory (the sidecar path is covered by the restart
@@ -1258,12 +1354,10 @@ mod tests {
         // CodeRabbit's major: a small daily write refreshes the file's mtime
         // forever, so an inactivity window never fires and the first record
         // survives indefinitely. The accumulation clock does not refresh on
-        // writes: opened with a clock 50 days in the past (an empty file
-        // starts accumulating "then"), the first record lands, and the
-        // second write — even though the file's mtime is seconds old —
-        // rotates the file out because it has been accumulating for longer
-        // than the 30-day window.
-        let past = SystemTime::now() - Duration::from_hours(24 * 50);
+        // writes: seed a NON-EMPTY file (the first record into an empty file
+        // legitimately restarts the clock), age its accumulation clock past
+        // the 30-day window, and the next write — even though the file's
+        // mtime is seconds old — rotates the file out.
         let log = RollingLog::open_at(
             &path,
             DaemonLogOptions {
@@ -1273,7 +1367,7 @@ mod tests {
                 max_age: Duration::from_hours(24 * 30),
                 requests: true,
             },
-            past,
+            SystemTime::now(),
         )
         .expect("log");
         write(&log, "record 1\n");
@@ -1282,6 +1376,10 @@ mod tests {
             "record 1\n",
             "the first record lands in the empty file"
         );
+        // Age the accumulation clock past the window, as 30+ days of small
+        // daily writes would.
+        log.0.lock().expect("log lock").active_since =
+            SystemTime::now() - Duration::from_hours(24 * 50);
         write(&log, "record 2\n");
         // The accumulation age (50 days) exceeds the window even though the
         // file's mtime is fresh: the file rotates out, the backup is stamped

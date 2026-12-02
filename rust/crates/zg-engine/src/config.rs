@@ -245,6 +245,10 @@ fn parse_log(fields: &Map<String, Value>) -> Result<Option<Value>, EngineError> 
         &["maxBytes", "keep", "level", "maxAgeDays", "requests"],
         "log",
     )?;
+    // The combined budget is enforced at RUNTIME (daemon_log_options_from
+    // clamps the effective limits with a warning), not here: a config that
+    // predates the budget must not stop search, indexing, or config writes
+    // from loading. parse_log only validates the individual fields.
     let mut parsed = Map::new();
     for (name, minimum) in [("maxBytes", 1_u64), ("keep", 0)] {
         if let Some(value) = fields.get(name) {
@@ -252,25 +256,6 @@ fn parse_log(fields: &Map<String, Value>) -> Result<Option<Value>, EngineError> 
                 .ok_or_else(|| invalid_field(&format!("log.{name}")))?;
             parsed.insert(name.to_owned(), json!(number));
         }
-    }
-    // The daemon keeps two logs (server and request), each with `keep`
-    // backups plus the active file, and the combined footprint is capped at
-    // 300 MB (issue #114): the per-log budget is 150 MB. `checked_mul`
-    // guards the product of two independently large values.
-    let max_bytes = parsed
-        .get("maxBytes")
-        .and_then(Value::as_u64)
-        .unwrap_or(10 * 1024 * 1024);
-    let keep = parsed.get("keep").and_then(Value::as_u64).unwrap_or(5);
-    if max_bytes
-        .checked_mul(keep.saturating_add(1))
-        .is_none_or(|budget| budget > 150 * 1024 * 1024)
-    {
-        return Err(EngineError::invalid_argument(
-            "Invalid global config field: log.maxBytes and log.keep together exceed the \
-             150 MB per-log budget (the daemon keeps two logs under a 300 MB cap); \
-             reduce maxBytes or keep",
-        ));
     }
     if let Some(value) = fields.get("maxAgeDays") {
         // Capped far below the generic JSON-safe maximum: the value becomes
@@ -413,11 +398,28 @@ pub fn daemon_log_options() -> Result<DaemonLogOptions, EngineError> {
 }
 
 /// Parses the daemon logging settings from an already-read configuration.
+/// The combined 300 MB budget is enforced HERE (not at config load, so a
+/// pre-existing configuration never blocks unrelated commands): limits
+/// beyond the 150 MB per-log budget are clamped down to it.
 fn daemon_log_options_from(config: &Value) -> DaemonLogOptions {
     let log = &config["log"];
+    let mut max_bytes = log["maxBytes"].as_u64().unwrap_or(10 * 1024 * 1024);
+    let keep = log["keep"].as_u64().unwrap_or(5);
+    // Two logs (server and request), each with `keep` backups plus the
+    // active file, under a combined 300 MB cap: the per-log budget is
+    // 150 MB. Clamp max_bytes down rather than rejecting the
+    // configuration — a high `keep` that predates the budget must not
+    // stop search or indexing from loading the config at all.
+    let budget: u64 = 150 * 1024 * 1024;
+    if let Some(files) = keep.checked_add(1)
+        && let Some(current) = max_bytes.checked_mul(files)
+        && current > budget
+    {
+        max_bytes = budget / files;
+    }
     DaemonLogOptions {
-        max_bytes: log["maxBytes"].as_u64().unwrap_or(10 * 1024 * 1024),
-        keep: log["keep"].as_u64().unwrap_or(5),
+        max_bytes,
+        keep,
         debug: log["level"] == "debug",
         max_age: log["maxAgeDays"]
             .as_u64()
@@ -910,12 +912,6 @@ mod tests {
             json!({"maxAgeDays": "30"}),
             json!({"maxAgeDays": 36_501}),
             json!({"requests": "yes"}),
-            // The combined 300 MB cap: two logs × (keep + 1) files ×
-            // maxBytes must stay within 150 MB per log.
-            json!({"maxBytes": 157_286_401, "keep": 0}),
-            json!({"maxBytes": 1024, "keep": 153_600}),
-            // A keep-only raise mixes with the default maxBytes.
-            json!({"keep": 100}),
         ] {
             fs::write(
                 &path,
@@ -924,6 +920,11 @@ mod tests {
             .expect("configuration");
             assert!(read_at(&path).is_err());
         }
+        // A configuration beyond the combined budget still LOADS (a high
+        // keep must not block search or indexing); the budget is enforced
+        // by clamping in daemon_log_options_from, not by rejection here.
+        fs::write(&path, br#"{"version":1,"log":{"keep":100}}"#).expect("configuration");
+        assert!(read_at(&path).is_ok());
         fs::write(
             &path,
             br#"{"version":1,"log":{"maxBytes":157286400,"keep":0,"level":"debug","maxAgeDays":7,"requests":false}}"#,
@@ -960,6 +961,32 @@ mod tests {
         let options = daemon_log_options_from(&read_at(&path).expect("configuration"));
         assert_eq!(options.max_age.as_secs(), 604_800);
         assert!(!options.requests);
+    }
+
+    #[test]
+    fn daemon_log_options_clamp_the_combined_budget_instead_of_rejecting() {
+        let directory = tempfile::tempdir().expect("config directory");
+        let path = directory.path().join("config.json");
+        // A high keep that predates the budget: the config loads (search and
+        // indexing are unaffected) and the effective max_bytes is clamped so
+        // keep x (max_bytes + 1) stays within the 150 MB per-log budget.
+        fs::write(&path, br#"{"version":1,"log":{"keep":100}}"#).expect("configuration");
+        let options = daemon_log_options_from(&read_at(&path).expect("configuration"));
+        assert_eq!(options.keep, 100);
+        assert!(
+            options.max_bytes <= 150 * 1024 * 1024 / 101,
+            "clamped max_bytes {} must keep the per-log budget",
+            options.max_bytes
+        );
+        // A moderate keep with a large max_bytes is clamped the same way.
+        fs::write(
+            &path,
+            br#"{"version":1,"log":{"maxBytes":157286401,"keep":0}}"#,
+        )
+        .expect("configuration");
+        let options = daemon_log_options_from(&read_at(&path).expect("configuration"));
+        assert_eq!(options.max_bytes, 150 * 1024 * 1024);
+        assert_eq!(options.keep, 0);
     }
 
     #[test]

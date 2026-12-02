@@ -284,7 +284,8 @@ Configure logging in `~/.zvec-grep/config.json`, preserving your other settings:
 integer and counts backups in addition to the active file. `maxBytes` and
 `keep` together must stay within a 150 MB per-log budget — the daemon keeps
 two logs under a 300 MB configured budget, subject to the
-oversized-record exception below. Setting `keep` to
+oversized-record exception below; configurations beyond the budget are
+clamped at load rather than rejected. Setting `keep` to
 `0` removes the temporary backup after rotation completes. `maxAgeDays` must
 be an integer from 1 to 36_500 (a century) and bounds how long any log file —
 `server.log` or `requests.log` — may accumulate records before it is rotated
@@ -313,7 +314,11 @@ silently). The rotated backup is stamped with the file's accumulation start
 and is pruned once its oldest record is at least that old — newer records
 in it may be pruned early, the conservative direction for a retention
 window. Expiry does not depend on appends: the daemon runs a maintenance
-pass at half the window, so an idle request log still sheds old records.
+pass at half the window, so an idle request log still sheds old records —
+with up to half a window of scheduling slack beyond `maxAgeDays` (with the
+default 30 days, up to about 15 days; run a tighter `maxAgeDays` when the
+bound must be exact). The pass runs whether or not `requests` is enabled,
+so records from an earlier run still expire when recording is off.
 A file is rotated before an incoming record would push it past `maxBytes`
 and the retained backups stay within a `keep × maxBytes` configured byte
 budget — with the oversized-record exception that the newest backup always
@@ -322,7 +327,9 @@ plus at most one oversized record per log. Under the
 default limits the daemon's whole log footprint (request log plus server
 log, active files plus backups) stays around 120 MB; `maxBytes`/`keep`
 configurations beyond a 150 MB per-log budget (300 MB across the two logs,
-again subject to the oversized-record exception) are rejected.
+again subject to the oversized-record exception) are clamped down to the
+budget at load, not rejected — a log setting never blocks unrelated
+commands.
 
 Only MCP `tools/call` traffic is recorded. CLI commands that talk to the
 same daemon over its HTTP control endpoint (`zg --server context`, `info`,
@@ -357,9 +364,12 @@ Record schema (`schema_version` 1):
 Example queries:
 
 ```sh
-# Top query roots in the last 7 days.
-jq -r 'select(.ts_ms > now*1000 - 7*86400*1000) | select(.root != null) | .root' \
-  ~/.zvec-grep/daemon/logs/requests.log* | sort | uniq -c | sort -rn | head
+# Top query roots in the last 7 days. The find selects the active log and
+# numbered backups only — the bare requests.log* glob would also feed the
+# .since sidecar (a bare integer) to jq and fail.
+find ~/.zvec-grep/daemon/logs -name 'requests.log*' ! -name '*.since' -print0 |
+  xargs -0 jq -r 'select(.ts_ms > now*1000 - 7*86400*1000) | select(.root != null) | .root' |
+  sort | uniq -c | sort -rn | head
 
 # Latency and call counts per tool (sqlite3; jq converts the JSONL to CSV).
 sqlite3 :memory: <<'SQL'
