@@ -91,7 +91,8 @@ def build_line_index(ast_grep, work_root: Path, manifest: dict, lang: str):
             if unit_id is None:
                 continue
             r = m["range"]
-            index.append((path, r["start"]["line"], r["end"]["line"], unit_id))
+            # ast-grep range lines are 0-based; rg output lines are 1-based.
+            index.append((path, r["start"]["line"] + 1, r["end"]["line"] + 1, unit_id))
     return index
 
 
@@ -149,25 +150,27 @@ def main():
     exprs = {e["query_id"]: e for e in arms["expressions"]}
 
     fixture_id = manifest.get("fixture_id", "fixture")
-    run_name = f"{fixture_id}-{args.model_config}"
     with tempfile.TemporaryDirectory(prefix="zvec-arm-") as tmp:
+        # Run-unique workspace name (tempdir suffix) so concurrent runs and
+        # crashed prior runs cannot collide on the registered name.
+        run_name = f"{fixture_id}-{args.model_config}-{Path(tmp).name}"
         work_root = (Path(tmp) / run_name).resolve()
         work_root.mkdir()
         copy_sources(fixture_root, manifest, work_root)
 
-        # Build the index with the pinned model configuration. The workspace
-        # is registered under a run-unique name and dropped afterwards so the
-        # global workspace registry does not accumulate temp entries.
-        idx = subprocess.run(
-            [args.zg, "--index", "--name", run_name,
-             "--embedding", config["model"],
-             "--model-cache", str(model_cache), "--device", config["device"],
-             "--mode", "direct"],
-            cwd=work_root, capture_output=True, text=True)
-        if idx.returncode != 0:
-            sys.exit(f"zg index build failed for config {args.model_config!r}: "
-                     f"{idx.stderr.strip()[:2000]}")
         try:
+            # Build the index with the pinned model configuration. The
+            # workspace is registered under the run-unique name and dropped
+            # afterwards so the registry does not accumulate temp entries.
+            idx = subprocess.run(
+                [args.zg, "--index", "--name", run_name,
+                 "--embedding", config["model"],
+                 "--model-cache", str(model_cache), "--device", config["device"],
+                 "--mode", "direct"],
+                cwd=work_root, capture_output=True, text=True)
+            if idx.returncode != 0:
+                sys.exit(f"zg index build failed for config {args.model_config!r}: "
+                         f"{idx.stderr.strip()[:2000]}")
             line_index = build_line_index(args.ast_grep, work_root, manifest, args.lang)
 
             out = {}
@@ -203,6 +206,7 @@ def main():
                     stdout = run_zg(args.zg, work_root, rg_args, direct=False)
                     units, unmatched_lines = [], []
                     seen = set()
+                    raw_line_hits = 0
                     cur_path = None
                     for line in stdout.splitlines():
                         pm = RG_PATH.match(line)
@@ -211,6 +215,7 @@ def main():
                             cur_path = pm["path"]
                             continue
                         if mm and cur_path is not None:
+                            raw_line_hits += 1
                             lineno = int(mm["line"])
                             unit_id = map_line(line_index, cur_path, lineno)
                             if unit_id is None:
@@ -223,6 +228,7 @@ def main():
                     out[qid] = {
                         "units": sorted(units),
                         "match_count": len(seen),
+                        "raw_match_count": raw_line_hits,
                         "unmatched_count": len(unmatched_lines),
                         "unmatched": unmatched_lines,
                     }
@@ -230,10 +236,14 @@ def main():
                     sys.exit(f"unknown mode {mode!r} for query {qid}")
         finally:
             # Drop runs from the workspace root (cwd identifies it); --name is
-            # an indexing option and cannot combine with --drop.
-            subprocess.run(
+            # an indexing option and cannot combine with --drop. A failed
+            # drop leaks a registry entry, so it must not pass silently.
+            drop = subprocess.run(
                 [args.zg, "--index", "--drop", "--yes"],
                 cwd=work_root, capture_output=True, text=True)
+            if drop.returncode != 0:
+                print(f"warning: workspace drop failed for {run_name}: "
+                      f"{drop.stderr.strip()[:500]}", file=sys.stderr)
 
     provenance = {
         "zg_sha256": zg_sha,
