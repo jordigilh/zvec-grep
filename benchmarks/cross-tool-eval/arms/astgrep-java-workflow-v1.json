@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "arm": "ast-grep",
+  "fixture_id": "java-workflow-discovery-v1",
+  "language": "java",
+  "description": "ast-grep idiom expressions per query. expressible=false entries are lane gaps recorded per the cross-tool evaluation standard. Patterns are ast-grep pattern strings (Java); rules are ast-grep YAML rule bodies run via `ast-grep scan --inline-rules`.",
+  "ast_grep_version": "0.51.3",
+  "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
+  "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+  "invocation": "ast-grep run --json -p <pattern> -l java <root> | ast-grep scan --json --inline-rules <rule> <root>",
+  "expressions": [
+    {
+      "query_id": "record-value-declarations",
+      "expressible": true,
+      "rule": "language: Java\nrule:\n  kind: record_declaration",
+      "note": "Pattern form matches only single-line-bodied records; the record_declaration kind matches all four."
+    },
+    {
+      "query_id": "instanceof-ternary-fallback",
+      "expressible": true,
+      "pattern": "$STATE instanceof $TYPE $VAR ? $A : $B"
+    },
+    {
+      "query_id": "throw-on-policy-failure",
+      "expressible": true,
+      "patterns": ["throw new IllegalStateException($MSG);", "throw new ValidationException();", "throw new IllegalArgumentException($MSG);", "$O.orElseThrow(() -> new IllegalStateException($M))"]
+    },
+    {
+      "query_id": "stream-filter-tolist",
+      "expressible": true,
+      "pattern": "$X.stream().filter($P).toList()"
+    },
+    {
+      "query_id": "guarded-set-insertion",
+      "expressible": true,
+      "pattern": "if ($X != null && !$X.isBlank()) $$$REST"
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "expressible": true,
+      "rule": "language: Java\nrule:\n  any:\n    - kind: identifier\n      regex: \"^WorkflowState$\"\n    - kind: type_identifier\n      regex: \"^WorkflowState$\"",
+      "note": "Whole-identifier matching via kind+regex rules."
+    },
+    {
+      "query_id": "regex-invalid-parameters-error",
+      "expressible": true,
+      "rule": "language: Java\nrule:\n  kind: string_literal\n  regex: workflow parameters",
+      "note": "Regex over string-literal nodes; both rejection messages match."
+    },
+    {
+      "query_id": "exact-recommended-source-tag",
+      "expressible": true,
+      "pattern": "\"recommended\""
+    },
+    {
+      "query_id": "regex-context-key",
+      "expressible": true,
+      "rule": "language: Java\nrule:\n  kind: string_literal\n  regex: \"^\\\"workflowState\\\"$\"",
+      "note": "Anchored to the quoted string literal, so the like-named private field identifier does not match; the field occurrences are covered by zvec's substring text mode and graded in the truth."
+    }
+  ]
+}

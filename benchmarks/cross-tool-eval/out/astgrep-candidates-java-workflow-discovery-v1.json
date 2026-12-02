@@ -1,0 +1,104 @@
+{
+  "provenance": {
+    "ast_grep_version": "0.51.3",
+    "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
+    "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+    "host": "Darwin arm64"
+  },
+  "queries": {
+    "record-value-declarations": {
+      "units": [
+        "catalog/Workflow.java::Workflow",
+        "discovery/DiscoveryFilters.java::DiscoveryFilters",
+        "tools/Workflows.java::Workflows.DiscoveryResult",
+        "tools/Workflows.java::Workflows.WorkflowResult"
+      ],
+      "match_count": 4,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "instanceof-ternary-fallback": {
+      "units": [
+        "discovery/WorkflowState.java::WorkflowState.stateFromContext"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "throw-on-policy-failure": {
+      "units": [
+        "execution/WorkflowRunner.java::WorkflowRunner.validateParameters",
+        "selection/WorkflowValidator.java::WorkflowValidator.validate",
+        "tools/Workflows.java::Workflows.authorizeSelectionDriver",
+        "tools/Workflows.java::Workflows.handleSelectWorkflow"
+      ],
+      "match_count": 5,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "stream-filter-tolist": {
+      "units": [
+        "discovery/DiscoveryFilters.java::DiscoveryFilters.applyLabelFilters"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "guarded-set-insertion": {
+      "units": [
+        "discovery/WorkflowState.java::WorkflowState.add"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "exact-state-type-name": {
+      "units": [
+        "discovery/WorkflowState.java::WorkflowState",
+        "discovery/WorkflowState.java::WorkflowState.stateFromContext",
+        "selection/WorkflowValidator.java::WorkflowValidator",
+        "selection/WorkflowValidator.java::WorkflowValidator.setWorkflowState",
+        "tools/Workflows.java::Workflows.listWorkflows",
+        "tools/Workflows.java::Workflows.recordDiscoveredWorkflows"
+      ],
+      "match_count": 10,
+      "unmatched_count": 2,
+      "unmatched": [
+        {
+          "file": "selection/WorkflowValidator.java",
+          "line": 3,
+          "text": "WorkflowState"
+        },
+        {
+          "file": "tools/Workflows.java",
+          "line": 5,
+          "text": "WorkflowState"
+        }
+      ]
+    },
+    "regex-invalid-parameters-error": {
+      "units": [
+        "execution/WorkflowRunner.java::WorkflowRunner.validateParameters"
+      ],
+      "match_count": 2,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "exact-recommended-source-tag": {
+      "units": [
+        "tools/Workflows.java::Workflows.handleSelectWorkflow"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "regex-context-key": {
+      "units": [
+        "discovery/WorkflowState.java::WorkflowState.stateFromContext"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    }
+  }
+}
