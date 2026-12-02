@@ -1,0 +1,115 @@
+{
+  "provenance": {
+    "ast_grep_version": "0.51.3",
+    "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
+    "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+    "host": "Darwin arm64"
+  },
+  "queries": {
+    "dataclass-state-declarations": {
+      "units": [
+        "api/types.py::AssetSummary",
+        "audit/ledger.py::AuditRecord",
+        "audit/review.py::ReviewFindings",
+        "inventory/filters.py::AuditFilters",
+        "inventory/filters.py::ScanSignal",
+        "inventory/registry.py::Asset",
+        "inventory/state.py::ScanState",
+        "permissions/policy.py::Permission",
+        "tools/select_asset.py::ScanResult"
+      ],
+      "match_count": 9,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "dict-get-default-lookup": {
+      "units": [
+        "audit/review.py::summarize_severity",
+        "inventory/registry.py::AssetRegistry.get_asset",
+        "inventory/state.py::state_from_context",
+        "tools/select_asset.py::apply_selected_asset"
+      ],
+      "match_count": 4,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "raise-on-enforcement-failure": {
+      "units": [
+        "permissions/enforcer.py::Enforcer.require_permission",
+        "tools/select_asset.py::_authorize_access",
+        "tools/select_asset.py::handle_select_asset"
+      ],
+      "match_count": 4,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "comprehension-with-condition": {
+      "units": [
+        "audit/ledger.py::AuditLedger.entries",
+        "inventory/filters.py::filters_from_signal",
+        "inventory/registry.py::AssetRegistry.list_assets",
+        "inventory/state.py::ScanState.add"
+      ],
+      "match_count": 4,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "none-guard-early-returns": {
+      "units": [
+        "inventory/registry.py::AssetRegistry.list_assets",
+        "tools/select_asset.py::handle_select_asset"
+      ],
+      "match_count": 2,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "exact-state-type-name": {
+      "units": [
+        "audit/review.py::check_access",
+        "inventory/state.py::ScanState",
+        "inventory/state.py::state_from_context",
+        "tools/list_assets.py::list_assets",
+        "tools/list_assets.py::record_scanned"
+      ],
+      "match_count": 9,
+      "unmatched_count": 2,
+      "unmatched": [
+        {
+          "file": "tools/list_assets.py",
+          "line": 5,
+          "text": "ScanState"
+        },
+        {
+          "file": "audit/review.py",
+          "line": 6,
+          "text": "ScanState"
+        }
+      ]
+    },
+    "regex-access-denied-error": {
+      "units": [
+        "permissions/enforcer.py::AccessDenied.__str__"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "exact-audit-write-permission": {
+      "units": [
+        "audit/ledger.py::AuditLedger.record"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "regex-context-key": {
+      "units": [
+        "inventory/state.py::_scan_state_key",
+        "inventory/state.py::state_from_context"
+      ],
+      "match_count": 3,
+      "unmatched_count": 0,
+      "unmatched": []
+    }
+  }
+}

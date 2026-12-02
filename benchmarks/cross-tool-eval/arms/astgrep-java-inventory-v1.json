@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "arm": "ast-grep",
+  "fixture_id": "java-inventory-audit-v1",
+  "language": "java",
+  "description": "ast-grep idiom expressions per query. expressible=false entries are lane gaps recorded per the cross-tool evaluation standard. Patterns are ast-grep pattern strings (Java); rules are ast-grep YAML rule bodies run via `ast-grep scan --inline-rules`.",
+  "ast_grep_version": "0.51.3",
+  "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
+  "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+  "invocation": "ast-grep run --json -p <pattern> -l java <root> | ast-grep scan --json --inline-rules <rule> <root>",
+  "expressions": [
+    {
+      "query_id": "guarded-set-insertion",
+      "expressible": true,
+      "pattern": "if ($X != null && !$X.isBlank()) $$$REST"
+    },
+    {
+      "query_id": "state-from-context",
+      "expressible": true,
+      "pattern": "$STATE instanceof $TYPE $VAR ? $A : $B"
+    },
+    {
+      "query_id": "throw-on-enforcement",
+      "expressible": true,
+      "patterns": ["throw new AccessDenied($P);", "throw new IllegalArgumentException($MSG);", "throw new IllegalStateException($MSG);", "$O.orElseThrow(() -> new IllegalArgumentException($M))"],
+      "note": "Type-specific throw patterns: the generic throw new $ERR($MSG); over-matches constructors of non-exception types (same lesson as the Go arm); the lambda orElseThrow site needs its own pattern."
+    },
+    {
+      "query_id": "stream-filter-skip",
+      "expressible": true,
+      "patterns": ["$X.stream().filter($P).toList()", "$X.stream().filter($P).findFirst()"],
+      "note": "Explicit terminal operations; findFirst and toList do not unify under one pattern."
+    },
+    {
+      "query_id": "null-guard-early-returns",
+      "expressible": true,
+      "pattern": "if ($STATE != null) $$$REST"
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "expressible": true,
+      "rule": "language: Java\nrule:\n  any:\n    - kind: identifier\n      regex: \"^ScanState$\"\n    - kind: type_identifier\n      regex: \"^ScanState$\"",
+      "note": "Whole-identifier matching via kind+regex rules; import-statement hits fall outside every unit span and are reported as unmatched, never silently dropped."
+    },
+    {
+      "query_id": "regex-access-denied-error",
+      "expressible": true,
+      "rule": "language: Java\nrule:\n  kind: string_literal\n  regex: permission not granted",
+      "note": "Regex over Java string-literal nodes; matches the concatenated message prefix."
+    },
+    {
+      "query_id": "exact-audit-write-permission",
+      "expressible": true,
+      "pattern": "\"audit:write\""
+    },
+    {
+      "query_id": "regex-context-key",
+      "expressible": true,
+      "rule": "language: Java\nrule:\n  kind: string_literal\n  regex: \"^\\\"scanState\\\"$\"",
+      "note": "Anchored to the quoted string literal; the like-named class identifier does not match."
+    }
+  ]
+}

@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "suite_id": "cross-tool-typescript-inventory-audit",
+  "fixture_id": "typescript-inventory-audit-v1",
+  "judgment_status": "draft",
+  "description": "Cross-tool query suite (categories a and b) for the TypeScript inventory-audit fixture, translating the Go inventory-audit intents into TypeScript idioms. Judgments are source-authored drafts pending M2 pooling and blind adjudication; category (a) judgments follow the uniform text-containment criterion over the manifest's 1-based line spans (grade 3 = declaration/core site, 2 = same-file defining usage, 1 = qualifier-only or incidental occurrence). Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
+  "queries": [
+    {
+      "id": "guarded-set-insertion",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Insertions into a private Set guarded by a non-empty check on the inserted key.",
+      "query": "set insertions guarded by non-empty checks",
+      "judgments": [
+        {"unit_id": "inventory/state.ts::AssetState.add", "grade": 3, "rationale": "if (assetId.length > 0) this.ids.add(assetId) guards the Set insertion."},
+        {"unit_id": "inventory/state.ts::AssetState", "grade": 2, "rationale": "Declares the private readonly ids Set the guard protects."}
+      ]
+    },
+    {
+      "id": "context-map-plumbing",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that read a typed value from a context map and fall back to a fresh instance on a type mismatch.",
+      "query": "functions that read a value from a context map with an instanceof fallback",
+      "judgments": [
+        {"unit_id": "inventory/state.ts::stateFromContext", "grade": 3, "rationale": "Reads via context.get(assetStateKey), then state instanceof AssetState ? state : new AssetState()."},
+        {"unit_id": "inventory/state.ts::assetStateKey", "grade": 2, "rationale": "Defines the unexported key constant used by the reader."},
+        {"unit_id": "inventory/state.ts::AssetState", "grade": 2, "rationale": "Declares the class the instanceof test and the fallback constructor use."}
+      ]
+    },
+    {
+      "id": "throw-on-policy-failure",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that throw a newly constructed Error (or Error subclass) when a policy or lookup fails.",
+      "query": "functions that throw newly constructed errors on failure",
+      "judgments": [
+        {"unit_id": "tools/select_asset.ts::handleSelectAsset", "grade": 3, "rationale": "Throws new Error(\"asset not covered by audit ledger\"), new Error(`unknown asset: ${assetId}`), and rethrows the denied/recorded error objects."},
+        {"unit_id": "permissions/enforcer.ts::AccessDenied", "grade": 2, "rationale": "Declares the fail-closed error subclass whose instances handleSelectAsset rethrows via throw denied / throw recorded."}
+      ]
+    },
+    {
+      "id": "array-filter-pipeline",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Array .filter(...) pipelines that narrow a collection with a predicate.",
+      "query": "array filter pipelines with predicate callbacks",
+      "judgments": [
+        {"unit_id": "inventory/registry.ts::AssetRegistry.listAssets", "grade": 3, "rationale": "[...this.assets.values()].filter((asset) => applyTagFilters(asset, filters)) is the core of the listing."},
+        {"unit_id": "inventory/filters.ts::filtersFromSignal", "grade": 3, "rationale": "signal.tags.filter((tag) => tag.length > 0) drops empty tags."},
+        {"unit_id": "audit/ledger.ts::AuditLedger.entries", "grade": 3, "rationale": "this.records.filter((entry) => entry.assetId === assetId) narrows the ledger by asset."}
+      ]
+    },
+    {
+      "id": "undefined-guard-early-exit",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Branches that check a value against undefined (or empty) and exit the function early.",
+      "query": "early returns and throws guarding against undefined values",
+      "judgments": [
+        {"unit_id": "audit/ledger.ts::AuditLedger.record", "grade": 3, "rationale": "if (denied !== undefined) return denied; guards the ledger append."},
+        {"unit_id": "tools/select_asset.ts::handleSelectAsset", "grade": 3, "rationale": "if (asset === undefined) throw new Error(...) plus two if (... !== undefined) throw guards."},
+        {"unit_id": "inventory/filters.ts::applyTagFilters", "grade": 2, "rationale": "if (filters.requiredTags.length === 0) return true; is an early-return guard on an empty collection rather than undefined."}
+      ]
+    },
+    {
+      "id": "exact-state-type-name",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Locate the shared scan-state class by its exact name.",
+      "query": "AssetState",
+      "judgments": [
+        {"unit_id": "inventory/state.ts::AssetState", "grade": 3, "rationale": "The class declaration itself."},
+        {"unit_id": "inventory/state.ts::stateFromContext", "grade": 2, "rationale": "Return type annotation, instanceof test, and fallback constructor of the type."},
+        {"unit_id": "tools/list_assets.ts::listAssets", "grade": 1, "rationale": "Accepts the type as a parameter; qualifier-only reference."},
+        {"unit_id": "tools/list_assets.ts::recordScanned", "grade": 1, "rationale": "Accepts the type as a parameter; qualifier-only reference."}
+      ]
+    },
+    {
+      "id": "regex-access-denied-error",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the fail-closed enforcement error message.",
+      "query": "access denied",
+      "judgments": [
+        {"unit_id": "permissions/enforcer.ts::AccessDenied.constructor", "grade": 3, "rationale": "Builds the message in the template literal `access denied: missing permission ${permission}`."},
+        {"unit_id": "permissions/enforcer.ts::AccessDenied", "grade": 2, "rationale": "Class span contains the message via its constructor; the declaration of the error carrying it."}
+      ]
+    },
+    {
+      "id": "exact-audit-write-permission",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find where the audit-write permission is enforced before appending a ledger entry.",
+      "query": "\"audit:write\"",
+      "judgments": [
+        {"unit_id": "audit/ledger.ts::AuditLedger.record", "grade": 3, "rationale": "Enforces audit:write via requirePermission(\"audit:write\") before appending; only unit containing the quoted literal."}
+      ]
+    },
+    {
+      "id": "regex-context-key",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the unexported context key constant and its users.",
+      "query": "assetState",
+      "judgments": [
+        {"unit_id": "inventory/state.ts::assetStateKey", "grade": 3, "rationale": "The key constant declaration, const assetStateKey = \"assetState\"."},
+        {"unit_id": "inventory/state.ts::stateFromContext", "grade": 3, "rationale": "Uses the key constant when reading the context map."}
+      ]
+    }
+  ]
+}
