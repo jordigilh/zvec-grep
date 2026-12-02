@@ -404,18 +404,27 @@ pub fn daemon_log_options() -> Result<DaemonLogOptions, EngineError> {
 fn daemon_log_options_from(config: &Value) -> DaemonLogOptions {
     let log = &config["log"];
     let mut max_bytes = log["maxBytes"].as_u64().unwrap_or(10 * 1024 * 1024);
-    let keep = log["keep"].as_u64().unwrap_or(5);
+    let mut keep = log["keep"].as_u64().unwrap_or(5);
     // Two logs (server and request), each with `keep` backups plus the
     // active file, under a combined 300 MB cap: the per-log budget is
-    // 150 MB. Clamp max_bytes down rather than rejecting the
-    // configuration — a high `keep` that predates the budget must not
-    // stop search or indexing from loading the config at all.
+    // 150 MB. Clamp rather than rejecting the configuration — a high
+    // `keep` that predates the budget must not stop search or indexing
+    // from loading the config at all. A `checked_mul` overflow counts as
+    // OVER budget: `maxBytes` at the safe-integer maximum with a moderate
+    // `keep` would otherwise skip the clamp entirely. `keep` itself is
+    // clamped so the per-file limit stays positive — a zero limit would
+    // rotate on every append and delete every earlier record even though
+    // `keep` allows them. With `keep` capped one below the budget, one
+    // byte per file always fits, so both invariants hold for every
+    // accepted value.
     let budget: u64 = 150 * 1024 * 1024;
-    if let Some(files) = keep.checked_add(1)
-        && let Some(current) = max_bytes.checked_mul(files)
-        && current > budget
-    {
-        max_bytes = budget / files;
+    let files = keep.saturating_add(1);
+    let over_budget = max_bytes
+        .checked_mul(files)
+        .is_none_or(|current| current > budget);
+    if over_budget {
+        keep = keep.min(budget - 1);
+        max_bytes = budget / (keep + 1);
     }
     DaemonLogOptions {
         max_bytes,
@@ -987,6 +996,40 @@ mod tests {
         let options = daemon_log_options_from(&read_at(&path).expect("configuration"));
         assert_eq!(options.max_bytes, 150 * 1024 * 1024);
         assert_eq!(options.keep, 0);
+        // A product that OVERFLOWS u64 (maxBytes at the safe-integer
+        // maximum, keep = 2048) counts as over budget, not as a skip of
+        // the clamp: max_bytes comes down to the budget split across the
+        // files.
+        fs::write(
+            &path,
+            br#"{"version":1,"log":{"maxBytes":9007199254740991,"keep":2048}}"#,
+        )
+        .expect("configuration");
+        let options = daemon_log_options_from(&read_at(&path).expect("configuration"));
+        assert_eq!(options.keep, 2048);
+        assert_eq!(options.max_bytes, 150 * 1024 * 1024 / 2049);
+        // A keep so large that budget / files would be ZERO: keep itself
+        // is clamped one below the budget so the per-file limit stays
+        // positive (a zero limit rotates on every append and destroys
+        // retention), and the per-log footprint still fits the budget.
+        fs::write(&path, br#"{"version":1,"log":{"keep":157286400}}"#).expect("configuration");
+        let options = daemon_log_options_from(&read_at(&path).expect("configuration"));
+        assert!(
+            options.keep <= 157_286_399,
+            "keep must be clamped below the budget"
+        );
+        assert!(
+            options.max_bytes >= 1,
+            "the per-file limit must stay positive"
+        );
+        assert!(
+            options
+                .keep
+                .saturating_add(1)
+                .saturating_mul(options.max_bytes)
+                <= 150 * 1024 * 1024,
+            "the clamped limits must stay within the per-log budget"
+        );
     }
 
     #[test]

@@ -130,10 +130,15 @@ impl RollingLog {
         // An aged active file is rotated out at open, not only on the next
         // append: an idle daemon that never receives another call must not
         // keep records past the window (restart-time expiry, append-
-        // independent).
+        // independent). Best effort: a FAILED startup rotation must not
+        // fail the open — returning an error would leave the daemon with
+        // no request log and no maintenance task, so the aged clear-text
+        // records would stay on disk until a successful restart. The
+        // opened log keeps the aged clock, so both the next append and
+        // the scheduled maintenance retry the rotation (the append path
+        // surfaces that retry's failure).
         if aged && bytes > 0 {
-            let (rotation, _) = log.rotate();
-            rotation?;
+            let _ = log.rotate();
         }
         Ok(Self(Arc::new(Mutex::new(log))))
     }
@@ -313,14 +318,22 @@ impl LogFile {
         // clock. A non-empty aged file still rotates below.
         if self.bytes == 0 {
             self.active_since = now;
-            if write_since(&self.path, now).is_err() {
-                // The update failed, but a STALE sidecar surviving it would
-                // re-age the fresh record after a restart (reopen prefers
-                // the sidecar over mtime). Remove the sidecar so a restart
-                // falls back to the file's mtime, which the write below
-                // refreshes. Best effort: an undeletable sidecar at least
-                // warns through the same channel as other sidecar losses.
-                let _ = fs::remove_file(since_path(&self.path));
+            let sidecar = since_path(&self.path);
+            if write_since(&self.path, now).is_err()
+                && fs::remove_file(&sidecar).is_err()
+                && sidecar.exists()
+            {
+                // A stale sidecar survives that can be neither updated nor
+                // removed (read-only file in a read-only directory):
+                // appending now would let the next restart load the stale
+                // timestamp and expire this fresh record. Reject the
+                // append so the failure surfaces immediately. The two
+                // benign cases proceed: no sidecar at all (a restart falls
+                // back to mtime, fresh after this write) and a removable
+                // sidecar (removed above).
+                return RecordOutcome::failed(io::Error::other(
+                    "daemon log age sidecar is unwritable and cannot be removed",
+                ));
             }
         }
         // Records are expired by accumulation age, not by the last write: a
@@ -1282,6 +1295,94 @@ mod tests {
             fs::read_to_string(&path).expect("active log"),
             "fresh record\nsecond record\n",
             "the restart must not re-age the fresh record via a stale sidecar"
+        );
+    }
+
+    /// A stale sidecar that can be neither updated nor removed (read-only
+    /// file in a read-only directory) must REJECT the append: writing the
+    /// record anyway would let the next restart load the stale timestamp
+    /// and expire it. Once the directory is writable again, the removal
+    /// path recovers and appends succeed.
+    #[cfg(unix)]
+    #[test]
+    fn a_stale_sidecar_that_cannot_be_updated_or_removed_rejects_the_append() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("home");
+        let log = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24),
+                requests: true,
+            },
+        )
+        .expect("log");
+        let directory = home.path().join("daemon").join("logs");
+        let path = directory.join(SERVER_LOG);
+        let sidecar = since_path(&path);
+        // A stale, read-only sidecar inside a read-only directory.
+        write_since(&path, SystemTime::now() - Duration::from_hours(24 * 40)).expect("stale clock");
+        fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o444))
+            .expect("read-only sidecar");
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).expect("read-only dir");
+        log.0.lock().expect("log lock").active_since =
+            SystemTime::now() - Duration::from_hours(24 * 40);
+        log.append(b"fresh record\n")
+            .expect_err("an unremovable stale sidecar must reject the append");
+        // With the directory writable again the removal path recovers and
+        // the append lands (the read-only sidecar is removed).
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("writable dir");
+        write(&log, "fresh record\n");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "fresh record\n"
+        );
+        assert!(!sidecar.exists(), "the stale sidecar must be gone");
+    }
+
+    /// A FAILED startup rotation must not fail the open: returning an error
+    /// would leave the daemon without a request log and without the
+    /// maintenance task, so the aged records would stay on disk until a
+    /// successful restart. The opened log keeps the aged clock, and the
+    /// next maintenance pass retries the rotation.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_startup_rotation_keeps_the_log_open_for_maintenance() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("home");
+        let directory = home.path().join("daemon").join("logs");
+        fs::create_dir_all(&directory).expect("directory");
+        let path = directory.join(SERVER_LOG);
+        // Seed an aged active file: records plus a sidecar 40 days old,
+        // against a 24-hour window.
+        fs::write(&path, "old record\n").expect("aged file");
+        write_since(&path, SystemTime::now() - Duration::from_hours(24 * 40)).expect("stale clock");
+        // A read-only directory makes the startup rotation's rename fail.
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).expect("read-only dir");
+        let log = RollingLog::open_at(
+            &path,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24),
+                requests: true,
+            },
+            SystemTime::now(),
+        )
+        .expect("a failed startup rotation must keep the log open");
+        // The aged records are still there (the rotation failed) and the
+        // clock is still aged, so maintenance retries the rotation once
+        // the directory is writable again.
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("writable dir");
+        log.maintain().expect("maintenance retries the rotation");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "",
+            "the aged file must be rotated out by the maintenance retry"
         );
     }
 

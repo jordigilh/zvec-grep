@@ -324,13 +324,18 @@ A file is rotated before an incoming record would push it past `maxBytes`
 and the retained backups stay within a `keep × maxBytes` configured byte
 budget — with the oversized-record exception that the newest backup always
 survives, so the runtime footprint is bounded by the configured limits
-plus at most one oversized record per log. Under the
+plus at most one oversized record per log while rotations succeed. A
+failed rotation can transiently leave oversized records in both the active
+file and the newest backup; the failure is surfaced on the append and the
+rotation is retried by the next append or maintenance pass. Under the
 default limits the daemon's whole log footprint (request log plus server
 log, active files plus backups) stays around 120 MB; `maxBytes`/`keep`
 configurations beyond a 150 MB per-log budget (300 MB across the two logs,
 again subject to the oversized-record exception) are clamped down to the
-budget at load, not rejected — a log setting never blocks unrelated
-commands.
+budget at load, not rejected. Invalid `log` values are different: an
+out-of-range `maxAgeDays` or a non-boolean `requests` fails the
+configuration read, and commands that load the configuration — including
+indexed search, indexing, and authorization — then fail too.
 
 Only MCP `tools/call` traffic is recorded. CLI commands that talk to the
 same daemon over its HTTP control endpoint (`zg --server context`, `info`,
