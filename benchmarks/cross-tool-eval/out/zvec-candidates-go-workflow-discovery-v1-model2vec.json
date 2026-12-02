@@ -275,6 +275,7 @@
         "internal/tools/list_workflows.go::RecordDiscovered"
       ],
       "match_count": 11,
+      "raw_match_count": 15,
       "unmatched_count": 1,
       "unmatched": [
         {
@@ -289,6 +290,7 @@
         "internal/execution/runner.go::ValidateWorkflowParameters"
       ],
       "match_count": 1,
+      "raw_match_count": 1,
       "unmatched_count": 0,
       "unmatched": []
     },
@@ -297,23 +299,20 @@
         "internal/tools/select_workflow.go::lookupDiscoveredParameters"
       ],
       "match_count": 1,
+      "raw_match_count": 1,
       "unmatched_count": 0,
       "unmatched": []
     },
     "regex-context-key-type": {
       "units": [
         "internal/discovery/state.go::WithWorkflowState",
-        "internal/discovery/state.go::WorkflowStateFromContext"
+        "internal/discovery/state.go::WorkflowStateFromContext",
+        "internal/discovery/state.go::workflowStateKey"
       ],
-      "match_count": 2,
-      "unmatched_count": 1,
-      "unmatched": [
-        {
-          "path": "internal/discovery/state.go",
-          "line": 46,
-          "text": " type workflowStateKey struct{}"
-        }
-      ]
+      "match_count": 3,
+      "raw_match_count": 3,
+      "unmatched_count": 0,
+      "unmatched": []
     }
   }
 }

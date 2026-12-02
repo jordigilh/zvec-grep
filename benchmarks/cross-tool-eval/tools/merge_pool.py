@@ -3,11 +3,12 @@
 
 Per the cross-tool evaluation standard: the pool is the union of candidate
 units from every arm's output plus the manifest units, per query, so no
-arm's recall is capped by another arm's output. candidate_pool_complete is
-declared per query: true when the pool equals the full unit universe (or
-the arms' union plus manifest units, which by construction it always does
-here — the flag therefore records whether any POOLING arm contributed a
-strict subset, i.e. whether unjudged units remain possible).
+arm's recall is capped by another arm's output. Because manifest units are
+always pooled in and every arm's candidates are manifest unit IDs, the pool
+equals the full unit universe by construction; candidate_pool_complete is
+therefore true by construction here and is kept as an explicit, checkable
+assertion of that fact (it would carry signal only for corpora where the
+manifest is not the whole universe).
 
 Inputs: --candidates <file> (repeatable), --manifest, --truth.
 Output: { provenance: {sources}, queries: {qid: {pool: [...], arms:
@@ -19,11 +20,18 @@ import json
 from pathlib import Path
 
 
-def arm_name(path: str) -> str:
-    """e.g. zvec-candidates-go-workflow-discovery-v1-default -> zvec/default."""
+def arm_name(path: str, fixture_id: str) -> str:
+    """Derive a stable arm label from a candidates filename.
+
+    zvec-candidates-<fixture>-<config> -> zvec/<config>
+    astgrep-candidates-<fixture>       -> ast-grep
+    """
     stem = Path(path).stem
     if stem.startswith("zvec-candidates-"):
-        return "zvec/" + stem.rsplit("-", 1)[-1]
+        rest = stem[len("zvec-candidates-"):]
+        if rest.startswith(fixture_id + "-"):
+            rest = rest[len(fixture_id) + 1:]
+        return "zvec/" + rest
     if stem.startswith("astgrep-candidates-"):
         return "ast-grep"
     return stem
@@ -38,13 +46,14 @@ def main():
     args = ap.parse_args()
 
     manifest = json.loads(Path(args.manifest).read_text())
+    fixture_id = manifest.get("fixture_id", "")
     truth = json.loads(Path(args.truth).read_text())
     all_units = {u["unit_id"] for u in manifest["units"]}
 
     arms = {}
     for path in args.candidates:
         payload = json.loads(Path(path).read_text())
-        arms[arm_name(path)] = payload["queries"]
+        arms[arm_name(path, fixture_id)] = payload["queries"]
 
     out = {}
     for q in truth["queries"]:
