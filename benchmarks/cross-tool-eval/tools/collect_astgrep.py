@@ -13,6 +13,7 @@ lane_gap: true marker, never silently omitted.
 """
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -69,17 +70,27 @@ def main():
         norm = json.loads(proc.stdout)
         units = sorted(u for u, v in norm["unit_hits"].items()
                        if qid in v["query_ids"])
-        unmatched = [u for u in norm["unmatched"]]
         out[qid] = {
             "units": units,
             "match_count": norm["matches_total"],
-            "unmatched_count": len(unmatched),
-            "unmatched": unmatched,
+            "unmatched_count": len(norm["unmatched"]),
+            "unmatched": norm["unmatched"],
         }
+
+    # Verify the arm pin: hash the actual binary, not the arms-file claim.
+    which = subprocess.run(["sh", "-c", f"command -v {args.ast_grep}"],
+                           capture_output=True, text=True).stdout.strip()
+    if not which:
+        sys.exit(f"ast-grep binary {args.ast_grep!r} not found on PATH")
+    computed_sha = hashlib.sha256(Path(which).resolve().read_bytes()).hexdigest()
+    pinned_sha = arms.get("ast_grep_sha256")
+    if pinned_sha and computed_sha != pinned_sha:
+        sys.exit(f"ast-grep binary sha mismatch: arms file pins {pinned_sha}, "
+                 f"but {which} hashes to {computed_sha}")
 
     provenance = {
         "ast_grep_version": arms.get("ast_grep_version"),
-        "ast_grep_sha256": arms.get("ast_grep_sha256"),
+        "ast_grep_sha256": computed_sha,
         "ast_grep_source": arms.get("ast_grep_source"),
         "host": subprocess.run(["uname", "-sm"], capture_output=True,
                                text=True).stdout.strip(),
