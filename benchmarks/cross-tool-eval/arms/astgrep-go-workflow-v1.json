@@ -3,7 +3,11 @@
   "arm": "ast-grep",
   "fixture_id": "go-workflow-discovery-v1",
   "language": "go",
-  "description": "ast-grep idiom expressions per query. expressible=false entries are lane gaps recorded per the cross-tool evaluation standard. Patterns are ast-grep pattern strings (Go); $$$ matches any sequence, $NAME a single node.",
+  "description": "ast-grep idiom expressions per query. expressible=false entries are lane gaps recorded per the cross-tool evaluation standard. Patterns are ast-grep pattern strings (Go); $$$ matches any sequence, $NAME a single node. Rules are ast-grep YAML rule bodies (language + rule), run via `ast-grep scan --inline-rules`.",
+  "ast_grep_version": "0.51.3",
+  "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
+  "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+  "invocation": "ast-grep run --json -p <pattern> -l go <root> | ast-grep scan --json --inline-rules <rule> <root>",
   "expressions": [
     {
       "query_id": "mutex-deferred-unlock-methods",
@@ -33,8 +37,9 @@
     },
     {
       "query_id": "exact-state-type-name",
-      "expressible": false,
-      "reason": "Plain identifier text search; ast-grep patterns must parse as valid code and have no whole-identifier text mode."
+      "expressible": true,
+      "rule": "language: Go\nrule:\n  any:\n    - kind: identifier\n      regex: \"^WorkflowState$\"\n    - kind: type_identifier\n      regex: \"^WorkflowState$\"",
+      "note": "Whole-identifier matching via kind+regex rules; matches the type name wherever it appears as a complete identifier."
     },
     {
       "query_id": "regex-missing-parameter-error",
@@ -50,8 +55,9 @@
     },
     {
       "query_id": "regex-context-key-type",
-      "expressible": false,
-      "reason": "Free regex over identifier occurrences; ast-grep matches syntactic nodes, not identifier text."
+      "expressible": true,
+      "rule": "language: Go\nrule:\n  any:\n    - kind: identifier\n      regex: workflowStateKey\n    - kind: type_identifier\n      regex: workflowStateKey",
+      "note": "Identifier-text matching via kind+regex rules; anchored whole-identifier form for the key type and its uses."
     }
   ]
 }

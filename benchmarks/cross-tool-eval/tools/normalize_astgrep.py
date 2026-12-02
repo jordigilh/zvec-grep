@@ -82,7 +82,7 @@ def symbol_for(kind, match):
     return name["text"]
 
 
-def build_unit_index(binary, root, manifest, lang, include_globs):
+def build_unit_index(binary, root, manifest, lang):
     """Map (path, span) -> unit_id for every manifest unit found."""
     units_by_path = {}
     for unit in manifest["units"]:
@@ -133,7 +133,7 @@ def main():
     manifest = json.loads(Path(args.manifest).read_text())
     raw_matches = json.loads(Path(args.matches).read_text())
 
-    index, missing_units = build_unit_index(args.ast_grep, root, manifest, args.lang, manifest["source"]["include"])
+    index, missing_units = build_unit_index(args.ast_grep, root, manifest, args.lang)
     by_path = {}
     for (path, start, end, unit_id) in index:
         by_path.setdefault(path, []).append((start, end, unit_id))
@@ -144,7 +144,11 @@ def main():
         f = Path(m["file"])
         if not f.is_absolute():
             f = Path.cwd() / f
-        path = str(f.resolve().relative_to(root))
+        try:
+            path = str(f.resolve().relative_to(root))
+        except ValueError:
+            sys.exit(f"match file {m['file']!r} resolves outside fixture root {root}; "
+                     "was the matches file produced against this fixture?")
         start, end = span_of(m)
         unit_id = map_match(by_path.get(path, []), start, end)
         if unit_id is None:

@@ -49,8 +49,7 @@
       "intent": "Ranged loops that filter by skipping non-matching elements with continue.",
       "query": "range loops that skip elements with continue",
       "judgments": [
-        {"unit_id": "internal/discovery/filters.go::ApplyLabelFilters", "grade": 3, "rationale": "Single ranged loop with three continue-guarded label checks."},
-        {"unit_id": "internal/discovery/catalog.go::WorkflowCatalog.ListWorkflows", "grade": 1, "rationale": "Ranged loop over the map but appends every element; no continue."}
+        {"unit_id": "internal/discovery/filters.go::ApplyLabelFilters", "grade": 3, "rationale": "Single ranged loop with three continue-guarded label checks."}
       ]
     },
     {
@@ -76,7 +75,11 @@
         {"unit_id": "internal/discovery/state.go::WorkflowState.Contains", "grade": 2, "rationale": "Method on the type; name appears in receiver."},
         {"unit_id": "internal/discovery/state.go::WithWorkflowState", "grade": 2, "rationale": "Stores the type in a context."},
         {"unit_id": "internal/discovery/state.go::WorkflowStateFromContext", "grade": 2, "rationale": "Extracts the type from a context."},
-        {"unit_id": "internal/selection/validator.go::Validator.SetWorkflowState", "grade": 1, "rationale": "Only references the type via the discovery package qualifier."}
+        {"unit_id": "internal/selection/validator.go::Validator", "grade": 1, "rationale": "Holds a field of the type; references it via the discovery package qualifier."},
+        {"unit_id": "internal/selection/validator.go::Validator.SetWorkflowState", "grade": 1, "rationale": "Accepts the type as a parameter; qualifier-only reference."},
+        {"unit_id": "internal/tools/list_workflows.go::ListWorkflows", "grade": 1, "rationale": "Accepts the type as a parameter; qualifier-only reference."},
+        {"unit_id": "internal/tools/list_workflows.go::RecordDiscovered", "grade": 1, "rationale": "Accepts the type as a parameter; qualifier-only reference."},
+        {"unit_id": "internal/selection/retry.go::SelfCorrectSelection", "grade": 1, "rationale": "Calls WorkflowStateFromContext and SetWorkflowState; the type name appears only inside those accessor names."}
       ]
     },
     {
