@@ -72,9 +72,7 @@
       "query": "WorkflowState",
       "judgments": [
         {"unit_id": "discovery/WorkflowState.java::WorkflowState", "grade": 3, "rationale": "The type declaration itself."},
-        {"unit_id": "discovery/WorkflowState.java::WorkflowState.add", "grade": 2, "rationale": "Method on the type."},
-        {"unit_id": "discovery/WorkflowState.java::WorkflowState.contains", "grade": 2, "rationale": "Method on the type."},
-        {"unit_id": "discovery/WorkflowState.java::WorkflowState.stateFromContext", "grade": 2, "rationale": "Static factory returning the type."},
+        {"unit_id": "discovery/WorkflowState.java::WorkflowState.stateFromContext", "grade": 2, "rationale": "Static factory returning the type; the type name appears in its signature and body."},
         {"unit_id": "selection/WorkflowValidator.java::WorkflowValidator", "grade": 1, "rationale": "Holds a field of the type; qualifier-only reference."},
         {"unit_id": "selection/WorkflowValidator.java::WorkflowValidator.setWorkflowState", "grade": 1, "rationale": "Accepts the type as a parameter; qualifier-only reference."},
         {"unit_id": "tools/Workflows.java::Workflows.listWorkflows", "grade": 1, "rationale": "Accepts the type as a parameter; qualifier-only reference."},

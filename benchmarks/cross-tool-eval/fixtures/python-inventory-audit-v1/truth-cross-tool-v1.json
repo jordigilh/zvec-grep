@@ -12,15 +12,51 @@
       "intent": "Class declarations decorated with @dataclass that carry the fixture's state and value objects (the guarded-state analog).",
       "query": "classes decorated as dataclasses",
       "judgments": [
-        {"unit_id": "inventory/state.py::ScanState", "grade": 3, "rationale": "@dataclass class holding the scanned asset-id set behind field(default_factory=set)."},
-        {"unit_id": "inventory/registry.py::Asset", "grade": 3, "rationale": "@dataclass class with asset_id, kind, location, and tags fields."},
-        {"unit_id": "inventory/filters.py::ScanSignal", "grade": 3, "rationale": "@dataclass class carrying the raw scanner tag list."},
-        {"unit_id": "inventory/filters.py::AuditFilters", "grade": 3, "rationale": "@dataclass class with the required_tags filter field."},
-        {"unit_id": "permissions/policy.py::Permission", "grade": 3, "rationale": "@dataclass class pairing a permission name with its scope."},
-        {"unit_id": "audit/ledger.py::AuditRecord", "grade": 3, "rationale": "@dataclass class for one appended ledger entry."},
-        {"unit_id": "tools/select_asset.py::ScanResult", "grade": 3, "rationale": "@dataclass class with recommended_id, alternative_ids, and parameters fields."},
-        {"unit_id": "audit/review.py::ReviewFindings", "grade": 3, "rationale": "@dataclass class with asset_id, severity, and notes fields."},
-        {"unit_id": "api/types.py::AssetSummary", "grade": 3, "rationale": "@dataclass presentation shape with a parameters default_factory dict."}
+        {
+          "unit_id": "inventory/state.py::ScanState",
+          "grade": 3,
+          "rationale": "@dataclass class holding the scanned asset-id set behind field(default_factory=set)."
+        },
+        {
+          "unit_id": "inventory/registry.py::Asset",
+          "grade": 3,
+          "rationale": "@dataclass class with asset_id, kind, location, and tags fields."
+        },
+        {
+          "unit_id": "inventory/filters.py::ScanSignal",
+          "grade": 3,
+          "rationale": "@dataclass class carrying the raw scanner tag list."
+        },
+        {
+          "unit_id": "inventory/filters.py::AuditFilters",
+          "grade": 3,
+          "rationale": "@dataclass class with the required_tags filter field."
+        },
+        {
+          "unit_id": "permissions/policy.py::Permission",
+          "grade": 3,
+          "rationale": "@dataclass class pairing a permission name with its scope."
+        },
+        {
+          "unit_id": "audit/ledger.py::AuditRecord",
+          "grade": 3,
+          "rationale": "@dataclass class for one appended ledger entry."
+        },
+        {
+          "unit_id": "tools/select_asset.py::ScanResult",
+          "grade": 3,
+          "rationale": "@dataclass class with recommended_id, alternative_ids, and parameters fields."
+        },
+        {
+          "unit_id": "audit/review.py::ReviewFindings",
+          "grade": 3,
+          "rationale": "@dataclass class with asset_id, severity, and notes fields."
+        },
+        {
+          "unit_id": "api/types.py::AssetSummary",
+          "grade": 3,
+          "rationale": "@dataclass presentation shape with a parameters default_factory dict."
+        }
       ]
     },
     {
@@ -30,10 +66,26 @@
       "intent": "Functions that read a value from a mapping with .get, supplying an explicit default or relying on the None fallback (the context-plumbing analog).",
       "query": "functions that get a value from a dict with a default fallback",
       "judgments": [
-        {"unit_id": "inventory/state.py::state_from_context", "grade": 3, "rationale": "Reads the state via context.get(_scan_state_key) and falls back to ScanState() when the isinstance check fails."},
-        {"unit_id": "inventory/registry.py::AssetRegistry.get_asset", "grade": 3, "rationale": "Returns self.assets.get(asset_id), the None-fallback registry lookup."},
-        {"unit_id": "audit/review.py::summarize_severity", "grade": 3, "rationale": "Counts severities with counts.get(finding.severity, 0) + 1, an explicit zero default."},
-        {"unit_id": "tools/select_asset.py::apply_selected_asset", "grade": 3, "rationale": "Reads result.parameters.get(asset.asset_id, {}) with an explicit empty-dict default."}
+        {
+          "unit_id": "inventory/state.py::state_from_context",
+          "grade": 3,
+          "rationale": "Reads the state via context.get(_scan_state_key) and falls back to ScanState() when the isinstance check fails."
+        },
+        {
+          "unit_id": "inventory/registry.py::AssetRegistry.get_asset",
+          "grade": 3,
+          "rationale": "Returns self.assets.get(asset_id), the None-fallback registry lookup."
+        },
+        {
+          "unit_id": "audit/review.py::summarize_severity",
+          "grade": 3,
+          "rationale": "Counts severities with counts.get(finding.severity, 0) + 1, an explicit zero default."
+        },
+        {
+          "unit_id": "tools/select_asset.py::apply_selected_asset",
+          "grade": 3,
+          "rationale": "Reads result.parameters.get(asset.asset_id, {}) with an explicit empty-dict default."
+        }
       ]
     },
     {
@@ -43,10 +95,26 @@
       "intent": "Functions that raise an exception when enforcement or validation fails (the error-returning-constructor analog).",
       "query": "functions that raise an exception on an enforcement failure",
       "judgments": [
-        {"unit_id": "permissions/enforcer.py::Enforcer.require_permission", "grade": 3, "rationale": "Raises AccessDenied(name) when check_access rejects the permission."},
-        {"unit_id": "tools/select_asset.py::_authorize_access", "grade": 3, "rationale": "Raises ValueError(\"asset not in current scan result\") when the asset is absent from the scan result."},
-        {"unit_id": "tools/select_asset.py::handle_select_asset", "grade": 3, "rationale": "Raises ValueError(\"asset not covered by audit ledger\") and KeyError(asset_id) on failed recheck and lookup."},
-        {"unit_id": "permissions/enforcer.py::AccessDenied", "grade": 2, "rationale": "Declares the exception class that require_permission raises; same-file defining usage."}
+        {
+          "unit_id": "permissions/enforcer.py::Enforcer.require_permission",
+          "grade": 3,
+          "rationale": "Raises AccessDenied(name) when check_access rejects the permission."
+        },
+        {
+          "unit_id": "tools/select_asset.py::_authorize_access",
+          "grade": 3,
+          "rationale": "Raises ValueError(\"asset not in current scan result\") when the asset is absent from the scan result."
+        },
+        {
+          "unit_id": "tools/select_asset.py::handle_select_asset",
+          "grade": 3,
+          "rationale": "Raises ValueError(\"asset not covered by audit ledger\") and KeyError(asset_id) on failed recheck and lookup."
+        },
+        {
+          "unit_id": "permissions/enforcer.py::AccessDenied",
+          "grade": 2,
+          "rationale": "Declares the exception class that require_permission raises; same-file defining usage."
+        }
       ]
     },
     {
@@ -56,10 +124,26 @@
       "intent": "Comprehensions and generator expressions that filter elements with an if clause (the ranged-loop-with-skip analog).",
       "query": "comprehensions that filter elements with an if condition",
       "judgments": [
-        {"unit_id": "inventory/state.py::ScanState.add", "grade": 3, "rationale": "Generator expression asset_id for asset_id in asset_ids if asset_id skips empty IDs when updating the set."},
-        {"unit_id": "inventory/filters.py::filters_from_signal", "grade": 3, "rationale": "List comprehension [tag for tag in signal.tags if tag] drops empty scanner tags."},
-        {"unit_id": "inventory/registry.py::AssetRegistry.list_assets", "grade": 3, "rationale": "List comprehension [asset for asset in candidates if apply_tag_filters(asset, filters)] filters by tags."},
-        {"unit_id": "audit/ledger.py::AuditLedger.entries", "grade": 3, "rationale": "List comprehension [entry for entry in self.records if entry.asset_id == asset_id] filters ledger entries."}
+        {
+          "unit_id": "inventory/state.py::ScanState.add",
+          "grade": 3,
+          "rationale": "Generator expression asset_id for asset_id in asset_ids if asset_id skips empty IDs when updating the set."
+        },
+        {
+          "unit_id": "inventory/filters.py::filters_from_signal",
+          "grade": 3,
+          "rationale": "List comprehension [tag for tag in signal.tags if tag] drops empty scanner tags."
+        },
+        {
+          "unit_id": "inventory/registry.py::AssetRegistry.list_assets",
+          "grade": 3,
+          "rationale": "List comprehension [asset for asset in candidates if apply_tag_filters(asset, filters)] filters by tags."
+        },
+        {
+          "unit_id": "audit/ledger.py::AuditLedger.entries",
+          "grade": 3,
+          "rationale": "List comprehension [entry for entry in self.records if entry.asset_id == asset_id] filters ledger entries."
+        }
       ]
     },
     {
@@ -69,8 +153,16 @@
       "intent": "Functions whose body guards a None value before touching state (the nil-receiver-guard analog).",
       "query": "functions that return early when a value is None",
       "judgments": [
-        {"unit_id": "inventory/registry.py::AssetRegistry.list_assets", "grade": 3, "rationale": "if filters is None: return candidates short-circuits the tag filtering."},
-        {"unit_id": "tools/select_asset.py::handle_select_asset", "grade": 2, "rationale": "if asset is None: raise KeyError(asset_id) guards the lookup, but raises instead of early-returning; a None-parameter guard, not a plain early return."}
+        {
+          "unit_id": "inventory/registry.py::AssetRegistry.list_assets",
+          "grade": 3,
+          "rationale": "if filters is None: return candidates short-circuits the tag filtering."
+        },
+        {
+          "unit_id": "tools/select_asset.py::handle_select_asset",
+          "grade": 2,
+          "rationale": "if asset is None: raise KeyError(asset_id) guards the lookup, but raises instead of early-returning; a None-parameter guard, not a plain early return."
+        }
       ]
     },
     {
@@ -80,11 +172,31 @@
       "intent": "Locate the shared scan-state type by its exact name.",
       "query": "ScanState",
       "judgments": [
-        {"unit_id": "inventory/state.py::ScanState", "grade": 3, "rationale": "The class declaration itself."},
-        {"unit_id": "inventory/state.py::state_from_context", "grade": 2, "rationale": "Constructs and returns the type; the name appears in the return annotation, isinstance check, and constructor call."},
-        {"unit_id": "audit/review.py::check_access", "grade": 1, "rationale": "isinstance(state, ScanState) recheck; qualifier-only usage reached via the inventory.state import."},
-        {"unit_id": "tools/list_assets.py::list_assets", "grade": 1, "rationale": "Accepts the type as a parameter annotation; qualifier-only reference."},
-        {"unit_id": "tools/list_assets.py::record_scanned", "grade": 1, "rationale": "Accepts the type as a parameter annotation; qualifier-only reference."}
+        {
+          "unit_id": "inventory/state.py::ScanState",
+          "grade": 3,
+          "rationale": "The class declaration itself."
+        },
+        {
+          "unit_id": "inventory/state.py::state_from_context",
+          "grade": 2,
+          "rationale": "Constructs and returns the type; the name appears in the return annotation, isinstance check, and constructor call."
+        },
+        {
+          "unit_id": "audit/review.py::check_access",
+          "grade": 1,
+          "rationale": "isinstance(state, ScanState) recheck; qualifier-only usage reached via the inventory.state import."
+        },
+        {
+          "unit_id": "tools/list_assets.py::list_assets",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter annotation; qualifier-only reference."
+        },
+        {
+          "unit_id": "tools/list_assets.py::record_scanned",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter annotation; qualifier-only reference."
+        }
       ]
     },
     {
@@ -94,8 +206,11 @@
       "intent": "Find the fail-closed enforcement error message.",
       "query": "access denied",
       "judgments": [
-        {"unit_id": "permissions/enforcer.py::AccessDenied.__str__", "grade": 3, "rationale": "Only unit whose source authors the message text: f\"access denied: missing permission {self.permission}\"."},
-        {"unit_id": "permissions/enforcer.py::AccessDenied", "grade": 2, "rationale": "Class span contains the message only through __str__; the declaration itself (docstring, __init__) does not define it."}
+        {
+          "unit_id": "permissions/enforcer.py::AccessDenied.__str__",
+          "grade": 3,
+          "rationale": "Only unit whose source authors the message text: f\"access denied: missing permission {self.permission}\"."
+        }
       ]
     },
     {
@@ -105,7 +220,11 @@
       "intent": "Find where the audit-write permission is enforced before appending a ledger entry.",
       "query": "\"audit:write\"",
       "judgments": [
-        {"unit_id": "audit/ledger.py::AuditLedger.record", "grade": 3, "rationale": "Enforces audit:write via require_permission before appending; only unit containing the literal."}
+        {
+          "unit_id": "audit/ledger.py::AuditLedger.record",
+          "grade": 3,
+          "rationale": "Enforces audit:write via require_permission before appending; only unit containing the literal."
+        }
       ]
     },
     {
@@ -115,8 +234,16 @@
       "intent": "Find the private context key used to carry the scan state and its users.",
       "query": "scan_state",
       "judgments": [
-        {"unit_id": "inventory/state.py::_scan_state_key", "grade": 3, "rationale": "Defines the key: _scan_state_key = \"scan_state\"."},
-        {"unit_id": "inventory/state.py::state_from_context", "grade": 3, "rationale": "Reads the state with context.get(_scan_state_key); uses the actual context key when reading."}
+        {
+          "unit_id": "inventory/state.py::_scan_state_key",
+          "grade": 3,
+          "rationale": "Defines the key: _scan_state_key = \"scan_state\"."
+        },
+        {
+          "unit_id": "inventory/state.py::state_from_context",
+          "grade": 3,
+          "rationale": "Reads the state with context.get(_scan_state_key); uses the actual context key when reading."
+        }
       ]
     }
   ]
