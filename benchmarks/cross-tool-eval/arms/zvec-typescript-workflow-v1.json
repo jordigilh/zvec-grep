@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "arm": "zvec-grep",
+  "fixture_id": "typescript-workflow-discovery-v1",
+  "description": "zvec-grep idiom expressions per query. Category (a) queries run as exact/regex text; category (b) as natural-language hybrid queries. set-comparison limit is pinned at the manifest unit count (33 for this fixture); the same limit feeds candidate pooling per the standard.",
+  "set_comparison_limit": 33,
+  "zg_sha256": "6353ec55c7132968fde86340b52cf5079a589a3743c1f5cb2eb39d4b66076768",
+  "zg_commit": "493f0fdde4f20430aac18187948b1565adb64de0 (rust/ identical to origin/main 0ed2da9)",
+  "model_configs": {
+    "default": {"model": "local/gte-modernbert-base", "device": "cpu"},
+    "model2vec": {"model": "local/potion-code-16m-v2", "device": "cpu"},
+    "best-per-language": {"model": "local/all-minilm-l6-v2", "device": "cpu", "note": "issue #66 sweep leader for Java NL queries (Java nDCG .3250->.3710 vs potion)"}
+  },
+  "expressions": [
+    {"query_id": "interface-value-declarations", "expressible": true, "mode": "hybrid", "query": "interface declarations for immutable value shapes"},
+    {"query_id": "instanceof-ternary-fallback", "expressible": true, "mode": "hybrid", "query": "ternary expressions that reuse a context value when its type matches or construct a new one"},
+    {"query_id": "throw-on-policy-failure", "expressible": true, "mode": "hybrid", "query": "throw statements raising newly constructed errors on failure"},
+    {"query_id": "array-filter-pipeline", "expressible": true, "mode": "hybrid", "query": "array filter pipelines with predicate callbacks"},
+    {"query_id": "guarded-set-insertion", "expressible": true, "mode": "hybrid", "query": "set insertions guarded by non-empty checks"},
+    {"query_id": "exact-state-type-name", "expressible": true, "mode": "text", "query": "WorkflowState"},
+    {"query_id": "regex-invalid-parameters-error", "expressible": true, "mode": "regex", "query": "workflow parameters"},
+    {"query_id": "exact-recommended-source-tag", "expressible": true, "mode": "text", "query": "\"recommended\""},
+    {"query_id": "regex-context-key", "expressible": true, "mode": "regex", "query": "workflowState"}
+  ]
+}
