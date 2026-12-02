@@ -56,8 +56,8 @@
     {
       "query_id": "regex-context-key-type",
       "expressible": true,
-      "rule": "language: Go\nrule:\n  any:\n    - kind: identifier\n      regex: workflowStateKey\n    - kind: type_identifier\n      regex: workflowStateKey",
-      "note": "Identifier-text matching via kind+regex rules; anchored whole-identifier form for the key type and its uses."
+      "rule": "language: Go\nrule:\n  any:\n    - kind: identifier\n      regex: \"^workflowStateKey$\"\n    - kind: type_identifier\n      regex: \"^workflowStateKey\"",
+      "note": "Anchored whole-identifier matching via kind+regex rules for the key type and its uses."
     }
   ]
 }
