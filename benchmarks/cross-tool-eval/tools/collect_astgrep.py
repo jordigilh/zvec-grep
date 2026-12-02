@@ -69,14 +69,24 @@ def main():
         norm = json.loads(proc.stdout)
         units = sorted(u for u, v in norm["unit_hits"].items()
                        if qid in v["query_ids"])
+        unmatched = [u for u in norm["unmatched"]]
         out[qid] = {
             "units": units,
             "match_count": norm["matches_total"],
-            "unmatched_count": len(norm["unmatched"]),
+            "unmatched_count": len(unmatched),
+            "unmatched": unmatched,
         }
 
+    provenance = {
+        "ast_grep_version": arms.get("ast_grep_version"),
+        "ast_grep_sha256": arms.get("ast_grep_sha256"),
+        "ast_grep_source": arms.get("ast_grep_source"),
+        "host": subprocess.run(["uname", "-sm"], capture_output=True,
+                               text=True).stdout.strip(),
+    }
+    result = {"provenance": provenance, "queries": out}
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
+    Path(args.out).write_text(json.dumps(result, indent=2) + "\n")
     print(f"wrote {args.out}: {len(out)} queries")
 
 
