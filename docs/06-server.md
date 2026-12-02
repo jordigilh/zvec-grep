@@ -253,9 +253,10 @@ exceeds `maxBytes` unless a single record is itself larger (such a record is
 written intact — dropping records is worse — and moved aside). The retained
 backups together stay within a `keep × maxBytes` configured byte budget —
 except that the newest backup is always retained, so a single oversized
-backup can exceed it until the next rotation displaces it (older ones are
-expired once the total exceeds the budget, so oversized records do not
-accumulate across backups).
+backup can exceed it until the next rotation displaces it. Older backups are
+expired once the total exceeds the budget, so oversized records can occupy
+several backups but only while their combined size fits within it — the
+retained total never grows past the budget plus that one newest backup.
 File writes and rotation use `rotating-file-stream`.
 Surplus numbered backups are removed when the logger opens after reducing `keep`.
 Existing logs are checked on the first write

@@ -313,7 +313,15 @@ impl LogFile {
         // clock. A non-empty aged file still rotates below.
         if self.bytes == 0 {
             self.active_since = now;
-            let _ = write_since(&self.path, now);
+            if write_since(&self.path, now).is_err() {
+                // The update failed, but a STALE sidecar surviving it would
+                // re-age the fresh record after a restart (reopen prefers
+                // the sidecar over mtime). Remove the sidecar so a restart
+                // falls back to the file's mtime, which the write below
+                // refreshes. Best effort: an undeletable sidecar at least
+                // warns through the same channel as other sidecar losses.
+                let _ = fs::remove_file(since_path(&self.path));
+            }
         }
         // Records are expired by accumulation age, not by the last write: a
         // file that has been receiving small daily writes would refresh its
@@ -506,12 +514,15 @@ impl LogFile {
             self.file = Some(file);
             Ok(())
         });
-        // The fresh active file starts a new accumulation clock; the sidecar
-        // write above persists it (its failure rides the warning channel).
+        // The fresh active file starts a new accumulation clock only when
+        // the rotation actually succeeded and the fresh file reopened (the
+        // sidecar write above persists it; its failure rides the warning
+        // channel). A FAILED rotation keeps the old clock: resetting it
+        // would let the un-rotated records silently outlive the window.
         // A successful rotation also clears any corrupt boundary: the
         // corrupt file has been moved aside and the fresh active is clean.
-        self.active_since = now;
         if rotation.is_ok() && reopened.is_ok() {
+            self.active_since = now;
             self.corrupt_boundary = None;
         }
         (rotation.and(reopened), prune_warning)
@@ -1211,6 +1222,151 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&path).expect("active log"),
             "fresh record\nsecond record\n"
+        );
+    }
+
+    /// A stale sidecar that can be read but not updated must not re-age a
+    /// fresh record after a restart: when the empty-file clock restart
+    /// cannot persist `now` to the sidecar, the stale sidecar is removed so
+    /// a reopen falls back to the file's mtime — fresh after the write —
+    /// instead of the stale timestamp.
+    #[cfg(unix)]
+    #[test]
+    fn an_unwritable_stale_sidecar_cannot_reage_a_fresh_record_after_restart() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("home");
+        let log = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24),
+                requests: true,
+            },
+        )
+        .expect("log");
+        let path = home.path().join("daemon").join("logs").join("server.log");
+        let sidecar = since_path(&path);
+        // The empty file carries a stale, READ-ONLY sidecar: readable (so a
+        // restart would load it) but not writable (so the clock restart
+        // cannot update it).
+        write_since(&path, SystemTime::now() - Duration::from_hours(24 * 40)).expect("stale clock");
+        fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o444)).expect("read-only");
+        log.0.lock().expect("log lock").active_since =
+            SystemTime::now() - Duration::from_hours(24 * 40);
+        write(&log, "fresh record\n");
+        assert!(
+            !sidecar.exists(),
+            "the unwritable stale sidecar must be removed, not left in place"
+        );
+        // Restart: reopen reads no sidecar and falls back to the mtime the
+        // write just refreshed, so the fresh record survives the next
+        // append instead of being rotated out by the stale timestamp.
+        drop(log);
+        let reopened = RollingLog::open_at(
+            &path,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24),
+                requests: true,
+            },
+            SystemTime::now(),
+        )
+        .expect("reopen");
+        write(&reopened, "second record\n");
+        assert_eq!(
+            fs::read_to_string(&path).expect("active log"),
+            "fresh record\nsecond record\n",
+            "the restart must not re-age the fresh record via a stale sidecar"
+        );
+    }
+
+    /// A FAILED rotation must not reset the accumulation clock: resetting it
+    /// would let the un-rotated records silently outlive the age window.
+    /// The rotation is made to fail with a read-only logs directory; the
+    /// next append (directory writable again) must still rotate the aged
+    /// file out, which only holds if the clock was preserved.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_rotation_preserves_the_accumulation_clock() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("home");
+        let directory = home.path().join("daemon").join("logs");
+        let log = RollingLog::open_named(
+            home.path(),
+            SERVER_LOG,
+            DaemonLogOptions {
+                max_bytes: 1024,
+                keep: 5,
+                debug: false,
+                max_age: Duration::from_hours(24),
+                requests: true,
+            },
+        )
+        .expect("log");
+        write(&log, "record 1\n");
+        // Age the file past the window, then make the directory read-only
+        // so the age rotation's rename fails and the append is rejected.
+        log.0.lock().expect("log lock").active_since =
+            SystemTime::now() - Duration::from_hours(24 * 40);
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).expect("read-only");
+        log.append(b"record 2\n")
+            .expect_err("a failed rotation must reject the append");
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("writable");
+        // The clock was preserved: this append still sees the aged file and
+        // rotates it out (the backup, stamped with the accumulation start,
+        // is pruned at once). Under a clock reset the file would just keep
+        // accumulating and both records would survive here.
+        write(&log, "record 2\n");
+        assert_eq!(
+            fs::read_to_string(directory.join(SERVER_LOG)).expect("active log"),
+            "record 2\n",
+            "the aged file must be rotated out on the append after the failure"
+        );
+    }
+
+    /// The combined footprint of BOTH daemon logs stays within the budget:
+    /// the daemon opens `server.log` and `requests.log` with the same
+    /// `DaemonLogOptions` (one `log_options` value in `runtime.rs`), and
+    /// `daemon_log_options_from` clamps `keep x (max_bytes + 1)` to the
+    /// 150 MB per-log budget — so the combined bound is twice that, the
+    /// 300 MB cap of #114. This test pins the invariant at test scale:
+    /// both logs under one options value, records large enough to force
+    /// repeated rotation, and the sum over EVERY log file (actives and
+    /// backups of both logs; `.since` sidecars excluded) stays within
+    /// `2 x (keep + 1) x max_bytes`. Without the backup byte budget the
+    /// oversized backups alone push the total past the cap.
+    #[test]
+    fn both_logs_combined_stay_within_the_configured_budget() {
+        let home = tempfile::tempdir().expect("home");
+        // Test scale: 50-byte files with 3 backups and 60-byte records
+        // (each oversized on its own), so the count retention alone would
+        // keep 180 backup bytes against a 150-byte budget.
+        let test_options = options(50, 3);
+        let server = RollingLog::open_named(home.path(), SERVER_LOG, test_options).expect("log");
+        let requests = RollingLog::open_named(home.path(), REQUEST_LOG, test_options).expect("log");
+        let record = format!("{}\n", "x".repeat(59));
+        for _ in 0..8 {
+            write(&server, &record);
+            write(&requests, &record);
+        }
+        let directory = home.path().join("daemon").join("logs");
+        let mut total = 0_u64;
+        for entry in fs::read_dir(&directory).expect("logs directory") {
+            let entry = entry.expect("entry");
+            if entry.file_name().to_string_lossy().ends_with(".since") {
+                continue;
+            }
+            total += entry.metadata().expect("metadata").len();
+        }
+        let cap = 2 * (test_options.keep + 1) * test_options.max_bytes;
+        assert!(
+            total <= cap,
+            "combined footprint of both logs ({total} bytes) must stay within 2 x (keep + 1) x max_bytes ({cap})"
         );
     }
 

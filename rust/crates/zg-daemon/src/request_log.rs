@@ -119,11 +119,15 @@ mod tests {
     #[test]
     fn rotation_keeps_records_complete() {
         let home = tempfile::tempdir().expect("home");
+        // The limit is sized from the records the test WRITES (two per
+        // file), never from a different, smaller record: a limit sized
+        // from `record("t", "q")` holds only one written record per file,
+        // so the test would not exercise multi-record rotation at all.
+        let max_bytes = record("zvec_grep_search", "query 0").to_json_len() as u64 * 2;
         let log = RequestLog::open(
             home.path(),
             DaemonLogOptions {
-                // Two records per file.
-                max_bytes: record("t", "q").to_json_len() as u64 * 2 + 2,
+                max_bytes,
                 keep: 2,
                 debug: false,
                 max_age: std::time::Duration::from_secs(3600),
@@ -141,18 +145,27 @@ mod tests {
             directory.join(format!("{}.1", crate::rolling_log::REQUEST_LOG)),
         )
         .expect("rotated log");
+        let oldest = std::fs::read_to_string(
+            directory.join(format!("{}.2", crate::rolling_log::REQUEST_LOG)),
+        )
+        .expect("second rotated log");
         // Every line in every file is a complete JSON record: rotation
         // happens between records, never inside one. A file is rotated
-        // before a record would push it past the limit, so the active file
-        // holds the final record alone and the newest backup holds the
-        // middle pair.
-        for text in [&active, &backup] {
+        // before a record would push it past the limit, so two whole
+        // records fit per file. The line counts pin the layout — under a
+        // write-then-rotate order (or a limit that holds only one record
+        // per file) these counts change and the assertions fail.
+        for text in [&active, &backup, &oldest] {
             for line in text.lines() {
                 assert!(serde_json::from_str::<serde_json::Value>(line).is_ok());
             }
         }
+        assert_eq!(active.lines().count(), 1);
+        assert_eq!(backup.lines().count(), 2);
+        assert_eq!(oldest.lines().count(), 2);
         assert!(active.contains("query 4"));
-        assert!(backup.contains("query 3"));
+        assert!(backup.contains("query 3") && backup.contains("query 2"));
+        assert!(oldest.contains("query 1") && oldest.contains("query 0"));
     }
 
     /// Serde length of one record, so the rotation test can size files in
