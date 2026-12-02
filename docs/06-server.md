@@ -326,8 +326,10 @@ budget — with the oversized-record exception that the newest backup always
 survives, so the runtime footprint is bounded by the configured limits
 plus at most one oversized record per log while rotations succeed. A
 failed rotation can transiently leave oversized records in both the active
-file and the newest backup; the failure is surfaced on the append and the
-rotation is retried by the next append or maintenance pass. Under the
+file and the newest backup; the failure is surfaced on the append, and the
+rotation is retried by the next append — plus, for `requests.log` only, the
+scheduled maintenance pass (`server.log` has no maintenance schedule; it
+retries on its next write or a restart). Under the
 default limits the daemon's whole log footprint (request log plus server
 log, active files plus backups) stays around 120 MB; `maxBytes`/`keep`
 configurations beyond a 150 MB per-log budget (300 MB across the two logs,
