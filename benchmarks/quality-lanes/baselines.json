@@ -46,139 +46,361 @@
         "note": "18/18 confirmed (precision 100% on resolved edges, recall 100%)",
         "confirmed_pairs": [
           [
-            ["internal/discovery/catalog.go", "WorkflowCatalog.ListActions"],
-            ["internal/discovery/catalog.go", "WorkflowCatalog.ListWorkflows"]
+            [
+              "internal/discovery/catalog.go",
+              "WorkflowCatalog.ListActions"
+            ],
+            [
+              "internal/discovery/catalog.go",
+              "WorkflowCatalog.ListWorkflows"
+            ]
           ],
           [
-            ["internal/discovery/catalog.go", "WorkflowCatalog.ListActions"],
-            ["internal/discovery/filters.go", "ApplyLabelFilters"]
+            [
+              "internal/discovery/catalog.go",
+              "WorkflowCatalog.ListActions"
+            ],
+            [
+              "internal/discovery/filters.go",
+              "ApplyLabelFilters"
+            ]
           ],
           [
-            ["internal/selection/retry.go", "SelectWithRetry"],
-            ["internal/selection/retry.go", "SelfCorrectSelection"]
+            [
+              "internal/selection/retry.go",
+              "SelectWithRetry"
+            ],
+            [
+              "internal/selection/retry.go",
+              "SelfCorrectSelection"
+            ]
           ],
           [
-            ["internal/selection/retry.go", "SelectWithRetry"],
-            ["internal/selection/retry.go", "retrySelection"]
+            [
+              "internal/selection/retry.go",
+              "SelectWithRetry"
+            ],
+            [
+              "internal/selection/retry.go",
+              "retrySelection"
+            ]
           ],
           [
-            ["internal/selection/retry.go", "SelfCorrectSelection"],
-            ["internal/discovery/state.go", "WorkflowStateFromContext"]
+            [
+              "internal/selection/retry.go",
+              "SelfCorrectSelection"
+            ],
+            [
+              "internal/discovery/state.go",
+              "WorkflowStateFromContext"
+            ]
           ],
           [
-            ["internal/selection/retry.go", "SelfCorrectSelection"],
-            ["internal/selection/validator.go", "Validator.SetWorkflowState"]
+            [
+              "internal/selection/retry.go",
+              "SelfCorrectSelection"
+            ],
+            [
+              "internal/selection/validator.go",
+              "Validator.SetWorkflowState"
+            ]
           ],
           [
-            ["internal/selection/retry.go", "SelfCorrectSelection"],
-            ["internal/selection/validator.go", "Validator.Validate"]
+            [
+              "internal/selection/retry.go",
+              "SelfCorrectSelection"
+            ],
+            [
+              "internal/selection/validator.go",
+              "Validator.Validate"
+            ]
           ],
           [
-            ["internal/selection/retry.go", "retrySelection"],
-            ["internal/selection/retry.go", "SelfCorrectSelection"]
+            [
+              "internal/selection/retry.go",
+              "retrySelection"
+            ],
+            [
+              "internal/selection/retry.go",
+              "SelfCorrectSelection"
+            ]
           ],
           [
-            ["internal/selection/validator.go", "Validator.IsAllowed"],
-            ["internal/discovery/state.go", "WorkflowState.Contains"]
+            [
+              "internal/selection/validator.go",
+              "Validator.IsAllowed"
+            ],
+            [
+              "internal/discovery/state.go",
+              "WorkflowState.Contains"
+            ]
           ],
           [
-            ["internal/selection/validator.go", "Validator.Validate"],
-            ["internal/selection/validator.go", "Validator.IsAllowed"]
+            [
+              "internal/selection/validator.go",
+              "Validator.Validate"
+            ],
+            [
+              "internal/selection/validator.go",
+              "Validator.IsAllowed"
+            ]
           ],
           [
-            ["internal/tools/list_workflows.go", "ListWorkflows"],
-            ["internal/discovery/catalog.go", "WorkflowCatalog.ListWorkflows"]
+            [
+              "internal/tools/list_workflows.go",
+              "ListWorkflows"
+            ],
+            [
+              "internal/discovery/catalog.go",
+              "WorkflowCatalog.ListWorkflows"
+            ]
           ],
           [
-            ["internal/tools/list_workflows.go", "ListWorkflows"],
-            ["internal/tools/list_workflows.go", "RecordDiscovered"]
+            [
+              "internal/tools/list_workflows.go",
+              "ListWorkflows"
+            ],
+            [
+              "internal/tools/list_workflows.go",
+              "RecordDiscovered"
+            ]
           ],
           [
-            ["internal/tools/list_workflows.go", "RecordDiscovered"],
-            ["internal/discovery/state.go", "WorkflowState.Add"]
+            [
+              "internal/tools/list_workflows.go",
+              "RecordDiscovered"
+            ],
+            [
+              "internal/discovery/state.go",
+              "WorkflowState.Add"
+            ]
           ],
           [
-            ["internal/tools/select_workflow.go", "HandleSelectWorkflow"],
-            ["internal/discovery/catalog.go", "WorkflowCatalog.GetWorkflow"]
+            [
+              "internal/tools/select_workflow.go",
+              "HandleSelectWorkflow"
+            ],
+            [
+              "internal/discovery/catalog.go",
+              "WorkflowCatalog.GetWorkflow"
+            ]
           ],
           [
-            ["internal/tools/select_workflow.go", "HandleSelectWorkflow"],
-            ["internal/tools/select_workflow.go", "applySelectedWorkflow"]
+            [
+              "internal/tools/select_workflow.go",
+              "HandleSelectWorkflow"
+            ],
+            [
+              "internal/tools/select_workflow.go",
+              "applySelectedWorkflow"
+            ]
           ],
           [
-            ["internal/tools/select_workflow.go", "HandleSelectWorkflow"],
-            ["internal/tools/select_workflow.go", "authorizeSelectionDriver"]
+            [
+              "internal/tools/select_workflow.go",
+              "HandleSelectWorkflow"
+            ],
+            [
+              "internal/tools/select_workflow.go",
+              "authorizeSelectionDriver"
+            ]
           ],
           [
-            ["internal/tools/select_workflow.go", "applySelectedWorkflow"],
-            ["internal/tools/select_workflow.go", "lookupDiscoveredParameters"]
+            [
+              "internal/tools/select_workflow.go",
+              "applySelectedWorkflow"
+            ],
+            [
+              "internal/tools/select_workflow.go",
+              "lookupDiscoveredParameters"
+            ]
           ],
           [
-            ["internal/tools/select_workflow.go", "authorizeSelectionDriver"],
-            ["internal/tools/select_workflow.go", "isWorkflowInDiscoveryResult"]
+            [
+              "internal/tools/select_workflow.go",
+              "authorizeSelectionDriver"
+            ],
+            [
+              "internal/tools/select_workflow.go",
+              "isWorkflowInDiscoveryResult"
+            ]
           ]
         ],
         "refuted_pairs": [],
         "pending_externals": [
           [
-            ["internal/discovery/catalog.go", "WorkflowCatalog.ListWorkflows"],
+            [
+              "internal/discovery/catalog.go",
+              "WorkflowCatalog.ListWorkflows"
+            ],
             "append"
           ],
           [
-            ["internal/discovery/catalog.go", "WorkflowCatalog.ListWorkflows"],
+            [
+              "internal/discovery/catalog.go",
+              "WorkflowCatalog.ListWorkflows"
+            ],
             "len"
           ],
           [
-            ["internal/discovery/catalog.go", "WorkflowCatalog.ListWorkflows"],
+            [
+              "internal/discovery/catalog.go",
+              "WorkflowCatalog.ListWorkflows"
+            ],
             "make"
           ],
-          [["internal/discovery/filters.go", "ApplyLabelFilters"], "append"],
-          [["internal/discovery/filters.go", "ApplyLabelFilters"], "len"],
-          [["internal/discovery/filters.go", "ApplyLabelFilters"], "make"],
-          [["internal/discovery/state.go", "NewWorkflowState"], "make"],
           [
-            ["internal/discovery/state.go", "WithWorkflowState"],
+            [
+              "internal/discovery/filters.go",
+              "ApplyLabelFilters"
+            ],
+            "append"
+          ],
+          [
+            [
+              "internal/discovery/filters.go",
+              "ApplyLabelFilters"
+            ],
+            "len"
+          ],
+          [
+            [
+              "internal/discovery/filters.go",
+              "ApplyLabelFilters"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/discovery/state.go",
+              "NewWorkflowState"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/discovery/state.go",
+              "WithWorkflowState"
+            ],
             "context.WithValue"
           ],
-          [["internal/discovery/state.go", "WorkflowState.Add"], "make"],
-          [["internal/discovery/state.go", "WorkflowState.Add"], "s.mu.Lock"],
-          [["internal/discovery/state.go", "WorkflowState.Add"], "s.mu.Unlock"],
           [
-            ["internal/discovery/state.go", "WorkflowState.Contains"],
+            [
+              "internal/discovery/state.go",
+              "WorkflowState.Add"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/discovery/state.go",
+              "WorkflowState.Add"
+            ],
+            "s.mu.Lock"
+          ],
+          [
+            [
+              "internal/discovery/state.go",
+              "WorkflowState.Add"
+            ],
+            "s.mu.Unlock"
+          ],
+          [
+            [
+              "internal/discovery/state.go",
+              "WorkflowState.Contains"
+            ],
             "s.mu.RLock"
           ],
           [
-            ["internal/discovery/state.go", "WorkflowState.Contains"],
+            [
+              "internal/discovery/state.go",
+              "WorkflowState.Contains"
+            ],
             "s.mu.RUnlock"
           ],
           [
-            ["internal/discovery/state.go", "WorkflowStateFromContext"],
+            [
+              "internal/discovery/state.go",
+              "WorkflowStateFromContext"
+            ],
             "ctx.Value"
           ],
           [
-            ["internal/execution/runner.go", "ValidateWorkflowParameters"],
+            [
+              "internal/execution/runner.go",
+              "ValidateWorkflowParameters"
+            ],
             "fmt.Errorf"
           ],
-          [["internal/metrics/validator.go", "ValidateMetricName"], "rune"],
           [
-            ["internal/metrics/validator.go", "ValidateMetricName"],
+            [
+              "internal/metrics/validator.go",
+              "ValidateMetricName"
+            ],
+            "rune"
+          ],
+          [
+            [
+              "internal/metrics/validator.go",
+              "ValidateMetricName"
+            ],
             "unicode.IsLetter"
           ],
-          [["internal/selection/validator.go", "NewValidator"], "len"],
-          [["internal/selection/validator.go", "NewValidator"], "make"],
           [
-            ["internal/selection/validator.go", "ValidationError.Error"],
+            [
+              "internal/selection/validator.go",
+              "NewValidator"
+            ],
+            "len"
+          ],
+          [
+            [
+              "internal/selection/validator.go",
+              "NewValidator"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/selection/validator.go",
+              "ValidationError.Error"
+            ],
             "fmt.Sprintf"
           ],
-          [["internal/tools/list_workflows.go", "ListWorkflows"], "append"],
-          [["internal/tools/list_workflows.go", "ListWorkflows"], "len"],
-          [["internal/tools/list_workflows.go", "ListWorkflows"], "make"],
           [
-            ["internal/tools/select_workflow.go", "HandleSelectWorkflow"],
+            [
+              "internal/tools/list_workflows.go",
+              "ListWorkflows"
+            ],
+            "append"
+          ],
+          [
+            [
+              "internal/tools/list_workflows.go",
+              "ListWorkflows"
+            ],
+            "len"
+          ],
+          [
+            [
+              "internal/tools/list_workflows.go",
+              "ListWorkflows"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/tools/select_workflow.go",
+              "HandleSelectWorkflow"
+            ],
             "fmt.Errorf"
           ],
           [
-            ["internal/tools/select_workflow.go", "authorizeSelectionDriver"],
+            [
+              "internal/tools/select_workflow.go",
+              "authorizeSelectionDriver"
+            ],
             "fmt.Errorf"
           ]
         ]
@@ -217,142 +439,407 @@
         "note": "16/16 confirmed (precision 100% on resolved edges), recall 16/17",
         "confirmed_pairs": [
           [
-            ["internal/audit/ledger.go", "AuditLedger.Record"],
-            ["internal/permissions/enforcer.go", "Enforcer.RequirePermission"]
+            [
+              "internal/audit/ledger.go",
+              "AuditLedger.Record"
+            ],
+            [
+              "internal/permissions/enforcer.go",
+              "Enforcer.RequirePermission"
+            ]
           ],
           [
-            ["internal/audit/review.go", "CheckAccess"],
-            ["internal/audit/ledger.go", "AuditLedger.Entries"]
+            [
+              "internal/audit/review.go",
+              "CheckAccess"
+            ],
+            [
+              "internal/audit/ledger.go",
+              "AuditLedger.Entries"
+            ]
           ],
           [
-            ["internal/audit/review.go", "CheckAccess"],
-            ["internal/inventory/state.go", "AssetState.Contains"]
+            [
+              "internal/audit/review.go",
+              "CheckAccess"
+            ],
+            [
+              "internal/inventory/state.go",
+              "AssetState.Contains"
+            ]
           ],
           [
-            ["internal/audit/review.go", "CheckAccess"],
-            ["internal/inventory/state.go", "AssetStateFromContext"]
+            [
+              "internal/audit/review.go",
+              "CheckAccess"
+            ],
+            [
+              "internal/inventory/state.go",
+              "AssetStateFromContext"
+            ]
           ],
           [
-            ["internal/inventory/registry.go", "AssetRegistry.ListAssets"],
-            ["internal/inventory/filters.go", "ApplyTagFilters"]
+            [
+              "internal/inventory/registry.go",
+              "AssetRegistry.ListAssets"
+            ],
+            [
+              "internal/inventory/filters.go",
+              "ApplyTagFilters"
+            ]
           ],
           [
-            ["internal/permissions/enforcer.go", "Enforcer.CheckAccess"],
-            ["internal/permissions/policy.go", "PolicySet.IsGranted"]
+            [
+              "internal/permissions/enforcer.go",
+              "Enforcer.CheckAccess"
+            ],
+            [
+              "internal/permissions/policy.go",
+              "PolicySet.IsGranted"
+            ]
           ],
           [
-            ["internal/permissions/enforcer.go", "Enforcer.RequirePermission"],
-            ["internal/permissions/enforcer.go", "Enforcer.CheckAccess"]
+            [
+              "internal/permissions/enforcer.go",
+              "Enforcer.RequirePermission"
+            ],
+            [
+              "internal/permissions/enforcer.go",
+              "Enforcer.CheckAccess"
+            ]
           ],
           [
-            ["internal/tools/list_assets.go", "ListAssets"],
-            ["internal/inventory/registry.go", "AssetRegistry.ListAssets"]
+            [
+              "internal/tools/list_assets.go",
+              "ListAssets"
+            ],
+            [
+              "internal/inventory/registry.go",
+              "AssetRegistry.ListAssets"
+            ]
           ],
           [
-            ["internal/tools/list_assets.go", "ListAssets"],
-            ["internal/tools/list_assets.go", "RecordScanned"]
+            [
+              "internal/tools/list_assets.go",
+              "ListAssets"
+            ],
+            [
+              "internal/tools/list_assets.go",
+              "RecordScanned"
+            ]
           ],
           [
-            ["internal/tools/list_assets.go", "RecordScanned"],
-            ["internal/inventory/state.go", "AssetState.Add"]
+            [
+              "internal/tools/list_assets.go",
+              "RecordScanned"
+            ],
+            [
+              "internal/inventory/state.go",
+              "AssetState.Add"
+            ]
           ],
           [
-            ["internal/tools/select_asset.go", "HandleSelectAsset"],
-            ["internal/audit/ledger.go", "AuditLedger.Record"]
+            [
+              "internal/tools/select_asset.go",
+              "HandleSelectAsset"
+            ],
+            [
+              "internal/audit/ledger.go",
+              "AuditLedger.Record"
+            ]
           ],
           [
-            ["internal/tools/select_asset.go", "HandleSelectAsset"],
-            ["internal/inventory/registry.go", "AssetRegistry.GetAsset"]
+            [
+              "internal/tools/select_asset.go",
+              "HandleSelectAsset"
+            ],
+            [
+              "internal/inventory/registry.go",
+              "AssetRegistry.GetAsset"
+            ]
           ],
           [
-            ["internal/tools/select_asset.go", "HandleSelectAsset"],
-            ["internal/tools/select_asset.go", "applySelectedAsset"]
+            [
+              "internal/tools/select_asset.go",
+              "HandleSelectAsset"
+            ],
+            [
+              "internal/tools/select_asset.go",
+              "applySelectedAsset"
+            ]
           ],
           [
-            ["internal/tools/select_asset.go", "HandleSelectAsset"],
-            ["internal/tools/select_asset.go", "authorizeAccess"]
+            [
+              "internal/tools/select_asset.go",
+              "HandleSelectAsset"
+            ],
+            [
+              "internal/tools/select_asset.go",
+              "authorizeAccess"
+            ]
           ],
           [
-            ["internal/tools/select_asset.go", "authorizeAccess"],
-            ["internal/permissions/enforcer.go", "Enforcer.RequirePermission"]
+            [
+              "internal/tools/select_asset.go",
+              "authorizeAccess"
+            ],
+            [
+              "internal/permissions/enforcer.go",
+              "Enforcer.RequirePermission"
+            ]
           ],
           [
-            ["internal/tools/select_asset.go", "authorizeAccess"],
-            ["internal/tools/select_asset.go", "isAssetInScanResult"]
+            [
+              "internal/tools/select_asset.go",
+              "authorizeAccess"
+            ],
+            [
+              "internal/tools/select_asset.go",
+              "isAssetInScanResult"
+            ]
           ]
         ],
         "refuted_pairs": [],
         "pending_externals": [
-          [["internal/audit/ledger.go", "AuditLedger.Entries"], "append"],
-          [["internal/audit/ledger.go", "AuditLedger.Entries"], "len"],
-          [["internal/audit/ledger.go", "AuditLedger.Entries"], "make"],
-          [["internal/audit/ledger.go", "AuditLedger.Record"], "append"],
-          [["internal/audit/review.go", "CheckAccess"], "len"],
-          [["internal/audit/review.go", "FindingsByAsset"], "append"],
-          [["internal/audit/review.go", "FindingsByAsset"], "make"],
-          [["internal/audit/review.go", "SummarizeSeverity"], "make"],
-          [["internal/inventory/filters.go", "ApplyTagFilters"], "len"],
-          [["internal/inventory/filters.go", "ApplyTagFilters"], "make"],
-          [["internal/inventory/filters.go", "FiltersFromSignal"], "append"],
-          [["internal/inventory/filters.go", "FiltersFromSignal"], "len"],
-          [["internal/inventory/filters.go", "FiltersFromSignal"], "make"],
           [
-            ["internal/inventory/registry.go", "AssetRegistry.ListAssets"],
+            [
+              "internal/audit/ledger.go",
+              "AuditLedger.Entries"
+            ],
             "append"
           ],
           [
-            ["internal/inventory/registry.go", "AssetRegistry.ListAssets"],
+            [
+              "internal/audit/ledger.go",
+              "AuditLedger.Entries"
+            ],
             "len"
           ],
           [
-            ["internal/inventory/registry.go", "AssetRegistry.ListAssets"],
+            [
+              "internal/audit/ledger.go",
+              "AuditLedger.Entries"
+            ],
             "make"
           ],
-          [["internal/inventory/registry.go", "NewAssetRegistry"], "make"],
-          [["internal/inventory/state.go", "AssetState.Add"], "make"],
-          [["internal/inventory/state.go", "AssetState.Add"], "s.mu.Lock"],
-          [["internal/inventory/state.go", "AssetState.Add"], "s.mu.Unlock"],
           [
-            ["internal/inventory/state.go", "AssetState.Contains"],
+            [
+              "internal/audit/ledger.go",
+              "AuditLedger.Record"
+            ],
+            "append"
+          ],
+          [
+            [
+              "internal/audit/review.go",
+              "CheckAccess"
+            ],
+            "len"
+          ],
+          [
+            [
+              "internal/audit/review.go",
+              "FindingsByAsset"
+            ],
+            "append"
+          ],
+          [
+            [
+              "internal/audit/review.go",
+              "FindingsByAsset"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/audit/review.go",
+              "SummarizeSeverity"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/inventory/filters.go",
+              "ApplyTagFilters"
+            ],
+            "len"
+          ],
+          [
+            [
+              "internal/inventory/filters.go",
+              "ApplyTagFilters"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/inventory/filters.go",
+              "FiltersFromSignal"
+            ],
+            "append"
+          ],
+          [
+            [
+              "internal/inventory/filters.go",
+              "FiltersFromSignal"
+            ],
+            "len"
+          ],
+          [
+            [
+              "internal/inventory/filters.go",
+              "FiltersFromSignal"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/inventory/registry.go",
+              "AssetRegistry.ListAssets"
+            ],
+            "append"
+          ],
+          [
+            [
+              "internal/inventory/registry.go",
+              "AssetRegistry.ListAssets"
+            ],
+            "len"
+          ],
+          [
+            [
+              "internal/inventory/registry.go",
+              "AssetRegistry.ListAssets"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/inventory/registry.go",
+              "NewAssetRegistry"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/inventory/state.go",
+              "AssetState.Add"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/inventory/state.go",
+              "AssetState.Add"
+            ],
+            "s.mu.Lock"
+          ],
+          [
+            [
+              "internal/inventory/state.go",
+              "AssetState.Add"
+            ],
+            "s.mu.Unlock"
+          ],
+          [
+            [
+              "internal/inventory/state.go",
+              "AssetState.Contains"
+            ],
             "s.mu.RLock"
           ],
           [
-            ["internal/inventory/state.go", "AssetState.Contains"],
+            [
+              "internal/inventory/state.go",
+              "AssetState.Contains"
+            ],
             "s.mu.RUnlock"
           ],
           [
-            ["internal/inventory/state.go", "AssetStateFromContext"],
+            [
+              "internal/inventory/state.go",
+              "AssetStateFromContext"
+            ],
             "ctx.Value"
           ],
-          [["internal/inventory/state.go", "NewAssetState"], "make"],
           [
-            ["internal/inventory/state.go", "WithAssetState"],
+            [
+              "internal/inventory/state.go",
+              "NewAssetState"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/inventory/state.go",
+              "WithAssetState"
+            ],
             "context.WithValue"
           ],
-          [["internal/permissions/policy.go", "NewPolicySet"], "make"],
-          [["internal/tools/list_assets.go", "ListAssets"], "append"],
-          [["internal/tools/list_assets.go", "ListAssets"], "len"],
-          [["internal/tools/list_assets.go", "ListAssets"], "make"],
           [
-            ["internal/tools/select_asset.go", "HandleSelectAsset"],
+            [
+              "internal/permissions/policy.go",
+              "NewPolicySet"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/tools/list_assets.go",
+              "ListAssets"
+            ],
+            "append"
+          ],
+          [
+            [
+              "internal/tools/list_assets.go",
+              "ListAssets"
+            ],
+            "len"
+          ],
+          [
+            [
+              "internal/tools/list_assets.go",
+              "ListAssets"
+            ],
+            "make"
+          ],
+          [
+            [
+              "internal/tools/select_asset.go",
+              "HandleSelectAsset"
+            ],
             "audit.CheckAccess"
           ],
           [
-            ["internal/tools/select_asset.go", "HandleSelectAsset"],
+            [
+              "internal/tools/select_asset.go",
+              "HandleSelectAsset"
+            ],
             "errors.New"
           ],
           [
-            ["internal/tools/select_asset.go", "HandleSelectAsset"],
+            [
+              "internal/tools/select_asset.go",
+              "HandleSelectAsset"
+            ],
             "errors.New"
           ],
-          [["internal/tools/select_asset.go", "authorizeAccess"], "errors.New"]
+          [
+            [
+              "internal/tools/select_asset.go",
+              "authorizeAccess"
+            ],
+            "errors.New"
+          ]
         ]
       }
     }
   },
   "files": {
+    "CROSS_TOOL_EVALUATION.md": "a5f8bfa97e91d25c9463cf34c8961b505c31bd38cba53873a5bafcbe78518935",
     "FUSION_RECALL_TRACE_2026-11-23.md": "68d2fad05abd3af3d1dceb9526fc69f8933a8cba2c85d4749d4aae323d444b24",
-    "README.md": "7ae2143130d3944700d19c67a4aa1c10d868f630e5cf73d41ce6895a8f898805",
+    "README.md": "79afe5397254fc94ee06112453802818dd0b03adf0170862d4953e08156cdce8",
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
@@ -381,7 +868,7 @@
     "fixtures/go-inventory-audit-v1/manifest.json": "9ff474190cc1756c66f2e693f0596a94a195b03cc53c554383c5489c8f195d22",
     "fixtures/go-inventory-audit-v1/qrels.json": "793cc291d86a912300ce9109e0673f28507af3637e0d6c3f03a08387bf76706c",
     "fixtures/go-inventory-audit-v1/truth.json": "360bb826fa4a1b2b4a0469e2a5c460d8e8487282e4b829b85ee89786cf4dfb79",
-    "fixtures/go-workflow-discovery-v1/README.md": "941302512533f835649591dcdf5cdc2e00261e4441a9be0864cadfaa1fe5f66e",
+    "fixtures/go-workflow-discovery-v1/README.md": "8f2aed0c4873ce34a7eebe32bc17f95f59c8f56ac5c7764b1ec148fa8eb57576",
     "fixtures/go-workflow-discovery-v1/go.mod": "c648eda40444b75722e05f9db739a79109464100d982db9265a786105bc4e6c9",
     "fixtures/go-workflow-discovery-v1/graph-truth.json": "8daa194e19664d95c906858e128997d0736e7d31c7404477a00f375b7c1e91f2",
     "fixtures/go-workflow-discovery-v1/internal/api/types.go": "61eebe88e6da9139677df2ae6eae46d0e92c788e7133fbd4347fc77bc8789b51",
