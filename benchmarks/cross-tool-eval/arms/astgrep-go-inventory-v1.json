@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "arm": "ast-grep",
+  "fixture_id": "go-inventory-audit-v1",
+  "language": "go",
+  "description": "ast-grep idiom expressions per query. expressible=false entries are lane gaps recorded per the cross-tool evaluation standard. Patterns are ast-grep pattern strings (Go); rules are ast-grep YAML rule bodies run via `ast-grep scan --inline-rules`.",
+  "ast_grep_version": "0.51.3",
+  "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
+  "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+  "invocation": "ast-grep run --json -p <pattern> -l go <root> | ast-grep scan --json --inline-rules <rule> <root>",
+  "expressions": [
+    {
+      "query_id": "mutex-deferred-unlock-methods",
+      "expressible": true,
+      "pattern": "defer $S.mu.$F()"
+    },
+    {
+      "query_id": "context-value-plumbing",
+      "expressible": true,
+      "patterns": ["context.WithValue($X, $K, $V)", "$CTX.Value($K{}).($T)"],
+      "note": "ctx.Value matches only as part of its type-assertion expression; explicit arities because $$$ in argument position matches nothing in the Go grammar."
+    },
+    {
+      "query_id": "error-returning-constructors",
+      "expressible": true,
+      "patterns": ["return errors.New($MSG)", "return $A, errors.New($MSG)", "return &AccessDenied{$$$FIELDS}"],
+      "note": "Type-specific error pattern: the generic return &$ERR{$$$F} over-matches pointer constructors of non-error types (same lesson as the Java arm); multi-value returns need their own pattern."
+    },
+    {
+      "query_id": "ranged-loop-with-skip",
+      "expressible": true,
+      "pattern": "for _, $X := range $M {\n\t\t$$$PRE\n\t\tif $COND {\n\t\t\tcontinue\n\t\t}\n\t\t$$$POST\n\t}"
+    },
+    {
+      "query_id": "nil-receiver-guard-methods",
+      "expressible": true,
+      "patterns": ["if $R == nil {\n\t\treturn\n\t}", "if $R == nil {\n\t\treturn $V\n\t}"],
+      "note": "Matches nil-guard early returns on receivers and parameters alike; the truth grades the parameter-guard case accordingly."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "expressible": true,
+      "rule": "language: Go\nrule:\n  any:\n    - kind: identifier\n      regex: \"^AssetState$\"\n    - kind: type_identifier\n      regex: \"^AssetState$\"",
+      "note": "Whole-identifier matching via kind+regex rules."
+    },
+    {
+      "query_id": "regex-access-denied-error",
+      "expressible": true,
+      "rule": "language: Go\nrule:\n  kind: interpreted_string_literal\n  regex: access denied",
+      "note": "Regex over Go string-literal nodes."
+    },
+    {
+      "query_id": "exact-audit-write-permission",
+      "expressible": true,
+      "pattern": "\"audit:write\""
+    },
+    {
+      "query_id": "regex-context-key-type",
+      "expressible": true,
+      "rule": "language: Go\nrule:\n  any:\n    - kind: identifier\n      regex: \"^assetStateKey$\"\n    - kind: type_identifier\n      regex: \"^assetStateKey$\"",
+      "note": "Anchored whole-identifier matching."
+    }
+  ]
+}
