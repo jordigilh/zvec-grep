@@ -18,7 +18,7 @@
     "best-per-language": {
       "model": "local/gte-modernbert-base",
       "device": "cpu",
-      "note": "issue #66 sweep routed Go to gte-modernbert-base, same as default"
+      "note": "per-language leader from the #66 sweep / engine language_profile.rs routing for go"
     }
   },
   "expressions": [

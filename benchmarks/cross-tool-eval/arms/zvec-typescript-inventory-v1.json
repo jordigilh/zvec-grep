@@ -7,19 +7,74 @@
   "zg_sha256": "6353ec55c7132968fde86340b52cf5079a589a3743c1f5cb2eb39d4b66076768",
   "zg_commit": "493f0fdde4f20430aac18187948b1565adb64de0 (rust/ identical to origin/main 0ed2da9)",
   "model_configs": {
-    "default": {"model": "local/gte-modernbert-base", "device": "cpu"},
-    "model2vec": {"model": "local/potion-code-16m-v2", "device": "cpu"},
-    "best-per-language": {"model": "local/all-minilm-l6-v2", "device": "cpu", "note": "issue #66 sweep leader for Java NL queries (Java nDCG .3250->.3710 vs potion)"}
+    "default": {
+      "model": "local/gte-modernbert-base",
+      "device": "cpu"
+    },
+    "model2vec": {
+      "model": "local/potion-code-16m-v2",
+      "device": "cpu"
+    },
+    "best-per-language": {
+      "model": "local/gte-modernbert-base",
+      "device": "cpu",
+      "note": "per-language leader from the #66 sweep / engine language_profile.rs routing for typescript"
+    }
   },
   "expressions": [
-    {"query_id": "guarded-set-insertion", "expressible": true, "mode": "hybrid", "query": "set insertions guarded by non-empty checks"},
-    {"query_id": "context-map-plumbing", "expressible": true, "mode": "hybrid", "query": "functions that read a value from a context map with an instanceof fallback"},
-    {"query_id": "throw-on-policy-failure", "expressible": true, "mode": "hybrid", "query": "functions that throw newly constructed errors on failure"},
-    {"query_id": "array-filter-pipeline", "expressible": true, "mode": "hybrid", "query": "array filter pipelines with predicate callbacks"},
-    {"query_id": "undefined-guard-early-exit", "expressible": true, "mode": "hybrid", "query": "early returns and throws guarding against undefined values"},
-    {"query_id": "exact-state-type-name", "expressible": true, "mode": "text", "query": "AssetState"},
-    {"query_id": "regex-access-denied-error", "expressible": true, "mode": "regex", "query": "access denied"},
-    {"query_id": "exact-audit-write-permission", "expressible": true, "mode": "text", "query": "\"audit:write\""},
-    {"query_id": "regex-context-key", "expressible": true, "mode": "regex", "query": "assetState"}
+    {
+      "query_id": "guarded-set-insertion",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "set insertions guarded by non-empty checks"
+    },
+    {
+      "query_id": "context-map-plumbing",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "functions that read a value from a context map with an instanceof fallback"
+    },
+    {
+      "query_id": "throw-on-policy-failure",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "functions that throw newly constructed errors on failure"
+    },
+    {
+      "query_id": "array-filter-pipeline",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "array filter pipelines with predicate callbacks"
+    },
+    {
+      "query_id": "undefined-guard-early-exit",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "early returns and throws guarding against undefined values"
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "expressible": true,
+      "mode": "text",
+      "query": "AssetState"
+    },
+    {
+      "query_id": "regex-access-denied-error",
+      "expressible": true,
+      "mode": "regex",
+      "query": "access denied"
+    },
+    {
+      "query_id": "exact-audit-write-permission",
+      "expressible": true,
+      "mode": "text",
+      "query": "\"audit:write\""
+    },
+    {
+      "query_id": "regex-context-key",
+      "expressible": true,
+      "mode": "regex",
+      "query": "assetState"
+    }
   ]
 }

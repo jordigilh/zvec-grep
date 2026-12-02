@@ -9,7 +9,8 @@ Inputs per fixture:
 
 Metrics (like-for-like, never mixed in one cell):
   - ast-grep: SetPrecision/SetRecall over its full match set
-  - zvec per config: P@10/R@10 (ranked) AND SetPrecision/SetRecall
+  - zvec per config: P@10/R@10 (ranked; P@10 divides by k even when the
+    exhaustive list is shorter than k) AND SetPrecision/SetRecall
     (set-comparison mode, exhaustive); MRR and nDCG@10 (binary gains)
     are zvec-only — recorded as a metric-level lane gap
   - grade>=2 is the relevance threshold; binary-gain nDCG (the 2-vs-3
@@ -160,8 +161,12 @@ def summarize(rows):
                  if r["ast_grep"].get("set_precision") is not None]
         ag_sr = [r["ast_grep"]["set_recall"] for r in rs
                  if r["ast_grep"].get("set_recall") is not None]
+        # lane gaps are explicit lane_gap records, not empty result sets
+        explicit_gaps = sum(1 for r in rs if r["ast_grep"].get("lane_gap"))
+        empty_results = len(rs) - len(ag_sp) - explicit_gaps
         agg["ast_grep"] = {"set_precision": avg(ag_sp), "set_recall": avg(ag_sr),
-                           "scored": len(ag_sp), "lane_gaps": len(rs) - len(ag_sp)}
+                           "scored": len(ag_sp), "lane_gaps": explicit_gaps,
+                           "empty_result_sets": empty_results}
         agg["zvec"] = {}
         cfgs = set()
         for r in rs:
