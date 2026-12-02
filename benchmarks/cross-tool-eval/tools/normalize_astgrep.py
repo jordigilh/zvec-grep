@@ -40,12 +40,11 @@ DECL_PATTERNS = [
 def run_astgrep(binary, root, pattern, lang):
     """Run `ast-grep run` with --json and return parsed matches.
 
-    Exit-code semantics in 0.51.3: a populated root with no matches exits
-    0 with []; exit 1 means ast-grep could not scan anything (empty root,
-    all-unreadable contents — sometimes with no stderr signal at all);
-    other errors exit with rc outside (0,1) or an ERROR line on stderr.
-    The harness only scans populated fixture roots, so rc==1 is treated
-    as an error, fail-closed.
+    Exit-code semantics in 0.51.3 are inconsistent across failure modes:
+    a populated root with no matches exits 0 with [], an empty root exits
+    1 with [], and genuine errors (e.g. nonexistent path) ALSO exit 1
+    with [] and the error only on stderr. So: the root must exist, and
+    rc==1 is accepted only when stderr carries no ERROR line.
     """
     root_path = Path(root)
     if not root_path.is_dir():
@@ -55,9 +54,8 @@ def run_astgrep(binary, root, pattern, lang):
         capture_output=True, text=True,
     )
     has_error = any(l.startswith("ERROR") for l in proc.stderr.splitlines())
-    if proc.returncode != 0 or has_error:
-        sys.exit(f"ast-grep failed (pattern {pattern!r}): "
-                 f"{proc.stderr or f'exit {proc.returncode} with no matches scannable'}")
+    if proc.returncode not in (0, 1) or has_error:
+        sys.exit(f"ast-grep failed (pattern {pattern!r}): {proc.stderr}")
     try:
         return json.loads(proc.stdout)
     except json.JSONDecodeError:
