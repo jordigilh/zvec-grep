@@ -11,11 +11,17 @@ artifact of that mode, not a retrieval defect).
 
 ## Rollup (macro-average over fixtures)
 
-| Category | Queries | ast-grep SetP | ast-grep SetR | zvec best P@10 | zvec best R@10 | zvec best MRR | zvec best nDCG@10 |
+"zvec best-of-configs" columns are the per-metric maximum across the three
+model configs, shown against ast-grep's single arm — see the per-config
+table for each configuration's own numbers. P@10 divides by k=10 even when
+an exhaustive result list is shorter than k, so single-answer queries score
+below 1.0 by convention.
+
+| Category | Queries | ast-grep SetP | ast-grep SetR | zvec best-of-configs P@10 | zvec best-of-configs R@10 | zvec best-of-configs MRR | zvec best-of-configs nDCG@10 |
 |---|---|---|---|---|---|---|---|
 | (a) exact-text/regex | 40 | 0.896 | 0.988 | 0.195 | 0.988 | 0.950 | 0.961 |
 | (b) structural | 50 | **0.987** | 0.786 | 0.246 | 0.737 | 0.850 | 0.660 |
-| (c) semantic | 80 | lane gap | lane gap | 0.255 | 0.663 | 0.708 | 0.543 |
+| (c) semantic | 80 | lane gap | lane gap | 0.245 | 0.629 | 0.708 | 0.543 |
 
 Per-config zvec detail (macro-averages):
 
@@ -24,10 +30,10 @@ Per-config zvec detail (macro-averages):
 | (a) | all three | 0.195 | 0.988 | 0.950 | 0.961 |
 | (b) | default (gte-modernbert) | 0.180 | 0.526 | 0.589 | 0.464 |
 | (b) | model2vec (potion-code) | **0.246** | **0.737** | **0.850** | **0.660** |
-| (b) | best-per-language (minilm) | 0.230 | 0.651 | 0.660 | 0.545 |
+| (b) | best-per-language (per-lang transformers) | 0.202 | 0.587 | 0.658 | 0.517 |
 | (c) | default | 0.245 | 0.629 | **0.708** | **0.543** |
-| (c) | model2vec | 0.231 | 0.581 | 0.589 | 0.485 |
-| (c) | best-per-language | **0.255** | **0.663** | 0.585 | 0.515 |
+| (c) | model2vec | 0.231 | 0.581 | 0.589 | 0.484 |
+| (c) | best-per-language (per-lang transformers) | 0.241 | **0.629** | 0.685 | 0.541 |
 
 Category (a) zvec numbers are identical across model configs because the
 exact/regex lane runs through managed ripgrep and never invokes the
@@ -45,17 +51,31 @@ embedding model.
    the recall gap is dominated by the declarer/container grade-2 units
    (innermost-span mapping credits the method, not the declaring type).
    zvec's structural numbers depend heavily on the embedding model: the
-   code-domain Model2Vec potion beats the general-purpose default
-   (MRR 0.850 vs 0.589) on structural natural-language queries.
+   code-domain Model2Vec potion beats BOTH the general-purpose default
+   (MRR 0.850 vs 0.589) AND the dedicated per-language transformers from
+   the #66 sweep routing (MRR 0.658) on structural natural-language
+   queries — confirmed with the corrected per-language configurations
+   (e5-small/jina-code/qwen3/gte-modernbert, verified in provenance).
 3. **Semantic (c): zvec-only.** ast-grep cannot express natural-language
-   queries (query-level lane gap on all 80). best-per-language (MiniLM)
-   leads P@10/R@10; the default model leads MRR/nDCG — the model choice
-   is a genuine per-lane trade, confirming the issue #66 sweep.
-4. **zvec set-view SetP is not a retrieval defect.** At the exhaustive
-   limit every hybrid query returns the full unit universe, so SetP ≈
-   graded/universe (~0.10). The meaningful zvec set numbers are R@10
-   (top-10 recall) and SetR.
-5. **Lane gaps (recorded, not scored):** ast-grep — 80 semantic queries
+   queries (query-level lane gap on all 80). The default model leads
+   MRR/nDCG (0.708/0.543) with the corrected per-language transformers
+   close behind (0.685/0.541) — the model choice is a genuine per-lane
+   trade, and the #66 per-language routing helps recall-led uses while
+   the default helps ranking-led uses.
+4. **zvec set-view SetP is mostly an artifact, with a real recall caveat.**
+   At the exhaustive limit most hybrid queries return (nearly) the full
+   unit universe, so SetP ≈ graded/universe (~0.10). The meaningful zvec
+   set numbers are R@10 (top-10 recall) and SetR. Caveat: the default
+   config shows a real set-recall deficit on some structural queries
+   (cat-b SetR 0.972 macro; as low as 0.817 on typescript-inventory,
+   where hybrid queries returned 28 of 43 units and missed graded units)
+   — unmatched-hit normalization losses, not an artifact. The
+   best-per-language and model2vec configs reach SetR 1.0 on cat-b.
+5. **Default-config set recall is model-dependent.** The gte-modernbert
+   default returned fewer resolvable units than the other configs on
+   several fixtures; its cat-b SetR (0.972) trails model2vec and
+   best-per-language (1.0).
+6. **Lane gaps (recorded, not scored):** ast-grep — 80 semantic queries
    (cannot express), MRR/nDCG@10 (unordered set); zvec — none.
 
 ## Verdict (draft, pre-review)
@@ -75,7 +95,9 @@ claim must name its model configuration.
   tracked for M3 CI), zvec-grep @ 493f0fd (rust/ identical to origin/main
   0ed2da9), models gte-modernbert-base / potion-code-16m-v2 /
   all-minilm-l6-v2, all device=cpu, macOS/arm64 (M4 re-measures on
-  helios08).
+  helios08). best-per-language uses the engine's language_profile.rs
+  routing: gte-modernbert (go/ts), multilingual-e5-small (python),
+  jina-embeddings-v2-base-code (rust), qwen3-embedding-0.6b (java).
 - Qrels: adjudicated (blind grader, κ 0.788–0.966, all disagreements
   reconciled with recorded rules; see each truth's adjudication block).
 - Pools: full-universe (arms ∪ manifest units); candidate_pool_complete

@@ -16,9 +16,9 @@
       "device": "cpu"
     },
     "best-per-language": {
-      "model": "local/all-minilm-l6-v2",
+      "model": "local/jina-embeddings-v2-base-code",
       "device": "cpu",
-      "note": "issue #66 sweep leader for NL queries on non-Go languages (Java nDCG .3250->.3710 vs potion)"
+      "note": "per-language leader from the #66 sweep / engine language_profile.rs routing for rust"
     }
   },
   "expressions": [

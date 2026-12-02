@@ -7,19 +7,74 @@
   "zg_sha256": "6353ec55c7132968fde86340b52cf5079a589a3743c1f5cb2eb39d4b66076768",
   "zg_commit": "493f0fdde4f20430aac18187948b1565adb64de0 (rust/ identical to origin/main 0ed2da9)",
   "model_configs": {
-    "default": {"model": "local/gte-modernbert-base", "device": "cpu"},
-    "model2vec": {"model": "local/potion-code-16m-v2", "device": "cpu"},
-    "best-per-language": {"model": "local/all-minilm-l6-v2", "device": "cpu", "note": "issue #66 sweep leader for Python NL queries (Python was MiniLM's strongest lane in the sweep)"}
+    "default": {
+      "model": "local/gte-modernbert-base",
+      "device": "cpu"
+    },
+    "model2vec": {
+      "model": "local/potion-code-16m-v2",
+      "device": "cpu"
+    },
+    "best-per-language": {
+      "model": "local/multilingual-e5-small",
+      "device": "cpu",
+      "note": "per-language leader from the #66 sweep / engine language_profile.rs routing for python"
+    }
   },
   "expressions": [
-    {"query_id": "dataclass-state-declarations", "expressible": true, "mode": "hybrid", "query": "classes decorated as dataclasses"},
-    {"query_id": "dict-get-default-lookup", "expressible": true, "mode": "hybrid", "query": "functions that get a value from a dict with a default fallback"},
-    {"query_id": "raise-on-enforcement-failure", "expressible": true, "mode": "hybrid", "query": "functions that raise an exception on an enforcement failure"},
-    {"query_id": "comprehension-with-condition", "expressible": true, "mode": "hybrid", "query": "comprehensions that filter elements with an if condition"},
-    {"query_id": "none-guard-early-returns", "expressible": true, "mode": "hybrid", "query": "functions that return early when a value is None"},
-    {"query_id": "exact-state-type-name", "expressible": true, "mode": "text", "query": "ScanState"},
-    {"query_id": "regex-access-denied-error", "expressible": true, "mode": "regex", "query": "access denied"},
-    {"query_id": "exact-audit-write-permission", "expressible": true, "mode": "text", "query": "\"audit:write\""},
-    {"query_id": "regex-context-key", "expressible": true, "mode": "regex", "query": "scan_state"}
+    {
+      "query_id": "dataclass-state-declarations",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "classes decorated as dataclasses"
+    },
+    {
+      "query_id": "dict-get-default-lookup",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "functions that get a value from a dict with a default fallback"
+    },
+    {
+      "query_id": "raise-on-enforcement-failure",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "functions that raise an exception on an enforcement failure"
+    },
+    {
+      "query_id": "comprehension-with-condition",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "comprehensions that filter elements with an if condition"
+    },
+    {
+      "query_id": "none-guard-early-returns",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "functions that return early when a value is None"
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "expressible": true,
+      "mode": "text",
+      "query": "ScanState"
+    },
+    {
+      "query_id": "regex-access-denied-error",
+      "expressible": true,
+      "mode": "regex",
+      "query": "access denied"
+    },
+    {
+      "query_id": "exact-audit-write-permission",
+      "expressible": true,
+      "mode": "text",
+      "query": "\"audit:write\""
+    },
+    {
+      "query_id": "regex-context-key",
+      "expressible": true,
+      "mode": "regex",
+      "query": "scan_state"
+    }
   ]
 }
