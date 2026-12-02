@@ -1,0 +1,34 @@
+{
+  "fixture_id": "python-inventory-audit-v1",
+  "reconciliations": [
+    {
+      "query_id": "none-guard-early-returns",
+      "unit_id": "tools/select_asset.py::handle_select_asset",
+      "draft": 2,
+      "blind": 1,
+      "final": 1,
+      "rationale": "Guards None but raises KeyError instead of returning early; the query asks for early-return guards, so the raise-shaped exit is adjacent (R3)."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "audit/review.py::check_access",
+      "draft": 1,
+      "blind": 2,
+      "final": 2,
+      "rationale": "isinstance(state, ScanState) names and actively exercises the type's identity in-span — stronger than a qualifier-only annotation (R3 refined). Recorded rule: type checks (isinstance/instanceof) are grade 2; annotation/parameter references stay grade 1."
+    },
+    {
+      "query_id": "regex-access-denied-error",
+      "unit_id": "permissions/enforcer.py::AccessDenied",
+      "draft": 0,
+      "blind": 2,
+      "final": 0,
+      "rationale": "The 'access denied' text arrives in the class span only through the nested __str__ method — the exact-text nesting exclusion (R1/R2 nesting clause); already enforced for this fixture in the M1 review."
+    }
+  ],
+  "rules_applied": {
+    "none-guard-early-returns": "R3: raise-shaped exit is adjacent to early-return guards.",
+    "exact-state-type-name": "R3 refined: isinstance type checks exercise the type (2); annotations/parameters stay 1.",
+    "regex-access-denied-error": "Nesting exclusion: text through nested __str__ is not judged."
+  }
+}

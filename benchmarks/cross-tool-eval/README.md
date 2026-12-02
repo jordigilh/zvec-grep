@@ -15,6 +15,16 @@ Judgments follow one uniform criterion across all fixtures:
   only through a nested unit — is NOT judged.
 - Grade 3 requires a declaration-level or sole-site justification.
 
+## Adjudication outcome (M2)
+
+All 10 truths are adjudicated (blind grader + reconciliation; see each
+file's `adjudication` block and `blind/reconciliation-*.json`). The
+2-vs-3 boundary showed adjudicator variance across fixtures (multi-site
+structural queries); within-query uniformity is enforced — all sites of
+the same relation shape in one query carry the same grade. The M3 scorer
+uses the grade>=2 threshold for P/R/SetP/SetR and binary-gain nDCG;
+graded gains above the threshold are recorded but not scored on.
+
 
 Working area for the zvec-grep vs ast-grep evaluation defined in
 [jordigilh/zvec-grep#116](https://github.com/jordigilh/zvec-grep/issues/116),

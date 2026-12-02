@@ -2,7 +2,19 @@
   "schema_version": 1,
   "suite_id": "cross-tool-java-inventory-audit",
   "fixture_id": "java-inventory-audit-v1",
-  "judgment_status": "draft",
+  "judgment_status": "adjudicated",
+  "adjudication": {
+    "grader": "blind-1",
+    "blind_report": "../../blind/report-java-inventory-audit-v1.json",
+    "stats": {
+      "threshold_agreement": 73.9,
+      "exact_agreement": 94.7,
+      "quadratic_weighted_kappa": 0.89,
+      "threshold_disagreements": 6
+    },
+    "reconciled_disagreements": 6,
+    "reconciliation": "../../blind/reconciliation-java-inventory-audit-v1.json"
+  },
   "description": "Cross-tool query suite (categories a and b) for the Java inventory-audit fixture, mirroring the Go inventory-audit intents in Java idioms (guarded set insertion, context-map plumbing, throw-on-enforcement, stream-filter skip, null guards; exact/regex for the state type, enforcement error text, permission literal, and context key). Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
   "queries": [
     {
@@ -40,6 +52,11 @@
           "unit_id": "inventory/ScanState.java::ScanState",
           "grade": 2,
           "rationale": "Declares the type the fallback constructs."
+        },
+        {
+          "unit_id": "audit/Review.java::Review.checkAccess",
+          "grade": 1,
+          "rationale": "Calls ScanState.stateFromContext(context) (Review.java:23) but its own span contains neither the context-map read nor the fallback; direct caller of the accessor, not the accessor itself."
         }
       ]
     },
@@ -81,18 +98,18 @@
       "judgments": [
         {
           "unit_id": "inventory/AssetRegistry.java::AssetRegistry.getAsset",
-          "grade": 3,
-          "rationale": "assets.stream().filter(asset -> asset.assetId().equals(assetId)).findFirst()."
+          "grade": 2,
+          "rationale": "assets.stream().filter(asset -> asset.assetId().equals(assetId)).findFirst(); one of three symmetric sites, none sole, so no grade 3."
         },
         {
           "unit_id": "inventory/ScanFilters.java::ScanFilters.applyTagFilters",
-          "grade": 3,
-          "rationale": "assets.stream().filter(asset -> ...allMatch...).toList()."
+          "grade": 2,
+          "rationale": "assets.stream().filter(asset -> ...allMatch...).toList(); one of three symmetric sites, none sole, so no grade 3."
         },
         {
           "unit_id": "audit/AuditLedger.java::AuditLedger.entries",
-          "grade": 3,
-          "rationale": "entries.stream().filter(entry -> entry.assetId().equals(assetId)).toList()."
+          "grade": 2,
+          "rationale": "entries.stream().filter(entry -> entry.assetId().equals(assetId)).toList(); one of three symmetric sites, none sole, so no grade 3."
         }
       ]
     },

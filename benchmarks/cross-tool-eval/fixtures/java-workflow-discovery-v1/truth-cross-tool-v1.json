@@ -2,8 +2,21 @@
   "schema_version": 1,
   "suite_id": "cross-tool-java-workflow-discovery",
   "fixture_id": "java-workflow-discovery-v1",
-  "judgment_status": "draft",
-  "description": "Cross-tool query suite (categories a and b) for the Java workflow-discovery fixture, mirroring the Go pilot's intents in Java idioms. Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
+  "judgment_status": "adjudicated",
+  "description": "Cross-tool query suite (categories a and b) for the Java workflow-discovery fixture, mirroring the Go pilot's intents in Java idioms. Judgments were drafted by the source author, blind-graded (grader blind-1), and reconciled in M2 adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
+  "adjudication": {
+    "grader": "blind-1",
+    "stats": {
+      "judged_units_per_query": 40,
+      "overall_threshold_agreement": 66.7,
+      "overall_exact_agreement": 91.7,
+      "overall_quadratic_weighted_kappa": 0.889,
+      "threshold_disagreements": 8
+    },
+    "reconciled_disagreements": 8,
+    "reconciliation_report": "blind/reconciliation-java-workflow-discovery-v1.json",
+    "notes": "All 8 threshold disagreements resolved (6 to the draft grade, 2 to the blind grade, 0 both-wrong). Two judgments changed relative to the draft: stream-filter-tolist/WorkflowCatalog.getWorkflow 2->1 (near-miss, pattern site absent) and throw-on-policy-failure/ValidationException added at 2 (declaring container of the exception type)."
+  },
   "queries": [
     {
       "id": "record-value-declarations",
@@ -76,6 +89,11 @@
           "rationale": "Throws ValidationException (a RuntimeException) on policy rejection."
         },
         {
+          "unit_id": "selection/WorkflowValidator.java::ValidationException",
+          "grade": 2,
+          "rationale": "Declares the RuntimeException raised when the selection policy fails."
+        },
+        {
           "unit_id": "execution/WorkflowRunner.java::WorkflowRunner.validateParameters",
           "grade": 3,
           "rationale": "Throws IllegalArgumentException for oversized, missing, or unknown parameters."
@@ -96,8 +114,8 @@
         },
         {
           "unit_id": "catalog/WorkflowCatalog.java::WorkflowCatalog.getWorkflow",
-          "grade": 2,
-          "rationale": "Filters a stream but collects with findFirst, not toList."
+          "grade": 1,
+          "rationale": "Filters a stream but collects with findFirst, not toList; the queried filter-to-list site is absent (near-miss)."
         }
       ]
     },

@@ -2,8 +2,19 @@
   "schema_version": 1,
   "suite_id": "cross-tool-typescript-inventory-audit",
   "fixture_id": "typescript-inventory-audit-v1",
-  "judgment_status": "draft",
-  "description": "Cross-tool query suite (categories a and b) for the TypeScript inventory-audit fixture, translating the Go inventory-audit intents into TypeScript idioms. Judgments are source-authored drafts pending M2 pooling and blind adjudication; category (a) judgments follow the uniform text-containment criterion over the manifest's 1-based line spans (grade 3 = declaration/core site, 2 = same-file defining usage, 1 = qualifier-only or incidental occurrence). Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
+  "judgment_status": "adjudicated",
+  "adjudication": {
+    "grader": "blind-1",
+    "stats": {
+      "threshold_agreement": 56.7,
+      "exact_agreement": 91.5,
+      "quadratic_weighted_kappa": 0.795,
+      "threshold_disagreements": 13
+    },
+    "reconciled_disagreements": 13,
+    "reconciliation_file": "benchmarks/cross-tool-eval/blind/reconciliation-typescript-inventory-audit-v1.json"
+  },
+  "description": "Cross-tool query suite (categories a and b) for the TypeScript inventory-audit fixture, translating the Go inventory-audit intents into TypeScript idioms. Judgments were source-authored drafts, adjudicated against the blind-1 audit (see adjudication block); category (a) judgments follow the uniform text-containment criterion over the manifest's 1-based line spans (grade 3 = declaration/core site, 2 = same-file defining usage, 1 = qualifier-only or incidental occurrence). Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
   "queries": [
     {
       "id": "guarded-set-insertion",
@@ -21,6 +32,11 @@
           "unit_id": "inventory/state.ts::AssetState",
           "grade": 2,
           "rationale": "Declares the private readonly ids Set the guard protects."
+        },
+        {
+          "unit_id": "tools/list_assets.ts::recordScanned",
+          "grade": 2,
+          "rationale": "Body is state.add(assetIds) (list_assets.ts:19) — directly invokes the guarded Set insertion one hop from the pattern site."
         }
       ]
     },
@@ -64,6 +80,16 @@
           "unit_id": "permissions/enforcer.ts::AccessDenied",
           "grade": 2,
           "rationale": "Declares the fail-closed error subclass whose instances handleSelectAsset rethrows via throw denied / throw recorded."
+        },
+        {
+          "unit_id": "permissions/enforcer.ts::Enforcer.requirePermission",
+          "grade": 2,
+          "rationale": "Constructs new AccessDenied at the policy-failure site (enforcer.ts:20) for callers to throw; the construction half of the pattern."
+        },
+        {
+          "unit_id": "tools/select_asset.ts::authorizeAccess",
+          "grade": 2,
+          "rationale": "Constructs new Error on scan-policy failure and surfaces AccessDenied (select_asset.ts:25-28), both thrown by its caller."
         }
       ]
     },
@@ -88,6 +114,21 @@
           "unit_id": "audit/ledger.ts::AuditLedger.entries",
           "grade": 3,
           "rationale": "this.records.filter((entry) => entry.assetId === assetId) narrows the ledger by asset."
+        },
+        {
+          "unit_id": "inventory/registry.ts::AssetRegistry",
+          "grade": 2,
+          "rationale": "Declares the assets ReadonlyMap narrowed by the listAssets .filter pipeline (registry.ts:11,16)."
+        },
+        {
+          "unit_id": "inventory/filters.ts::applyTagFilters",
+          "grade": 2,
+          "rationale": "The predicate callback invoked inside the listAssets .filter pipeline (registry.ts:16)."
+        },
+        {
+          "unit_id": "audit/ledger.ts::AuditLedger",
+          "grade": 2,
+          "rationale": "Declares the records array narrowed by the entries .filter pipeline (ledger.ts:10,23)."
         }
       ]
     },

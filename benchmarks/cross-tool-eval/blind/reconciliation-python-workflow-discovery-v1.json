@@ -1,0 +1,24 @@
+{
+  "fixture_id": "python-workflow-discovery-v1",
+  "reconciliations": [
+    {
+      "query_id": "raise-on-validation-failure",
+      "unit_id": "selection/validator.py::Validator",
+      "draft": 0,
+      "blind": 2,
+      "final": 0,
+      "rationale": "Nesting-only container: the raise lives in the nested validate() method; the class adds no declaration-level relation to the raise pattern beyond the nested unit (R2 nesting clause). Not judged."
+    },
+    {
+      "query_id": "raise-on-validation-failure",
+      "unit_id": "tools/workflows.py::handle_select_workflow",
+      "draft": 3,
+      "blind": 1,
+      "final": 2,
+      "rationale": "Raises KeyError on a failed catalog lookup — a genuine raise-on-failed-check, but a lookup guard adjacent to validation rather than validation itself (R3). Neither the sole site nor merely adjacent: grade 2."
+    }
+  ],
+  "rules_applied": {
+    "raise-on-validation-failure": "R2 nesting clause for the Validator container; R3 for the guard-raise site (2, between the draft's 3 and the blind's 1)."
+  }
+}

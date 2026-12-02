@@ -1,0 +1,187 @@
+{
+  "fixture_id": "rust-inventory-audit-v1",
+  "reconciled_by": "reconciliation-arbiter",
+  "policy": "benchmarks/cross-tool-eval/README.md grading policy (uniform text-containment criterion; container rule: enclosing units judged only on declaration-level relation, never on mere span nesting; qualifier-only occurrences grade 1)",
+  "disagreements": [
+    {
+      "query_id": "context-state-extraction",
+      "unit_id": "src/audit/review.rs::check_access",
+      "draft": 0,
+      "blind": 2,
+      "final": 2,
+      "rationale": "R3 (indirect exerciser). check_access calls the extraction accessor and consumes the extracted state: let state = scan_state_from_context(context); if !state.contains(asset_id) (review.rs:14-15). Per-query rule: callers that invoke the extraction accessor and consume its result exercise the queried concept (2); units that merely forward the context map (handle_select_asset, select_asset.rs:42,50, blind grade 1) stay adjacent (1). Consistent within the query: check_access is the only accessor-consuming caller among the graded units."
+    },
+    {
+      "query_id": "context-state-extraction",
+      "unit_id": "src/inventory/state.rs::ScanState",
+      "draft": 2,
+      "blind": 0,
+      "final": 0,
+      "rationale": "R2 (declaring container). The extraction site context.get(\"scan_state\").cloned().unwrap_or_default() is in the free fn scan_state_from_context (state.rs:22-24), outside ScanState's span (struct + impl end at state.rs:20). ScanState declares no context map and no key - it is only the value type stored in the map, which is not a declaration-level relation to the extraction pattern (contrast the policy's 'key type' example). Not judged; blind correct."
+    },
+    {
+      "query_id": "error-returning-constructors",
+      "unit_id": "src/audit/ledger.rs::AuditLedger.record",
+      "draft": 2,
+      "blind": 1,
+      "final": 1,
+      "rationale": "R3 (indirect exerciser / propagator). record returns Result<(), AccessDenied> but only propagates the enforcement error via self.enforcer.require_permission(\"audit:write\")? (ledger.rs:26) and constructs no new error value anywhere in its span (ledger.rs:25-29). The query targets constructors of fresh errors; a pure propagator is adjacent. Draft's own rationale concedes 'constructs no new error'; blind correct."
+    },
+    {
+      "query_id": "error-returning-constructors",
+      "unit_id": "src/permissions/enforcer.rs::Enforcer",
+      "draft": 0,
+      "blind": 2,
+      "final": 0,
+      "rationale": "R2 (declaring container). The Err(AccessDenied { permission: name.to_owned() }) construction is inside the nested method require_permission (enforcer.rs:21-27). Enforcer declares only the policies field (enforcer.rs:4-6); the exception type AccessDenied is a separate top-level struct (enforcer.rs:30-34), not declared by Enforcer. The span contains the site only through a nested unit and adds no declaration-level relation to the queried constructor behavior - not judged. Draft correct."
+    },
+    {
+      "query_id": "iterator-filter-collect",
+      "unit_id": "src/audit/ledger.rs::AuditLedger",
+      "draft": 0,
+      "blind": 2,
+      "final": 0,
+      "rationale": "R2 (declaring container). The filter-collect chain is inside the nested method entries (ledger.rs:32-37). AuditLedger declares records: Vec<AuditRecord> (ledger.rs:13), but a collection field is not a declaration-level relation to the filter-collect pattern - the pattern is the pipeline, not a declared field or type. Blind's rationale relies purely on span nesting ('Span 10-38 includes entries'), which the policy excludes. Not judged; draft correct."
+    },
+    {
+      "query_id": "iterator-filter-collect",
+      "unit_id": "src/inventory/registry.rs::AssetRegistry",
+      "draft": 0,
+      "blind": 2,
+      "final": 0,
+      "rationale": "R2 (declaring container). The chain values().filter(apply_tag_filters).cloned().collect() is inside the nested method list_assets (registry.rs:28-34). AssetRegistry declares assets: HashMap<String, Asset> (registry.rs:13), which is the iterated collection but not a declaration-level relation to the filter-collect pattern itself; blind's rationale is pure span nesting. Same relation shape as AuditLedger and ScanState in this query - all graded identically. Not judged; draft correct."
+    },
+    {
+      "query_id": "iterator-filter-collect",
+      "unit_id": "src/inventory/state.rs::ScanState",
+      "draft": 0,
+      "blind": 2,
+      "final": 0,
+      "rationale": "R2 (declaring container). The chain iter().filter(|id| !id.is_empty()).cloned() consumed by extend is inside the nested method add (state.rs:12-15). ScanState declares ids: HashSet<String> (state.rs:7), the extended collection, but that is not a declaration-level relation to the filter-collect pattern; blind's rationale is pure span nesting. Consistent with the other two containers in this query. Note the contrast: in guarded-shared-state-mutation the same containers' field declarations ARE the shared state the query is about, and those grade-2 judgments (agreed by both graders) stand. Not judged; draft correct."
+    },
+    {
+      "query_id": "guard-early-returns",
+      "unit_id": "src/permissions/enforcer.rs::Enforcer",
+      "draft": 0,
+      "blind": 2,
+      "final": 0,
+      "rationale": "R2 (declaring container). The early return if !self.check_access(name) { return Err(...) } is inside the nested method require_permission (enforcer.rs:21-25). Enforcer declares no field or type central to the guard pattern; blind's rationale is pure span nesting. Not judged; draft correct."
+    },
+    {
+      "query_id": "guard-early-returns",
+      "unit_id": "src/permissions/enforcer.rs::Enforcer.require_permission",
+      "draft": 0,
+      "blind": 2,
+      "final": 2,
+      "rationale": "Own span contains a failed-precondition early return: if !self.check_access(name) { return Err(AccessDenied { .. }) } before any other effect (enforcer.rs:21-25). R4: guard-early-returns has multiple symmetric sites across the fixture (apply_tag_filters, review::check_access, require_permission, authorize_access, handle_select_asset) and no sole site, so symmetric sites grade 2, never 3. Blind correct; draft missed the site."
+    },
+    {
+      "query_id": "guard-early-returns",
+      "unit_id": "src/tools/select_asset.rs::authorize_access",
+      "draft": 0,
+      "blind": 2,
+      "final": 2,
+      "rationale": "First statement early-returns Err when the membership precondition fails: if !is_asset_in_scan_result(result, asset_id) { return Err(\"asset not in current scan result\") } (select_asset.rs:31-33). R4: symmetric site among several, no sole site - grade 2. Blind correct; draft missed the site."
+    },
+    {
+      "query_id": "guard-early-returns",
+      "unit_id": "src/tools/select_asset.rs::handle_select_asset",
+      "draft": 0,
+      "blind": 2,
+      "final": 2,
+      "rationale": "Early Err returns on failed preconditions before registry/ledger state is touched: authorize_access(...)? then if !check_access(context, ledger, asset_id) { return Err(\"asset not covered by audit ledger\") } (select_asset.rs:49-52). R4: symmetric site among several, no sole site - grade 2. Blind correct; draft missed the site."
+    },
+    {
+      "query_id": "guard-early-returns",
+      "unit_id": "src/tools/select_asset.rs::is_asset_in_scan_result",
+      "draft": 2,
+      "blind": 1,
+      "final": 1,
+      "rationale": "if result.recommended_id == asset_id { return true; } (select_asset.rs:18-20) is a positive fast-path return on success, not an early return on a failed precondition; the query intent explicitly targets guards that fire when a precondition fails (empty collection or absent membership) before touching dependent state. Adjacent early-return shape only. Blind correct."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "src/audit/review.rs::check_access",
+      "draft": 1,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R1 (qualifier-only). ScanState appears in check_access's own span only as a parameter type qualifier: context: &HashMap<String, ScanState> (review.rs:10). The documented policy grades qualifier-only or incidental occurrences on exact-text queries 1. Draft correct."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "src/tools/list_assets.rs::list_assets",
+      "draft": 1,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R1 (qualifier-only). ScanState appears only as a parameter type qualifier: state: &mut ScanState (list_assets.rs:10); the body operates on assets/ids, not on the type. Policy grades qualifier-only occurrences 1. Draft correct."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "src/tools/list_assets.rs::record_scanned",
+      "draft": 1,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R1 (qualifier-only). ScanState appears only as a parameter type qualifier: state: &mut ScanState (list_assets.rs:20); the body calls state.add. Same relation shape as the other parameter acceptors in this query - all graded 1 for consistency. Draft correct."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "src/tools/select_asset.rs::handle_select_asset",
+      "draft": 1,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R1 (qualifier-only). ScanState appears only as a parameter type qualifier: context: &HashMap<String, ScanState> (select_asset.rs:42); the body forwards the context to check_access (select_asset.rs:50). Policy grades qualifier-only occurrences 1. Draft correct."
+    },
+    {
+      "query_id": "exact-audit-write-permission",
+      "unit_id": "src/audit/ledger.rs::AuditLedger",
+      "draft": 0,
+      "blind": 2,
+      "final": 0,
+      "rationale": "Exact-text container rule. The literal \"audit:write\" appears in AuditLedger's span only through the nested method record (ledger.rs:26); the policy for exact-text queries explicitly excludes text arriving only through a nested unit, and AuditLedger adds no declaration-level relation to the literal. Not judged; draft correct."
+    },
+    {
+      "query_id": "regex-context-key",
+      "unit_id": "src/audit/review.rs::check_access",
+      "draft": 1,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R1 (qualifier-only/incidental). The queried fragment scan_state appears in check_access's span only inside the accessor name scan_state_from_context (review.rs:14), never as the context key string \"scan_state\" (which occurs only in state.rs:23). Incidental occurrence inside an identifier - policy grades 1. Draft correct."
+    }
+  ],
+  "rules_applied": {
+    "context-state-extraction": {
+      "R2": "src/inventory/state.rs::ScanState 2->0: extraction site is a free fn outside its span; value-type-of-map is not a declaration-level relation.",
+      "R3": "src/audit/review.rs::check_access 0->2: per-query rule - callers that invoke the extraction accessor and consume the extracted state exercise the concept (2); mere forwarders of the context map (handle_select_asset) are adjacent (1). Only one exerciser existed; rule recorded for consistency."
+    },
+    "error-returning-constructors": {
+      "R2": "src/permissions/enforcer.rs::Enforcer 0 (draft upheld): construction site in nested require_permission; Enforcer does not declare the exception type.",
+      "R3": "src/audit/ledger.rs::AuditLedger.record 2->1: pure propagator via ? constructs no fresh error; adjacent."
+    },
+    "iterator-filter-collect": {
+      "R2": "AuditLedger, AssetRegistry, ScanState all 0 (draft upheld): filter-collect sites live in nested methods and a collection field is not a declaration-level relation to the pipeline pattern; blind's 2s were pure span nesting. All three share the same relation shape and were graded identically. (The same containers legitimately hold grade 2 in guarded-shared-state-mutation, where their field declarations ARE the shared state that query is about.)"
+    },
+    "guard-early-returns": {
+      "R2": "src/permissions/enforcer.rs::Enforcer 0 (draft upheld): early-return site in nested require_permission; no declaration-level relation.",
+      "R4": "require_permission, authorize_access, handle_select_asset 0->2: multiple symmetric precondition-failure early-return sites exist and no sole site, so symmetric sites grade 2, never 3. Note: the pre-existing grade-3 judgments (apply_tag_filters, review::check_access) were agreements outside the 18 reconciled disagreements and were left unchanged per the reconciliation scope, though R4 would suggest 2 for them in a future pass."
+    },
+    "exact-state-type-name": {
+      "R1": "check_access, list_assets, record_scanned, handle_select_asset all 1 (draft upheld): ScanState appears only as a parameter type qualifier in each unit's own span; policy grades qualifier-only occurrences 1."
+    },
+    "exact-audit-write-permission": {
+      "policy-exact-text-container": "AuditLedger 0 (draft upheld): literal \"audit:write\" arrives only through nested record; exact-text policy excludes nested-unit text."
+    },
+    "regex-context-key": {
+      "R1": "check_access 1 (draft upheld): fragment scan_state occurs only inside the accessor identifier, not as the key string; incidental occurrence grades 1."
+    }
+  },
+  "both_graders_wrong": [],
+  "residual_draft_vs_final_threshold_disagreements": [
+    "context-state-extraction / src/audit/review.rs::check_access (draft 0, final 2)",
+    "context-state-extraction / src/inventory/state.rs::ScanState (draft 2, final 0)",
+    "error-returning-constructors / src/audit/ledger.rs::AuditLedger.record (draft 2, final 1)",
+    "guard-early-returns / src/permissions/enforcer.rs::Enforcer.require_permission (draft 0, final 2)",
+    "guard-early-returns / src/tools/select_asset.rs::authorize_access (draft 0, final 2)",
+    "guard-early-returns / src/tools/select_asset.rs::handle_select_asset (draft 0, final 2)",
+    "guard-early-returns / src/tools/select_asset.rs::is_asset_in_scan_result (draft 2, final 1)"
+  ]
+}

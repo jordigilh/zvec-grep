@@ -2,7 +2,7 @@
   "schema_version": 1,
   "suite_id": "cross-tool-python-workflow-discovery",
   "fixture_id": "python-workflow-discovery-v1",
-  "judgment_status": "draft",
+  "judgment_status": "adjudicated",
   "description": "Cross-tool query suite (categories a and b) for the Python workflow-discovery fixture. Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
   "queries": [
     {
@@ -87,8 +87,8 @@
         },
         {
           "unit_id": "tools/workflows.py::handle_select_workflow",
-          "grade": 3,
-          "rationale": "Raises KeyError(workflow_id) when the catalog lookup returns None."
+          "grade": 2,
+          "rationale": "Raises KeyError on a failed catalog lookup — a genuine raise-on-failed-check, but a lookup guard adjacent to validation rather than validation itself."
         },
         {
           "unit_id": "selection/validator.py::ValidationError",
@@ -261,5 +261,13 @@
         }
       ]
     }
-  ]
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "threshold_agreement": 92.6,
+    "exact_agreement": 95.6,
+    "quadratic_weighted_kappa": 0.952,
+    "reconciled_disagreements": 2,
+    "reconciliation_file": "blind/reconciliation-python-workflow-discovery-v1.json"
+  }
 }

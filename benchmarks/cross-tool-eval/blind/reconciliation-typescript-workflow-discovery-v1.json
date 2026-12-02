@@ -1,0 +1,99 @@
+{
+  "fixture_id": "typescript-workflow-discovery-v1",
+  "arbiter": "reconciliation-arbiter",
+  "grader": "blind-1",
+  "source_report": "report-typescript-workflow-discovery-v1.json",
+  "rules_applied": [
+    {
+      "rule": "R1",
+      "statement": "Qualifier-only references (draft 1 vs blind 2) are graded 1 per the documented policy.",
+      "application": "Not triggered: the four exact-state-type-name units each contain the exact name 'WorkflowState' verbatim in their own span as a type annotation (validator.ts:6, validator.ts:10, workflows.ts:14, workflows.ts:20) — direct in-span occurrences, not qualifier-only. R1 therefore does not cap them at 1."
+    },
+    {
+      "rule": "R2",
+      "statement": "Declaring containers (draft 2 vs blind 0/1): containers declaring the central fields/type grade 2; nesting-only containers are NOT judged.",
+      "application": "guarded-set-insertion / WorkflowState: the class declares the guarded field 'ids = new Set<string>()' (state.ts:2) and encloses the guarded insertion in add() (state.ts:6) — declaring container, final 2. instanceof-ternary-fallback / WorkflowState: state.ts:1 declares the central type named by both the instanceof test and the fallback constructor at state.ts:17 — declaration-level relation to the central type, final 2. Neither case is nesting-only."
+    },
+    {
+      "rule": "R3",
+      "statement": "Indirect exercisers (draft 0 vs blind 2): 1 vs 2 per source, consistent within each query; for exact-recommended-source-tag the query is the quoted literal.",
+      "application": "exact-recommended-source-tag: the stored query is the quoted literal \"\\\"recommended\\\"\" (quotes included). Against source, the quoted literal appears only at workflows.ts:62 inside lookupDiscoveredParameters (sole site, grade 3, both graders agree). tools/workflows.ts::DiscoveryResult declares the field name 'recommended: string' (workflows.ts:5) without quotes — a same-word, different-concept occurrence relative to the quoted-literal query. Per-query rule: quoted-literal containment governs; bare-identifier occurrences of 'recommended' are incidental and grade 1, matching the agreed grade-1 treatment of like-named field occurrences under regex-context-key. Final 1 for DiscoveryResult; for consistency the same rule grades tools/workflows.ts::isWorkflowInDiscoveryResult (reads result.recommended, workflows.ts:28; blind 1, draft unjudged) at 1 — a sub-threshold consistency application, not one of the 8 disagreements."
+    },
+    {
+      "rule": "R4",
+      "statement": "Multi-site with no sole site: all symmetric sites 2; no 3.",
+      "application": "Not triggered: no disagreement involved symmetric multi-site units."
+    },
+    {
+      "rule": "both-wrong",
+      "statement": "Where neither draft nor blind is source-correct, assign the source-correct grade and flag it.",
+      "application": "array-filter-pipeline / WorkflowCatalog.getWorkflow: draft 2 over-claimed (catalog.ts:21 uses .find(...), not .filter — the span contains no .filter site), blind 0 under-recorded (the unit does narrow a collection with a predicate callback, the deliberate findFirst analog of the pattern). Source-correct grade 1: an honest near-miss record, mirroring the policy's grade-1 for incidental occurrences. exact-recommended-source-tag / DiscoveryResult: draft 0 (no quoted literal in span) and blind 2 (field declaration) both wrong; source-correct grade 1 per the R3 quoted-literal rule."
+    }
+  ],
+  "disagreements": [
+    {
+      "query_id": "instanceof-ternary-fallback",
+      "unit_id": "discovery/state.ts::WorkflowState",
+      "draft": 2,
+      "blind": 0,
+      "final": 2,
+      "rationale": "R2: state.ts:1 'export class WorkflowState' declares the central type of the pattern — both the instanceof test and the fallback constructor at state.ts:17 name it. Declaration-level relation to the central type; not a nesting-only container."
+    },
+    {
+      "query_id": "array-filter-pipeline",
+      "unit_id": "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+      "draft": 2,
+      "blind": 0,
+      "final": 1,
+      "rationale": "Both-wrong. catalog.ts:21 narrows with a predicate callback but via .find(...), not .filter — the span contains no .filter pipeline site (so not 2), yet it is the deliberate findFirst analog of the predicate-narrowing intent, not an unrelated unit (so more than 0). Source-correct grade 1, flagged."
+    },
+    {
+      "query_id": "guarded-set-insertion",
+      "unit_id": "discovery/state.ts::WorkflowState",
+      "draft": 2,
+      "blind": 1,
+      "final": 2,
+      "rationale": "R2: state.ts:2 declares the private readonly 'ids = new Set<string>()' that the guard protects, and the class span encloses the guarded insertion in add() (state.ts:6). Declaring container — grade 2; the blind grader's own rationale concedes the declaration."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "selection/validator.ts::WorkflowValidator",
+      "draft": 1,
+      "blind": 2,
+      "final": 2,
+      "rationale": "R1 not applicable: validator.ts:6 'private workflowState: WorkflowState | undefined' contains the exact name verbatim in the unit's own span as a type annotation — a direct typed use, not a qualifier-only occurrence. Consistent with the agreed grade 2 on stateFromContext, whose return-type annotation is the same kind of use."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "selection/validator.ts::WorkflowValidator.setWorkflowState",
+      "draft": 1,
+      "blind": 2,
+      "final": 2,
+      "rationale": "R1 not applicable: validator.ts:10 parameter 'state: WorkflowState' is a verbatim in-span typed use of the exact name; the type-only import on line 1 is outside the method span. Direct occurrence, grade 2."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "tools/workflows.ts::listWorkflows",
+      "draft": 1,
+      "blind": 2,
+      "final": 2,
+      "rationale": "R1 not applicable: workflows.ts:14 parameter 'state: WorkflowState' is a verbatim in-span typed use of the exact name. Direct occurrence, grade 2, consistent with the other typed uses in this query."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "unit_id": "tools/workflows.ts::recordDiscoveredWorkflows",
+      "draft": 1,
+      "blind": 2,
+      "final": 2,
+      "rationale": "R1 not applicable: workflows.ts:20 parameter 'state: WorkflowState' is a verbatim in-span typed use of the exact name. Direct occurrence, grade 2, consistent with the other typed uses in this query."
+    },
+    {
+      "query_id": "exact-recommended-source-tag",
+      "unit_id": "tools/workflows.ts::DiscoveryResult",
+      "draft": 0,
+      "blind": 2,
+      "final": 1,
+      "rationale": "R3: the query is the quoted literal \"recommended\" (quotes included); the only span containing it is lookupDiscoveredParameters at workflows.ts:62 (grade 3, agreed). workflows.ts:5 declares the field name 'recommended' without quotes — a same-word, different-concept occurrence, incidental like the like-named field occurrences graded 1 under regex-context-key. Final 1; both draft (0) and blind (2) wrong, flagged."
+    }
+  ]
+}

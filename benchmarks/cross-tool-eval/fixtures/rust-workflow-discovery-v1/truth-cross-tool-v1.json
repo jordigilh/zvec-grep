@@ -2,7 +2,7 @@
   "schema_version": 1,
   "suite_id": "cross-tool-rust-workflow-discovery",
   "fixture_id": "rust-workflow-discovery-v1",
-  "judgment_status": "draft",
+  "judgment_status": "adjudicated",
   "description": "Cross-tool query suite (categories a and b) for the Rust workflow-discovery fixture. Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here. Grading criterion (uniform, text-containment): 3 = declaration/core defining occurrence, 2 = same-file defining usage, 1 = qualifier-only or incidental occurrence.",
   "queries": [
     {
@@ -31,6 +31,16 @@
           "unit_id": "src/selection/validator.rs::WorkflowValidator",
           "grade": 2,
           "rationale": "Declares the workflow_state: Option<WorkflowState> field the mutator writes."
+        },
+        {
+          "unit_id": "src/tools/workflows.rs::list_workflows",
+          "grade": 1,
+          "rationale": "Free function forwarding its state: &mut WorkflowState to record_discovered_workflows without mutating state itself (workflows.rs:16-24); not an impl &mut self method. Adjacent exerciser of the guarded-mutation pattern, graded 1 per the adjudicated per-query rule."
+        },
+        {
+          "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
+          "grade": 1,
+          "rationale": "Free function delegating the mutation to state.add (workflows.rs:26-28); one-hop caller, not an impl &mut self method. Adjacent exerciser, graded 1 per the adjudicated per-query rule."
         }
       ]
     },
@@ -49,7 +59,7 @@
         {
           "unit_id": "src/discovery/state.rs::WorkflowState",
           "grade": 2,
-          "rationale": "The value type stored in the context map (HashMap<String, WorkflowState>)."
+          "rationale": "Declares the central type of the query: the WorkflowState stored as the context map's value type and returned by the extraction (state.rs:4-6, 19-21). Declaration-level relation to the query's central type grades 2 (adjudicated, R2)."
         }
       ]
     },
@@ -81,14 +91,19 @@
           "rationale": "Returns Err(ValidationError { workflow_id: workflow_id.to_owned() }) on rejection."
         },
         {
-          "unit_id": "src/selection/retry.rs::self_correct_selection",
+          "unit_id": "src/selection/validator.rs::ValidationError",
           "grade": 2,
-          "rationale": "Propagates the error with the ? operator (validator.validate(workflow_id)?) but constructs no new error."
+          "rationale": "Declares the exception type newly constructed on failure by WorkflowValidator.validate: Err(ValidationError { workflow_id: ... }) (validator.rs:4-6, 37-39). Declaration-level relation to the constructed error type grades 2 (adjudicated, R2)."
+        },
+        {
+          "unit_id": "src/selection/retry.rs::self_correct_selection",
+          "grade": 1,
+          "rationale": "Propagates the validator's error via ? but constructs no new error (retry.rs:18). Propagation only, graded 1 per the adjudicated per-query rule."
         },
         {
           "unit_id": "src/selection/retry.rs::select_with_retry",
-          "grade": 2,
-          "rationale": "Delegates the error arm to self_correct_selection via match; constructs no new error."
+          "grade": 1,
+          "rationale": "Constructs no new error and does not propagate directly: delegates the Err arm to self_correct_selection (retry.rs:8-11). Propagation/delegation only, graded 1 per the adjudicated per-query rule."
         }
       ]
     },
@@ -116,8 +131,8 @@
         },
         {
           "unit_id": "src/discovery/state.rs::WorkflowState.add",
-          "grade": 3,
-          "rationale": "Filter chain consumed by extend instead of collect: workflow_ids.iter().filter(|id| !id.is_empty()).cloned() inside self.ids.extend(...)."
+          "grade": 2,
+          "rationale": "Filter chain consumed by extend instead of collect: workflow_ids.iter().filter(|id| !id.is_empty()).cloned() inside self.ids.extend(...) (state.rs:10-11). Satisfies the filter-and-materialize intent in substance, but is the extend analog, not a literal collect, and is one of four symmetric sites with no sole-site justification; graded 2 (adjudicated, R4)."
         }
       ]
     },
@@ -130,13 +145,13 @@
       "judgments": [
         {
           "unit_id": "src/discovery/state.rs::WorkflowState.add",
-          "grade": 3,
-          "rationale": "Accepts workflow_ids: &[String] and records them into the state set."
+          "grade": 2,
+          "rationale": "Accepts workflow_ids: &[String] and records them into the state set (state.rs:9-11). Full intent match but one of two symmetric recorder sites; no sole-site or declaration-level justification for 3; graded 2 (adjudicated, R4)."
         },
         {
           "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
-          "grade": 3,
-          "rationale": "Accepts workflow_ids: &[String] and forwards them to state.add(workflow_ids)."
+          "grade": 2,
+          "rationale": "Accepts workflow_ids: &[String] and forwards them to state.add (workflows.rs:26-28). One of two symmetric slice-accepting recorder sites; policy reserves 3 for declaration-level or sole-site justification; graded 2 (adjudicated, R4; both graders had awarded 3)."
         }
       ]
     },
@@ -159,23 +174,23 @@
         },
         {
           "unit_id": "src/selection/validator.rs::WorkflowValidator",
-          "grade": 1,
-          "rationale": "Holds a field of the type; references it via the crate path (workflow_state: Option<WorkflowState>)."
+          "grade": 2,
+          "rationale": "Uses WorkflowState in type position within its own span: workflow_state: Option<WorkflowState> (validator.rs:10). Type-position usage, not qualifier-only; graded 2 (adjudicated)."
         },
         {
           "unit_id": "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
-          "grade": 1,
-          "rationale": "Accepts the type as a parameter (state: WorkflowState); qualifier-only reference."
+          "grade": 2,
+          "rationale": "Accepts the type as a parameter in type position — state: WorkflowState — and stores it (validator.rs:21-23). Type-position usage, not qualifier-only; graded 2 (adjudicated)."
         },
         {
           "unit_id": "src/tools/workflows.rs::list_workflows",
-          "grade": 1,
-          "rationale": "Accepts the type as a parameter (state: &mut WorkflowState); qualifier-only reference."
+          "grade": 2,
+          "rationale": "Accepts the type as a parameter in type position — state: &mut WorkflowState (workflows.rs:16). Type-position usage, not qualifier-only; graded 2 (adjudicated)."
         },
         {
           "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
-          "grade": 1,
-          "rationale": "Accepts the type as a parameter (state: &mut WorkflowState); qualifier-only reference."
+          "grade": 2,
+          "rationale": "Accepts the type as a parameter in type position — state: &mut WorkflowState (workflows.rs:26). Type-position usage, not qualifier-only; graded 2 (adjudicated)."
         }
       ]
     },
@@ -227,7 +242,7 @@
         {
           "unit_id": "src/selection/validator.rs::WorkflowValidator.new",
           "grade": 2,
-          "rationale": "Initializes the field: workflow_state: None."
+          "rationale": "Writes the field at construction: workflow_state: None (validator.rs:17). A field write in the unit's own span, symmetric with the setter write graded 2; graded 2 per the adjudicated per-query rule."
         },
         {
           "unit_id": "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
@@ -241,5 +256,19 @@
         }
       ]
     }
-  ]
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "report": "benchmarks/cross-tool-eval/blind/report-rust-workflow-discovery-v1.json",
+    "grades": "benchmarks/cross-tool-eval/blind/grades-rust-workflow-discovery-v1.json",
+    "stats_from_report": {
+      "threshold_agreement": 67.6,
+      "exact_agreement": 90.3,
+      "quadratic_weighted_kappa": 0.884,
+      "threshold_disagreements": 11
+    },
+    "reconciled_disagreements": 11,
+    "ambiguity_resolutions": 3,
+    "reconciliation_path": "benchmarks/cross-tool-eval/blind/reconciliation-rust-workflow-discovery-v1.json"
+  }
 }

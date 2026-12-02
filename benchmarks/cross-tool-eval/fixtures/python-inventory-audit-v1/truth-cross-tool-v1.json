@@ -2,7 +2,7 @@
   "schema_version": 1,
   "suite_id": "cross-tool-python-inventory-audit",
   "fixture_id": "python-inventory-audit-v1",
-  "judgment_status": "draft",
+  "judgment_status": "adjudicated",
   "description": "Cross-tool query suite (categories a and b) for the Python inventory-audit fixture, translating the go-inventory-audit domain intents into Python idioms: state-guard -> dataclass state declarations, context plumbing -> dict .get with default fallback, error-raising constructors -> raise on enforcement failure, ranged-loop-with-skip -> comprehension with if clause, nil-guard -> None-guard early returns. Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
   "queries": [
     {
@@ -160,8 +160,8 @@
         },
         {
           "unit_id": "tools/select_asset.py::handle_select_asset",
-          "grade": 2,
-          "rationale": "if asset is None: raise KeyError(asset_id) guards the lookup, but raises instead of early-returning; a None-parameter guard, not a plain early return."
+          "grade": 1,
+          "rationale": "Guards None but raises KeyError instead of returning early; adjacent to the early-return-guard pattern."
         }
       ]
     },
@@ -184,8 +184,8 @@
         },
         {
           "unit_id": "audit/review.py::check_access",
-          "grade": 1,
-          "rationale": "isinstance(state, ScanState) recheck; qualifier-only usage reached via the inventory.state import."
+          "grade": 2,
+          "rationale": "isinstance(state, ScanState) names and actively exercises the type identity in-span; type checks are grade 2, annotation/parameter references grade 1."
         },
         {
           "unit_id": "tools/list_assets.py::list_assets",
@@ -246,5 +246,13 @@
         }
       ]
     }
-  ]
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "threshold_agreement": 90.3,
+    "exact_agreement": 95.1,
+    "quadratic_weighted_kappa": 0.95,
+    "reconciled_disagreements": 3,
+    "reconciliation_file": "blind/reconciliation-python-inventory-audit-v1.json"
+  }
 }
