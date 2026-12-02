@@ -331,8 +331,8 @@
     },
     "regex-context-key": {
       "units": [
-        "inventory/state.py::_scan_state_key",
-        "inventory/state.py::state_from_context"
+        "inventory/state.py::state_from_context",
+        "inventory/state.py::_scan_state_key"
       ],
       "match_count": 2,
       "raw_match_count": 2,

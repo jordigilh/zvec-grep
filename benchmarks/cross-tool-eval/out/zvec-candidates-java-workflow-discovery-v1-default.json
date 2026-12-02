@@ -299,8 +299,8 @@
       "units": [
         "discovery/WorkflowState.java::WorkflowState.stateFromContext",
         "selection/WorkflowValidator.java::WorkflowValidator",
-        "selection/WorkflowValidator.java::WorkflowValidator.isAllowed",
-        "selection/WorkflowValidator.java::WorkflowValidator.setWorkflowState"
+        "selection/WorkflowValidator.java::WorkflowValidator.setWorkflowState",
+        "selection/WorkflowValidator.java::WorkflowValidator.isAllowed"
       ],
       "match_count": 4,
       "raw_match_count": 4,

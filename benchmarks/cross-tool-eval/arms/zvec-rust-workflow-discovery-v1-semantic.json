@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "arm": "zvec-grep",
+  "fixture_id": "rust-workflow-discovery-v1",
+  "description": "zvec-grep semantic-lane (category c) expressions, generated from the existing adjudicated truth.json. ast-grep cannot express these natural-language queries: the semantic lane is zvec-only with ast-grep lane gaps.",
+  "set_comparison_limit": 39,
+  "zg_sha256": "6353ec55c7132968fde86340b52cf5079a589a3743c1f5cb2eb39d4b66076768",
+  "zg_commit": "493f0fdde4f20430aac18187948b1565adb64de0 (rust/ identical to origin/main 0ed2da9)",
+  "model_configs": {
+    "default": {
+      "model": "local/gte-modernbert-base",
+      "device": "cpu"
+    },
+    "model2vec": {
+      "model": "local/potion-code-16m-v2",
+      "device": "cpu"
+    },
+    "best-per-language": {
+      "model": "local/all-minilm-l6-v2",
+      "device": "cpu",
+      "note": "issue #66 sweep leader for NL queries on non-Go languages (Java nDCG .3250->.3710 vs potion)"
+    }
+  },
+  "expressions": [
+    {
+      "query_id": "record-discovered-membership",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "Where are workflow IDs returned by list_workflows recorded for later validation?"
+    },
+    {
+      "query_id": "reject-undiscovered-workflow",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "How is a catalog-valid workflow rejected when it was not returned by workflow discovery?"
+    },
+    {
+      "query_id": "forward-labels-to-discovery",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "How are signal labels converted into filters before workflow discovery lists actions?"
+    },
+    {
+      "query_id": "preserve-membership-on-retry",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "How does discovered workflow membership survive self-correction retries?"
+    },
+    {
+      "query_id": "interactive-selection-guard",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "Where does interactive selection reject a workflow absent from the current discovery result?"
+    },
+    {
+      "query_id": "validate-workflow-parameters",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "Where are remediation workflow parameters validated before execution?"
+    },
+    {
+      "query_id": "empty-discovery-fails-closed",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "What happens when workflow discovery returns no IDs and a selection is attempted?"
+    },
+    {
+      "query_id": "copy-selected-workflow-details",
+      "expressible": true,
+      "mode": "hybrid",
+      "query": "How does selection assemble the final investigation result from the chosen workflow and the discovery result?"
+    }
+  ]
+}

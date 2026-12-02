@@ -284,8 +284,8 @@
       "units": [
         "discovery/state.py::state_from_context",
         "selection/validator.py::Validator.__init__",
-        "selection/validator.py::Validator.is_allowed",
-        "selection/validator.py::Validator.set_workflow_state"
+        "selection/validator.py::Validator.set_workflow_state",
+        "selection/validator.py::Validator.is_allowed"
       ],
       "match_count": 4,
       "raw_match_count": 5,

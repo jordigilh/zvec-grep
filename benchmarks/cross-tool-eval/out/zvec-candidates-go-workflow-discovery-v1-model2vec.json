@@ -264,11 +264,11 @@
     },
     "exact-state-type-name": {
       "units": [
-        "internal/discovery/state.go::NewWorkflowState",
-        "internal/discovery/state.go::WithWorkflowState",
         "internal/discovery/state.go::WorkflowState",
+        "internal/discovery/state.go::NewWorkflowState",
         "internal/discovery/state.go::WorkflowState.Add",
         "internal/discovery/state.go::WorkflowState.Contains",
+        "internal/discovery/state.go::WithWorkflowState",
         "internal/discovery/state.go::WorkflowStateFromContext",
         "internal/selection/retry.go::SelfCorrectSelection",
         "internal/selection/validator.go::Validator",
@@ -307,9 +307,9 @@
     },
     "regex-context-key-type": {
       "units": [
+        "internal/discovery/state.go::workflowStateKey",
         "internal/discovery/state.go::WithWorkflowState",
-        "internal/discovery/state.go::WorkflowStateFromContext",
-        "internal/discovery/state.go::workflowStateKey"
+        "internal/discovery/state.go::WorkflowStateFromContext"
       ],
       "match_count": 3,
       "raw_match_count": 3,

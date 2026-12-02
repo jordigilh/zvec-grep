@@ -237,8 +237,8 @@
       "units": [
         "discovery/state.ts::stateFromContext",
         "selection/validator.ts::WorkflowValidator",
-        "selection/validator.ts::WorkflowValidator.isAllowed",
-        "selection/validator.ts::WorkflowValidator.setWorkflowState"
+        "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "selection/validator.ts::WorkflowValidator.isAllowed"
       ],
       "match_count": 4,
       "raw_match_count": 4,

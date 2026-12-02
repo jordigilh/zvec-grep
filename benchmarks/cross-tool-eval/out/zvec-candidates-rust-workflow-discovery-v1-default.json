@@ -287,9 +287,9 @@
       "units": [
         "src/discovery/state.rs::state_from_context",
         "src/selection/validator.rs::WorkflowValidator",
-        "src/selection/validator.rs::WorkflowValidator.is_allowed",
         "src/selection/validator.rs::WorkflowValidator.new",
-        "src/selection/validator.rs::WorkflowValidator.set_workflow_state"
+        "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+        "src/selection/validator.rs::WorkflowValidator.is_allowed"
       ],
       "match_count": 5,
       "raw_match_count": 6,
