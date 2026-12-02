@@ -6,7 +6,14 @@ expressible pattern with the pinned binary, normalizes matches to manifest
 unit IDs via normalize_astgrep, and writes one candidate file:
 
   out_dir/astgrep-candidates-<fixture>.json
-    { query_id: { units: [...], match_count: N, unmatched: [...] } }
+    { "provenance": {...}, "queries": { query_id: { units: [...],
+      match_count: N, unmatched: [...] } } }
+
+The provenance block records the computed ast-grep binary sha, the
+version and source from the arms file, and the host. The binary is
+verified against the arms file's ast_grep_sha256 pin BEFORE collection:
+a missing pin fails closed, a mismatched pin aborts, and no output file
+is written on failure.
 
 Lane-gap queries (expressible=false) are recorded with units: [] and a
 lane_gap: true marker, never silently omitted.
@@ -15,6 +22,7 @@ lane_gap: true marker, never silently omitted.
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +30,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import normalize_astgrep  # noqa: E402
+
+
+def verify_arm_pin(arms, ast_grep_arg):
+    """Resolve the binary, hash it, and verify the arms-file pin. Fails closed."""
+    which = shutil.which(ast_grep_arg)
+    if not which:
+        sys.exit(f"ast-grep binary {ast_grep_arg!r} not found on PATH")
+    computed_sha = hashlib.sha256(Path(which).resolve().read_bytes()).hexdigest()
+    pinned_sha = arms.get("ast_grep_sha256")
+    if not pinned_sha:
+        sys.exit(f"arms file must pin ast_grep_sha256 (fail closed); "
+                 f"found binary {which} hashes to {computed_sha}")
+    if computed_sha != pinned_sha:
+        sys.exit(f"ast-grep binary sha mismatch: arms file pins {pinned_sha}, "
+                 f"but {which} hashes to {computed_sha}")
+    return computed_sha
 
 
 def main():
@@ -36,6 +60,10 @@ def main():
 
     root = Path(args.fixture_root).resolve()
     arms = json.loads(Path(args.arms).read_text())
+
+    # Verify the arm pin before any collection work: a missing or mismatched
+    # pin must fail closed, before output exists.
+    computed_sha = verify_arm_pin(arms, args.ast_grep)
 
     out = {}
     for expr in arms["expressions"]:
@@ -76,17 +104,6 @@ def main():
             "unmatched_count": len(norm["unmatched"]),
             "unmatched": norm["unmatched"],
         }
-
-    # Verify the arm pin: hash the actual binary, not the arms-file claim.
-    which = subprocess.run(["sh", "-c", f"command -v {args.ast_grep}"],
-                           capture_output=True, text=True).stdout.strip()
-    if not which:
-        sys.exit(f"ast-grep binary {args.ast_grep!r} not found on PATH")
-    computed_sha = hashlib.sha256(Path(which).resolve().read_bytes()).hexdigest()
-    pinned_sha = arms.get("ast_grep_sha256")
-    if pinned_sha and computed_sha != pinned_sha:
-        sys.exit(f"ast-grep binary sha mismatch: arms file pins {pinned_sha}, "
-                 f"but {which} hashes to {computed_sha}")
 
     provenance = {
         "ast_grep_version": arms.get("ast_grep_version"),
