@@ -41,8 +41,6 @@ sys.path.insert(0, str(Path(__file__).parent))
 import run_qeval_multilanguage as qeval  # noqa: E402
 import normalize_astgrep  # noqa: E402
 
-DECL_PATTERNS = normalize_astgrep.DECL_PATTERNS
-
 
 def verify_zg_pin(arms, zg_arg):
     which = shutil.which(zg_arg)
@@ -76,33 +74,25 @@ def copy_sources(fixture_root: Path, manifest: dict, work_root: Path) -> None:
 
 
 def build_line_index(ast_grep, work_root: Path, manifest: dict, lang: str):
-    """(path, start_line, end_line, unit_id) for every indexed declaration."""
-    units_by_path = {}
-    for unit in manifest["units"]:
-        units_by_path.setdefault(unit["path"], {})[unit["symbol"]] = unit["unit_id"]
-    index = []
-    for kind, pattern in DECL_PATTERNS:
-        for m in normalize_astgrep.run_astgrep(ast_grep, work_root, pattern, lang):
-            path = str(Path(m["file"]).resolve().relative_to(work_root))
-            symbol = normalize_astgrep.symbol_for(kind, m)
-            if symbol is None:
-                continue
-            unit_id = units_by_path.get(path, {}).get(symbol)
-            if unit_id is None:
-                continue
-            r = m["range"]
-            # ast-grep range lines are 0-based; rg output lines are 1-based.
-            index.append((path, r["start"]["line"] + 1, r["end"]["line"] + 1, unit_id))
-    return index
+    """1-based declaration line spans via the shared normalizer index.
+
+    Manifest spans are used when the manifest carries them (all multilanguage
+    fixtures); otherwise ast-grep declaration patterns (Go fixtures).
+    ast-grep is then a structure oracle only — it cannot bias ranking.
+    """
+    index, missing, source = normalize_astgrep.build_unit_index(
+        ast_grep, work_root, manifest, lang)
+    if missing:
+        sys.exit(f"line index incomplete: {len(missing)} manifest units "
+                 f"unindexed: {missing[:5]}")
+    return index, source
 
 
 def map_line(index, path, line):
-    best = None
+    by_path = {}
     for (dpath, dstart, dend, unit_id) in index:
-        if dpath == path and dstart <= line <= dend:
-            if best is None or (dend - dstart) < (best[2] - best[1]):
-                best = (dpath, dstart, dend, unit_id)
-    return best[3] if best else None
+        by_path.setdefault(dpath, []).append((dstart, dend, unit_id))
+    return normalize_astgrep.map_line(by_path.get(path, []), line, line)
 
 
 RG_PATH = re.compile(r"^(?P<path>\S+)$")
@@ -172,7 +162,8 @@ def main():
             if idx.returncode != 0:
                 sys.exit(f"zg index build failed for config {args.model_config!r}: "
                          f"{idx.stderr.strip()[:2000]}")
-            line_index = build_line_index(args.ast_grep, work_root, manifest, args.lang)
+            line_index, index_source = build_line_index(
+                args.ast_grep, work_root, manifest, args.lang)
 
             out = {}
             for q in truth["queries"]:
@@ -254,7 +245,9 @@ def main():
         "model": config["model"],
         "device": config["device"],
         "set_comparison_limit": limit,
-        "line_mapping_oracle": "ast-grep declaration index (mapping only)",
+        "line_mapping_oracle": "ast-grep declaration index (mapping only)"
+        if index_source == "decl-patterns" else "manifest spans",
+        "index_source": index_source,
         "drop_failed": drop_failed,
         "host": subprocess.run(["uname", "-sm"], capture_output=True,
                                text=True).stdout.strip(),
