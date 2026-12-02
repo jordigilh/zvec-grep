@@ -88,11 +88,11 @@ def build_line_index(ast_grep, work_root: Path, manifest: dict, lang: str):
     return index, source
 
 
-def map_line(index, path, line):
+def group_by_path(index):
     by_path = {}
     for (dpath, dstart, dend, unit_id) in index:
         by_path.setdefault(dpath, []).append((dstart, dend, unit_id))
-    return normalize_astgrep.map_line(by_path.get(path, []), line, line)
+    return by_path
 
 
 RG_PATH = re.compile(r"^(?P<path>\S+)$")
@@ -199,6 +199,7 @@ def main():
                     units, unmatched_lines = [], []
                     seen = set()
                     raw_line_hits = 0
+                    by_path = group_by_path(line_index)
                     cur_path = None
                     for line in stdout.splitlines():
                         pm = RG_PATH.match(line)
@@ -209,7 +210,8 @@ def main():
                         if mm and cur_path is not None:
                             raw_line_hits += 1
                             lineno = int(mm["line"])
-                            unit_id = map_line(line_index, cur_path, lineno)
+                            unit_id = normalize_astgrep.map_line(
+                                by_path.get(cur_path, []), lineno, lineno)
                             if unit_id is None:
                                 unmatched_lines.append(
                                     {"path": cur_path, "line": lineno,
