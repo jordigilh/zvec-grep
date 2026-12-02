@@ -102,17 +102,17 @@
         {
           "unit_id": "src/inventory/filters.rs::filters_from_signal",
           "grade": 3,
-          "rationale": "signal.tags.iter().filter(|tag| !tag.is_empty()).cloned().collect() \u2014 skips empty tags before collecting required_tags."
+          "rationale": "signal.tags.iter().filter(|tag| !tag.is_empty()).cloned().collect() — skips empty tags before collecting required_tags."
         },
         {
           "unit_id": "src/inventory/registry.rs::AssetRegistry.list_assets",
           "grade": 3,
-          "rationale": "self.assets.values().filter(|asset| apply_tag_filters(asset, filters)).cloned().collect() \u2014 filters by tag match."
+          "rationale": "self.assets.values().filter(|asset| apply_tag_filters(asset, filters)).cloned().collect() — filters by tag match."
         },
         {
           "unit_id": "src/audit/ledger.rs::AuditLedger.entries",
           "grade": 3,
-          "rationale": "self.records.iter().filter(|record| record.asset_id == asset_id).collect() \u2014 filters entries by asset."
+          "rationale": "self.records.iter().filter(|record| record.asset_id == asset_id).collect() — filters entries by asset."
         },
         {
           "unit_id": "src/inventory/state.rs::ScanState.add",

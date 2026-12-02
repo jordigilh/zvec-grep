@@ -5,8 +5,9 @@
 Judgments follow one uniform criterion across all fixtures:
 
 - A unit is judged for an exact-text/regex query when the query text appears
-  in the unit's own span. Qualifier-only or incidental occurrences are
-  graded 1 with an honest rationale.
+  in the unit's own span — excluding text arriving only through a nested
+  unit (the container rule below). Qualifier-only or incidental occurrences
+  are graded 1 with an honest rationale.
 - A unit is judged for a structural query when its span contains the
   pattern's site; enclosing container units are graded only when they add a
   declaration-level relation (they declare the guarded fields, the key type,
