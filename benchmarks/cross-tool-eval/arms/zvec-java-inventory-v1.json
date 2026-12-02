@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "arm": "zvec-grep",
+  "fixture_id": "java-inventory-audit-v1",
+  "description": "zvec-grep idiom expressions per query. Category (a) queries run as exact/regex text; category (b) as natural-language hybrid queries. set-comparison limit is pinned at the manifest unit count (44 for this fixture); the same limit feeds candidate pooling per the standard.",
+  "set_comparison_limit": 44,
+  "zg_sha256": "6353ec55c7132968fde86340b52cf5079a589a3743c1f5cb2eb39d4b66076768",
+  "zg_commit": "493f0fdde4f20430aac18187948b1565adb64de0 (rust/ identical to origin/main 0ed2da9)",
+  "model_configs": {
+    "default": {"model": "local/gte-modernbert-base", "device": "cpu"},
+    "model2vec": {"model": "local/potion-code-16m-v2", "device": "cpu"},
+    "best-per-language": {"model": "local/all-minilm-l6-v2", "device": "cpu", "note": "issue #66 sweep leader for Java NL queries (Java nDCG .3250->.3710 vs potion)"}
+  },
+  "expressions": [
+    {"query_id": "guarded-set-insertion", "expressible": true, "mode": "hybrid", "query": "set insertions guarded by null and blank checks"},
+    {"query_id": "state-from-context", "expressible": true, "mode": "hybrid", "query": "accessors that read a typed state object from a context map, constructing a fresh one when absent"},
+    {"query_id": "throw-on-enforcement", "expressible": true, "mode": "hybrid", "query": "throw statements raising runtime exceptions on failure"},
+    {"query_id": "stream-filter-skip", "expressible": true, "mode": "hybrid", "query": "stream pipelines with filter collected to a list or optional"},
+    {"query_id": "null-guard-early-returns", "expressible": true, "mode": "hybrid", "query": "methods that skip work or return early when a value is null"},
+    {"query_id": "exact-state-type-name", "expressible": true, "mode": "text", "query": "ScanState"},
+    {"query_id": "regex-access-denied-error", "expressible": true, "mode": "regex", "query": "permission not granted"},
+    {"query_id": "exact-audit-write-permission", "expressible": true, "mode": "text", "query": "\"audit:write\""},
+    {"query_id": "regex-context-key", "expressible": true, "mode": "regex", "query": "scanState"}
+  ]
+}

@@ -1,0 +1,101 @@
+{
+  "provenance": {
+    "ast_grep_version": "0.51.3",
+    "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
+    "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+    "host": "Darwin arm64"
+  },
+  "queries": {
+    "guarded-set-insertion": {
+      "units": [
+        "inventory/ScanState.java::ScanState.add"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "state-from-context": {
+      "units": [
+        "inventory/ScanState.java::ScanState.stateFromContext"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "throw-on-enforcement": {
+      "units": [
+        "permissions/Enforcer.java::Enforcer.requirePermission",
+        "tools/Assets.java::Assets.authorizeAccess",
+        "tools/Assets.java::Assets.handleSelectAsset"
+      ],
+      "match_count": 4,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "stream-filter-skip": {
+      "units": [
+        "audit/AuditLedger.java::AuditLedger.entries",
+        "inventory/AssetRegistry.java::AssetRegistry.getAsset",
+        "inventory/ScanFilters.java::ScanFilters.applyTagFilters"
+      ],
+      "match_count": 3,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "null-guard-early-returns": {
+      "units": [
+        "tools/Assets.java::Assets.recordScanned"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "exact-state-type-name": {
+      "units": [
+        "audit/Review.java::Review.checkAccess",
+        "inventory/ScanState.java::ScanState",
+        "inventory/ScanState.java::ScanState.stateFromContext",
+        "tools/Assets.java::Assets.listAssets",
+        "tools/Assets.java::Assets.recordScanned"
+      ],
+      "match_count": 10,
+      "unmatched_count": 2,
+      "unmatched": [
+        {
+          "file": "audit/Review.java",
+          "line": 3,
+          "text": "ScanState"
+        },
+        {
+          "file": "tools/Assets.java",
+          "line": 9,
+          "text": "ScanState"
+        }
+      ]
+    },
+    "regex-access-denied-error": {
+      "units": [
+        "permissions/Enforcer.java::Enforcer.AccessDenied"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "exact-audit-write-permission": {
+      "units": [
+        "audit/AuditLedger.java::AuditLedger.append"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "regex-context-key": {
+      "units": [
+        "inventory/ScanState.java::ScanState.stateFromContext"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    }
+  }
+}

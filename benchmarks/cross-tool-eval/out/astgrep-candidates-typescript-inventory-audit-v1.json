@@ -1,0 +1,96 @@
+{
+  "provenance": {
+    "ast_grep_version": "0.51.3",
+    "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
+    "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+    "host": "Darwin arm64"
+  },
+  "queries": {
+    "guarded-set-insertion": {
+      "units": [
+        "inventory/state.ts::AssetState.add"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "context-map-plumbing": {
+      "units": [
+        "inventory/state.ts::stateFromContext"
+      ],
+      "match_count": 2,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "throw-on-policy-failure": {
+      "units": [
+        "tools/select_asset.ts::handleSelectAsset"
+      ],
+      "match_count": 6,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "array-filter-pipeline": {
+      "units": [
+        "audit/ledger.ts::AuditLedger.entries",
+        "inventory/filters.ts::filtersFromSignal",
+        "inventory/registry.ts::AssetRegistry.listAssets"
+      ],
+      "match_count": 3,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "undefined-guard-early-exit": {
+      "units": [
+        "audit/ledger.ts::AuditLedger.record",
+        "inventory/filters.ts::applyTagFilters",
+        "tools/select_asset.ts::handleSelectAsset"
+      ],
+      "match_count": 5,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "exact-state-type-name": {
+      "units": [
+        "inventory/state.ts::AssetState",
+        "inventory/state.ts::stateFromContext",
+        "tools/list_assets.ts::listAssets",
+        "tools/list_assets.ts::recordScanned"
+      ],
+      "match_count": 7,
+      "unmatched_count": 1,
+      "unmatched": [
+        {
+          "file": "tools/list_assets.ts",
+          "line": 3,
+          "text": "AssetState"
+        }
+      ]
+    },
+    "regex-access-denied-error": {
+      "units": [
+        "permissions/enforcer.ts::AccessDenied.constructor"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "exact-audit-write-permission": {
+      "units": [
+        "audit/ledger.ts::AuditLedger.record"
+      ],
+      "match_count": 1,
+      "unmatched_count": 0,
+      "unmatched": []
+    },
+    "regex-context-key": {
+      "units": [
+        "inventory/state.ts::assetStateKey",
+        "inventory/state.ts::stateFromContext"
+      ],
+      "match_count": 3,
+      "unmatched_count": 0,
+      "unmatched": []
+    }
+  }
+}

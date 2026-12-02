@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "arm": "ast-grep",
+  "fixture_id": "typescript-inventory-audit-v1",
+  "language": "typescript",
+  "description": "ast-grep idiom expressions per query. expressible=false entries are lane gaps recorded per the cross-tool evaluation standard. Patterns are ast-grep pattern strings (TypeScript); rules are ast-grep YAML rule bodies run via `ast-grep scan --inline-rules`. Every pattern and rule below was executed against the fixture with the pinned binary before authoring.",
+  "ast_grep_version": "0.51.3",
+  "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
+  "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+  "invocation": "ast-grep run --json -p <pattern> -l typescript <root> | ast-grep scan --json --inline-rules <rule> <root>",
+  "expressions": [
+    {
+      "query_id": "guarded-set-insertion",
+      "expressible": true,
+      "pattern": "if ($COND) $X.add($V);"
+    },
+    {
+      "query_id": "context-map-plumbing",
+      "expressible": true,
+      "patterns": ["context.get($KEY)", "$STATE instanceof $TYPE ? $A : $B"],
+      "note": "The literal receiver context.get matches only the context read in stateFromContext; the metavariable form $CTX.get($KEY) also matches the registry's ReadonlyMap.get in getAsset, so the receiver is pinned. The instanceof ternary covers the fallback arm."
+    },
+    {
+      "query_id": "throw-on-policy-failure",
+      "expressible": true,
+      "patterns": ["throw new Error($MSG);", "throw $E;"],
+      "note": "throw new Error($MSG) matches the two constructed-error throws in handleSelectAsset; throw $E additionally matches the rethrows (throw denied / throw recorded), all within the same unit."
+    },
+    {
+      "query_id": "array-filter-pipeline",
+      "expressible": true,
+      "pattern": "$X.filter($F)",
+      "note": "Matches every .filter(...) call site (registry listing, tag filtering, ledger entries); .map and .slice call sites are deliberately not matched."
+    },
+    {
+      "query_id": "undefined-guard-early-exit",
+      "expressible": true,
+      "patterns": ["if ($X !== undefined) return $V;", "if ($X === undefined) throw $E;", "if ($X !== undefined) throw $E;", "if ($X.length === 0) return $V;"],
+      "note": "The last pattern matches the empty-collection early return in applyTagFilters, which the truth grades as a guard variant; a generic if ($X !== undefined) $BODY form would over-match, so exit kinds are enumerated."
+    },
+    {
+      "query_id": "exact-state-type-name",
+      "expressible": true,
+      "rule": "language: TypeScript\nrule:\n  any:\n    - kind: identifier\n      regex: \"^AssetState$\"\n    - kind: type_identifier\n      regex: \"^AssetState$\"",
+      "note": "Whole-identifier matching via kind+regex rules; in TypeScript the class name and type positions are type_identifier and value positions are identifier."
+    },
+    {
+      "query_id": "regex-access-denied-error",
+      "expressible": true,
+      "rule": "language: TypeScript\nrule:\n  kind: template_string\n  regex: access denied",
+      "note": "The message lives in a template literal (backticks with a ${permission} substitution), so the string kind does not match; the template_string kind with a regex does."
+    },
+    {
+      "query_id": "exact-audit-write-permission",
+      "expressible": true,
+      "pattern": "\"audit:write\""
+    },
+    {
+      "query_id": "regex-context-key",
+      "expressible": true,
+      "rule": "language: TypeScript\nrule:\n  any:\n    - kind: string\n      regex: \"^\\\"assetState\\\"$\"\n    - kind: identifier\n      regex: \"^assetStateKey$\"",
+      "note": "The anchored string kind matches the quoted key literal; the identifier arm matches the assetStateKey constant and its use in stateFromContext, mirroring the Go arm's identifier-based context-key rule."
+    }
+  ]
+}
