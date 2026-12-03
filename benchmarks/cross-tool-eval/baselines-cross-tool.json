@@ -2,10 +2,10 @@
   "schema": "cross-tool-baselines-v1",
   "policy": "Report-only lane pins: evaluation inputs (truths, arms, reconciliations, report) must not drift; re-pin only via --regenerate in a reviewed change. Generated out/ artifacts are drift-checked by the lane runner, not pinned here.",
   "files": {
-    "fixtures/go-inventory-audit-v1/truth-cross-tool-v1.json": "9e1292e233715d66a03aae9fb16cbd041a3081886e1b09b0657c6784b452b94a",
+    "fixtures/go-inventory-audit-v1/truth-cross-tool-v1.json": "bfa8f73802d28ab1bb99d7f14d6eeecf05c6fad0f5260f2970049dbc5431c2e9",
     "fixtures/go-workflow-discovery-v1/truth-cross-tool-v1.json": "477c13bf55b876cc6bcf8b727fcb9457136a37257ff1f28cd2bb86f1554e7206",
-    "fixtures/java-inventory-audit-v1/truth-cross-tool-v1.json": "dec4e52dfd759786ee0142e527f124c17d31e47f96bc95b03757561016194d5a",
-    "fixtures/java-workflow-discovery-v1/truth-cross-tool-v1.json": "d7432be61402c4986e5f42317718aefd3163c97e5a10958e9f1ec7e1fe2355c0",
+    "fixtures/java-inventory-audit-v1/truth-cross-tool-v1.json": "33982f2a7e2fc1028879a4d2e92d5c4c8e64e554f722421dda87003ad87b88ef",
+    "fixtures/java-workflow-discovery-v1/truth-cross-tool-v1.json": "7d08bda0cb500a239c07fef1e2717e8c61ab4a4abbe66bc8fa81a6abf0a50a3b",
     "fixtures/python-inventory-audit-v1/truth-cross-tool-v1.json": "ac5f5ffda35ae48cd59dd0a710c87b004cdf6388a05f976d7cc2aa9a1951c6b3",
     "fixtures/python-workflow-discovery-v1/truth-cross-tool-v1.json": "aa8a9101b2b294973d961c788615539acaa77ce713663de355046c4b883be56f",
     "fixtures/rust-inventory-audit-v1/truth-cross-tool-v1.json": "7d68402befefaa17eaf8fad1a44e732416f1445b06f6402ba3acbb23975c35b1",
@@ -72,6 +72,6 @@
     "blind/package-rust-workflow-discovery-v1.json": "6ecf93356a9f5c042f8f1093f290f0b416ed6fb29038ef61ce6ddfa75cfa293e",
     "blind/package-typescript-inventory-audit-v1.json": "f2414c697feb2dbf456f0f0b3965f6021afce1425885428dfc549659603c89d8",
     "blind/package-typescript-workflow-discovery-v1.json": "68abc4db82548e0818ee18652ec6080cfb93d58c7396311b8be3ced48626aedb",
-    "REPORT.md": "1bb5449978ad713e162975e3fc16f16def5cc46cf02c438010b015474edcf530"
+    "REPORT.md": "e7ab61d2ed77e19179bfe3cee2706d5ca2596958acbe4618ccec325802dd66e2"
   }
 }

@@ -1,4 +1,4 @@
-# Cross-tool evaluation report — zvec-grep vs ast-grep (issue #116, M3 draft)
+# Cross-tool evaluation report — zvec-grep vs ast-grep (issue #116)
 
 Scope: 10 fixtures × (9 cross-tool queries + 8 semantic queries), adjudicated
 qrels (blind grader + reconciliation; κ 0.788–0.966), pooled candidates,
@@ -71,14 +71,15 @@ embedding model.
    where hybrid queries returned 28 of 43 units and missed graded units)
    — unmatched-hit normalization losses, not an artifact. The
    best-per-language and model2vec configs reach SetR 1.0 on cat-b.
-5. **Default-config set recall is model-dependent.** The gte-modernbert
-   default returned fewer resolvable units than the other configs on
-   several fixtures; its cat-b SetR (0.972) trails model2vec and
-   best-per-language (1.0).
+5. **Dropped-units normalization loss is config-dependent.** The
+   gte-modernbert default returned fewer resolvable units on several
+   fixtures (cat-b SetR 0.972); model2vec reaches 1.0 macro, while
+   best-per-language (0.977) drops the same units as the default on the
+   typescript fixtures — see #123.
 6. **Lane gaps (recorded, not scored):** ast-grep — 80 semantic queries
    (cannot express), MRR/nDCG@10 (unordered set); zvec — none.
 
-## Verdict (draft, pre-review)
+## Verdict
 
 The tools do not compete head-to-head on most of this corpus: ast-grep is
 the precision instrument for expressible structural and identifier
