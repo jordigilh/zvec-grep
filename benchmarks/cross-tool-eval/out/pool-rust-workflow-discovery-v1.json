@@ -3,6 +3,7 @@
     "sources": [
       "out/astgrep-candidates-rust-workflow-discovery-v1.json",
       "out/zvec-candidates-rust-workflow-discovery-v1-default.json",
+      "out/zvec-candidates-rust-workflow-discovery-v1-model2vec.json",
       "out/zvec-candidates-rust-workflow-discovery-v1-best-per-language.json"
     ],
     "manifest_units": 39
@@ -92,6 +93,41 @@
             "src/tools/workflows.rs::WorkflowResult",
             "src/tools/workflows.rs::apply_selected_workflow",
             "src/tools/workflows.rs::authorize_selection_driver",
+            "src/tools/workflows.rs::handle_select_workflow",
+            "src/tools/workflows.rs::is_workflow_in_discovery_result",
+            "src/tools/workflows.rs::list_workflows",
+            "src/tools/workflows.rs::lookup_discovered_parameters",
+            "src/tools/workflows.rs::record_discovered_workflows"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
+          "units": [
+            "src/discovery/catalog.rs::Workflow",
+            "src/discovery/catalog.rs::WorkflowCatalog",
+            "src/discovery/catalog.rs::WorkflowCatalog.get_workflow",
+            "src/discovery/catalog.rs::WorkflowCatalog.list_actions",
+            "src/discovery/catalog.rs::WorkflowCatalog.list_workflows",
+            "src/discovery/catalog.rs::WorkflowCatalog.new",
+            "src/discovery/filters.rs::Signal",
+            "src/discovery/filters.rs::apply_label_filters",
+            "src/discovery/mod.rs::module-declarations",
+            "src/discovery/state.rs::WorkflowState",
+            "src/discovery/state.rs::WorkflowState.add",
+            "src/discovery/state.rs::WorkflowState.contains",
+            "src/discovery/state.rs::state_from_context",
+            "src/lib.rs::module-declarations",
+            "src/metrics/mod.rs::module-declarations",
+            "src/selection/mod.rs::module-declarations",
+            "src/selection/retry.rs::self_correct_selection",
+            "src/selection/validator.rs::WorkflowValidator",
+            "src/selection/validator.rs::WorkflowValidator.is_allowed",
+            "src/selection/validator.rs::WorkflowValidator.new",
+            "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+            "src/selection/validator.rs::WorkflowValidator.validate",
+            "src/tools/mod.rs::module-declarations",
+            "src/tools/workflows.rs::WorkflowResult",
+            "src/tools/workflows.rs::apply_selected_workflow",
             "src/tools/workflows.rs::handle_select_workflow",
             "src/tools/workflows.rs::is_workflow_in_discovery_result",
             "src/tools/workflows.rs::list_workflows",
@@ -214,6 +250,44 @@
             "src/selection/retry.rs::select_with_retry",
             "src/selection/retry.rs::self_correct_selection",
             "src/selection/validator.rs::ValidationError",
+            "src/selection/validator.rs::WorkflowValidator",
+            "src/selection/validator.rs::WorkflowValidator.is_allowed",
+            "src/selection/validator.rs::WorkflowValidator.new",
+            "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+            "src/selection/validator.rs::WorkflowValidator.validate",
+            "src/tools/mod.rs::module-declarations",
+            "src/tools/workflows.rs::DiscoveryResult",
+            "src/tools/workflows.rs::WorkflowResult",
+            "src/tools/workflows.rs::apply_selected_workflow",
+            "src/tools/workflows.rs::authorize_selection_driver",
+            "src/tools/workflows.rs::handle_select_workflow",
+            "src/tools/workflows.rs::is_workflow_in_discovery_result",
+            "src/tools/workflows.rs::list_workflows",
+            "src/tools/workflows.rs::lookup_discovered_parameters",
+            "src/tools/workflows.rs::record_discovered_workflows"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
+          "units": [
+            "src/discovery/catalog.rs::Workflow",
+            "src/discovery/catalog.rs::WorkflowCatalog",
+            "src/discovery/catalog.rs::WorkflowCatalog.get_workflow",
+            "src/discovery/catalog.rs::WorkflowCatalog.list_actions",
+            "src/discovery/catalog.rs::WorkflowCatalog.list_workflows",
+            "src/discovery/catalog.rs::WorkflowCatalog.new",
+            "src/discovery/filters.rs::apply_label_filters",
+            "src/discovery/filters.rs::filters_from_signal",
+            "src/discovery/mod.rs::module-declarations",
+            "src/discovery/state.rs::WorkflowState",
+            "src/discovery/state.rs::WorkflowState.add",
+            "src/discovery/state.rs::WorkflowState.contains",
+            "src/discovery/state.rs::state_from_context",
+            "src/execution/runner.rs::validate_workflow_parameters",
+            "src/lib.rs::module-declarations",
+            "src/selection/mod.rs::module-declarations",
+            "src/selection/retry.rs::select_with_retry",
+            "src/selection/retry.rs::self_correct_selection",
             "src/selection/validator.rs::WorkflowValidator",
             "src/selection/validator.rs::WorkflowValidator.is_allowed",
             "src/selection/validator.rs::WorkflowValidator.new",
@@ -364,6 +438,44 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "src/discovery/catalog.rs::Workflow",
+            "src/discovery/catalog.rs::WorkflowCatalog",
+            "src/discovery/catalog.rs::WorkflowCatalog.get_workflow",
+            "src/discovery/catalog.rs::WorkflowCatalog.list_actions",
+            "src/discovery/catalog.rs::WorkflowCatalog.list_workflows",
+            "src/discovery/catalog.rs::WorkflowCatalog.new",
+            "src/discovery/filters.rs::DiscoveryFilters",
+            "src/discovery/filters.rs::Signal",
+            "src/discovery/filters.rs::apply_label_filters",
+            "src/discovery/filters.rs::filters_from_signal",
+            "src/discovery/state.rs::WorkflowState",
+            "src/discovery/state.rs::WorkflowState.add",
+            "src/discovery/state.rs::state_from_context",
+            "src/execution/runner.rs::validate_workflow_parameters",
+            "src/lib.rs::module-declarations",
+            "src/selection/mod.rs::module-declarations",
+            "src/selection/retry.rs::select_with_retry",
+            "src/selection/retry.rs::self_correct_selection",
+            "src/selection/validator.rs::ValidationError",
+            "src/selection/validator.rs::WorkflowValidator",
+            "src/selection/validator.rs::WorkflowValidator.new",
+            "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+            "src/selection/validator.rs::WorkflowValidator.validate",
+            "src/tools/mod.rs::module-declarations",
+            "src/tools/workflows.rs::DiscoveryResult",
+            "src/tools/workflows.rs::WorkflowResult",
+            "src/tools/workflows.rs::apply_selected_workflow",
+            "src/tools/workflows.rs::authorize_selection_driver",
+            "src/tools/workflows.rs::handle_select_workflow",
+            "src/tools/workflows.rs::is_workflow_in_discovery_result",
+            "src/tools/workflows.rs::list_workflows",
+            "src/tools/workflows.rs::lookup_discovered_parameters",
+            "src/tools/workflows.rs::record_discovered_workflows"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "src/discovery/catalog.rs::Workflow",
@@ -484,6 +596,47 @@
             "src/selection/validator.rs::WorkflowValidator",
             "src/selection/validator.rs::WorkflowValidator.is_allowed",
             "src/selection/validator.rs::WorkflowValidator.new",
+            "src/tools/mod.rs::module-declarations",
+            "src/tools/workflows.rs::DiscoveryResult",
+            "src/tools/workflows.rs::WorkflowResult",
+            "src/tools/workflows.rs::apply_selected_workflow",
+            "src/tools/workflows.rs::authorize_selection_driver",
+            "src/tools/workflows.rs::handle_select_workflow",
+            "src/tools/workflows.rs::is_workflow_in_discovery_result",
+            "src/tools/workflows.rs::list_workflows",
+            "src/tools/workflows.rs::lookup_discovered_parameters",
+            "src/tools/workflows.rs::record_discovered_workflows"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
+          "units": [
+            "src/discovery/catalog.rs::Workflow",
+            "src/discovery/catalog.rs::WorkflowCatalog",
+            "src/discovery/catalog.rs::WorkflowCatalog.get_workflow",
+            "src/discovery/catalog.rs::WorkflowCatalog.list_actions",
+            "src/discovery/catalog.rs::WorkflowCatalog.list_workflows",
+            "src/discovery/catalog.rs::WorkflowCatalog.new",
+            "src/discovery/filters.rs::DiscoveryFilters",
+            "src/discovery/filters.rs::apply_label_filters",
+            "src/discovery/filters.rs::filters_from_signal",
+            "src/discovery/mod.rs::module-declarations",
+            "src/discovery/state.rs::WorkflowState",
+            "src/discovery/state.rs::WorkflowState.add",
+            "src/discovery/state.rs::WorkflowState.contains",
+            "src/discovery/state.rs::state_from_context",
+            "src/execution/mod.rs::module-declarations",
+            "src/execution/runner.rs::validate_workflow_parameters",
+            "src/metrics/mod.rs::module-declarations",
+            "src/selection/mod.rs::module-declarations",
+            "src/selection/retry.rs::select_with_retry",
+            "src/selection/retry.rs::self_correct_selection",
+            "src/selection/validator.rs::ValidationError",
+            "src/selection/validator.rs::WorkflowValidator",
+            "src/selection/validator.rs::WorkflowValidator.is_allowed",
+            "src/selection/validator.rs::WorkflowValidator.new",
+            "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+            "src/selection/validator.rs::WorkflowValidator.validate",
             "src/tools/mod.rs::module-declarations",
             "src/tools/workflows.rs::DiscoveryResult",
             "src/tools/workflows.rs::WorkflowResult",
@@ -628,6 +781,45 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "src/discovery/catalog.rs::Workflow",
+            "src/discovery/catalog.rs::WorkflowCatalog",
+            "src/discovery/catalog.rs::WorkflowCatalog.get_workflow",
+            "src/discovery/catalog.rs::WorkflowCatalog.list_actions",
+            "src/discovery/catalog.rs::WorkflowCatalog.list_workflows",
+            "src/discovery/catalog.rs::WorkflowCatalog.new",
+            "src/discovery/filters.rs::Signal",
+            "src/discovery/filters.rs::apply_label_filters",
+            "src/discovery/filters.rs::filters_from_signal",
+            "src/discovery/mod.rs::module-declarations",
+            "src/discovery/state.rs::WorkflowState",
+            "src/discovery/state.rs::WorkflowState.add",
+            "src/discovery/state.rs::WorkflowState.contains",
+            "src/discovery/state.rs::state_from_context",
+            "src/execution/runner.rs::validate_workflow_parameters",
+            "src/lib.rs::module-declarations",
+            "src/metrics/validator.rs::validate_metric_name",
+            "src/selection/retry.rs::select_with_retry",
+            "src/selection/retry.rs::self_correct_selection",
+            "src/selection/validator.rs::ValidationError",
+            "src/selection/validator.rs::WorkflowValidator",
+            "src/selection/validator.rs::WorkflowValidator.is_allowed",
+            "src/selection/validator.rs::WorkflowValidator.new",
+            "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+            "src/selection/validator.rs::WorkflowValidator.validate",
+            "src/tools/mod.rs::module-declarations",
+            "src/tools/workflows.rs::WorkflowResult",
+            "src/tools/workflows.rs::apply_selected_workflow",
+            "src/tools/workflows.rs::authorize_selection_driver",
+            "src/tools/workflows.rs::handle_select_workflow",
+            "src/tools/workflows.rs::is_workflow_in_discovery_result",
+            "src/tools/workflows.rs::list_workflows",
+            "src/tools/workflows.rs::lookup_discovered_parameters",
+            "src/tools/workflows.rs::record_discovered_workflows"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "src/discovery/catalog.rs::Workflow",
@@ -737,6 +929,17 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "src/discovery/state.rs::WorkflowState",
+            "src/discovery/state.rs::state_from_context",
+            "src/selection/validator.rs::WorkflowValidator",
+            "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+            "src/tools/workflows.rs::list_workflows",
+            "src/tools/workflows.rs::record_discovered_workflows"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "src/discovery/state.rs::WorkflowState",
@@ -807,6 +1010,12 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "src/execution/runner.rs::validate_workflow_parameters"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "src/execution/runner.rs::validate_workflow_parameters"
@@ -867,6 +1076,12 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "src/tools/workflows.rs::lookup_discovered_parameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "src/tools/workflows.rs::lookup_discovered_parameters"
           ],
@@ -936,6 +1151,16 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "src/discovery/state.rs::state_from_context",
+            "src/selection/validator.rs::WorkflowValidator",
+            "src/selection/validator.rs::WorkflowValidator.is_allowed",
+            "src/selection/validator.rs::WorkflowValidator.new",
+            "src/selection/validator.rs::WorkflowValidator.set_workflow_state"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "src/discovery/state.rs::state_from_context",
             "src/selection/validator.rs::WorkflowValidator",

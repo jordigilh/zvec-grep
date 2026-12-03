@@ -3,6 +3,7 @@
     "sources": [
       "out/astgrep-candidates-go-workflow-discovery-v1.json",
       "out/zvec-candidates-go-workflow-discovery-v1-default.json",
+      "out/zvec-candidates-go-workflow-discovery-v1-model2vec.json",
       "out/zvec-candidates-go-workflow-discovery-v1-best-per-language.json"
     ],
     "manifest_units": 38
@@ -60,6 +61,49 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "internal/api/types.go::WorkflowSummary",
+            "internal/discovery/catalog.go::Workflow",
+            "internal/discovery/catalog.go::WorkflowCatalog",
+            "internal/discovery/catalog.go::WorkflowCatalog.GetWorkflow",
+            "internal/discovery/catalog.go::WorkflowCatalog.ListActions",
+            "internal/discovery/catalog.go::WorkflowCatalog.ListWorkflows",
+            "internal/discovery/filters.go::ApplyLabelFilters",
+            "internal/discovery/filters.go::DiscoveryFilters",
+            "internal/discovery/filters.go::FiltersFromSignal",
+            "internal/discovery/filters.go::Signal",
+            "internal/discovery/state.go::NewWorkflowState",
+            "internal/discovery/state.go::WithWorkflowState",
+            "internal/discovery/state.go::WorkflowState",
+            "internal/discovery/state.go::WorkflowState.Add",
+            "internal/discovery/state.go::WorkflowState.Contains",
+            "internal/discovery/state.go::WorkflowStateFromContext",
+            "internal/discovery/state.go::workflowStateKey",
+            "internal/execution/runner.go::ValidateWorkflowParameters",
+            "internal/metrics/validator.go::ValidateMetricName",
+            "internal/selection/retry.go::SelectWithRetry",
+            "internal/selection/retry.go::SelfCorrectSelection",
+            "internal/selection/retry.go::retrySelection",
+            "internal/selection/validator.go::NewValidator",
+            "internal/selection/validator.go::ValidationError",
+            "internal/selection/validator.go::ValidationError.Error",
+            "internal/selection/validator.go::Validator",
+            "internal/selection/validator.go::Validator.IsAllowed",
+            "internal/selection/validator.go::Validator.SetWorkflowState",
+            "internal/selection/validator.go::Validator.Validate",
+            "internal/tools/list_workflows.go::ListWorkflows",
+            "internal/tools/list_workflows.go::RecordDiscovered",
+            "internal/tools/select_workflow.go::DiscoveryResult",
+            "internal/tools/select_workflow.go::HandleSelectWorkflow",
+            "internal/tools/select_workflow.go::WorkflowResult",
+            "internal/tools/select_workflow.go::applySelectedWorkflow",
+            "internal/tools/select_workflow.go::authorizeSelectionDriver",
+            "internal/tools/select_workflow.go::isWorkflowInDiscoveryResult",
+            "internal/tools/select_workflow.go::lookupDiscoveredParameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "internal/api/types.go::WorkflowSummary",
             "internal/discovery/catalog.go::Workflow",
@@ -199,6 +243,49 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "internal/api/types.go::WorkflowSummary",
+            "internal/discovery/catalog.go::Workflow",
+            "internal/discovery/catalog.go::WorkflowCatalog",
+            "internal/discovery/catalog.go::WorkflowCatalog.GetWorkflow",
+            "internal/discovery/catalog.go::WorkflowCatalog.ListActions",
+            "internal/discovery/catalog.go::WorkflowCatalog.ListWorkflows",
+            "internal/discovery/filters.go::ApplyLabelFilters",
+            "internal/discovery/filters.go::DiscoveryFilters",
+            "internal/discovery/filters.go::FiltersFromSignal",
+            "internal/discovery/filters.go::Signal",
+            "internal/discovery/state.go::NewWorkflowState",
+            "internal/discovery/state.go::WithWorkflowState",
+            "internal/discovery/state.go::WorkflowState",
+            "internal/discovery/state.go::WorkflowState.Add",
+            "internal/discovery/state.go::WorkflowState.Contains",
+            "internal/discovery/state.go::WorkflowStateFromContext",
+            "internal/discovery/state.go::workflowStateKey",
+            "internal/execution/runner.go::ValidateWorkflowParameters",
+            "internal/metrics/validator.go::ValidateMetricName",
+            "internal/selection/retry.go::SelectWithRetry",
+            "internal/selection/retry.go::SelfCorrectSelection",
+            "internal/selection/retry.go::retrySelection",
+            "internal/selection/validator.go::NewValidator",
+            "internal/selection/validator.go::ValidationError",
+            "internal/selection/validator.go::ValidationError.Error",
+            "internal/selection/validator.go::Validator",
+            "internal/selection/validator.go::Validator.IsAllowed",
+            "internal/selection/validator.go::Validator.SetWorkflowState",
+            "internal/selection/validator.go::Validator.Validate",
+            "internal/tools/list_workflows.go::ListWorkflows",
+            "internal/tools/list_workflows.go::RecordDiscovered",
+            "internal/tools/select_workflow.go::DiscoveryResult",
+            "internal/tools/select_workflow.go::HandleSelectWorkflow",
+            "internal/tools/select_workflow.go::WorkflowResult",
+            "internal/tools/select_workflow.go::applySelectedWorkflow",
+            "internal/tools/select_workflow.go::authorizeSelectionDriver",
+            "internal/tools/select_workflow.go::isWorkflowInDiscoveryResult",
+            "internal/tools/select_workflow.go::lookupDiscoveredParameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "internal/api/types.go::WorkflowSummary",
             "internal/discovery/catalog.go::Workflow",
@@ -382,6 +469,49 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "internal/api/types.go::WorkflowSummary",
+            "internal/discovery/catalog.go::Workflow",
+            "internal/discovery/catalog.go::WorkflowCatalog",
+            "internal/discovery/catalog.go::WorkflowCatalog.GetWorkflow",
+            "internal/discovery/catalog.go::WorkflowCatalog.ListActions",
+            "internal/discovery/catalog.go::WorkflowCatalog.ListWorkflows",
+            "internal/discovery/filters.go::ApplyLabelFilters",
+            "internal/discovery/filters.go::DiscoveryFilters",
+            "internal/discovery/filters.go::FiltersFromSignal",
+            "internal/discovery/filters.go::Signal",
+            "internal/discovery/state.go::NewWorkflowState",
+            "internal/discovery/state.go::WithWorkflowState",
+            "internal/discovery/state.go::WorkflowState",
+            "internal/discovery/state.go::WorkflowState.Add",
+            "internal/discovery/state.go::WorkflowState.Contains",
+            "internal/discovery/state.go::WorkflowStateFromContext",
+            "internal/discovery/state.go::workflowStateKey",
+            "internal/execution/runner.go::ValidateWorkflowParameters",
+            "internal/metrics/validator.go::ValidateMetricName",
+            "internal/selection/retry.go::SelectWithRetry",
+            "internal/selection/retry.go::SelfCorrectSelection",
+            "internal/selection/retry.go::retrySelection",
+            "internal/selection/validator.go::NewValidator",
+            "internal/selection/validator.go::ValidationError",
+            "internal/selection/validator.go::ValidationError.Error",
+            "internal/selection/validator.go::Validator",
+            "internal/selection/validator.go::Validator.IsAllowed",
+            "internal/selection/validator.go::Validator.SetWorkflowState",
+            "internal/selection/validator.go::Validator.Validate",
+            "internal/tools/list_workflows.go::ListWorkflows",
+            "internal/tools/list_workflows.go::RecordDiscovered",
+            "internal/tools/select_workflow.go::DiscoveryResult",
+            "internal/tools/select_workflow.go::HandleSelectWorkflow",
+            "internal/tools/select_workflow.go::WorkflowResult",
+            "internal/tools/select_workflow.go::applySelectedWorkflow",
+            "internal/tools/select_workflow.go::authorizeSelectionDriver",
+            "internal/tools/select_workflow.go::isWorkflowInDiscoveryResult",
+            "internal/tools/select_workflow.go::lookupDiscoveredParameters"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "internal/api/types.go::WorkflowSummary",
@@ -478,6 +608,49 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "internal/api/types.go::WorkflowSummary",
+            "internal/discovery/catalog.go::Workflow",
+            "internal/discovery/catalog.go::WorkflowCatalog",
+            "internal/discovery/catalog.go::WorkflowCatalog.GetWorkflow",
+            "internal/discovery/catalog.go::WorkflowCatalog.ListActions",
+            "internal/discovery/catalog.go::WorkflowCatalog.ListWorkflows",
+            "internal/discovery/filters.go::ApplyLabelFilters",
+            "internal/discovery/filters.go::DiscoveryFilters",
+            "internal/discovery/filters.go::FiltersFromSignal",
+            "internal/discovery/filters.go::Signal",
+            "internal/discovery/state.go::NewWorkflowState",
+            "internal/discovery/state.go::WithWorkflowState",
+            "internal/discovery/state.go::WorkflowState",
+            "internal/discovery/state.go::WorkflowState.Add",
+            "internal/discovery/state.go::WorkflowState.Contains",
+            "internal/discovery/state.go::WorkflowStateFromContext",
+            "internal/discovery/state.go::workflowStateKey",
+            "internal/execution/runner.go::ValidateWorkflowParameters",
+            "internal/metrics/validator.go::ValidateMetricName",
+            "internal/selection/retry.go::SelectWithRetry",
+            "internal/selection/retry.go::SelfCorrectSelection",
+            "internal/selection/retry.go::retrySelection",
+            "internal/selection/validator.go::NewValidator",
+            "internal/selection/validator.go::ValidationError",
+            "internal/selection/validator.go::ValidationError.Error",
+            "internal/selection/validator.go::Validator",
+            "internal/selection/validator.go::Validator.IsAllowed",
+            "internal/selection/validator.go::Validator.SetWorkflowState",
+            "internal/selection/validator.go::Validator.Validate",
+            "internal/tools/list_workflows.go::ListWorkflows",
+            "internal/tools/list_workflows.go::RecordDiscovered",
+            "internal/tools/select_workflow.go::DiscoveryResult",
+            "internal/tools/select_workflow.go::HandleSelectWorkflow",
+            "internal/tools/select_workflow.go::WorkflowResult",
+            "internal/tools/select_workflow.go::applySelectedWorkflow",
+            "internal/tools/select_workflow.go::authorizeSelectionDriver",
+            "internal/tools/select_workflow.go::isWorkflowInDiscoveryResult",
+            "internal/tools/select_workflow.go::lookupDiscoveredParameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "internal/api/types.go::WorkflowSummary",
             "internal/discovery/catalog.go::Workflow",
@@ -658,6 +831,49 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "internal/api/types.go::WorkflowSummary",
+            "internal/discovery/catalog.go::Workflow",
+            "internal/discovery/catalog.go::WorkflowCatalog",
+            "internal/discovery/catalog.go::WorkflowCatalog.GetWorkflow",
+            "internal/discovery/catalog.go::WorkflowCatalog.ListActions",
+            "internal/discovery/catalog.go::WorkflowCatalog.ListWorkflows",
+            "internal/discovery/filters.go::ApplyLabelFilters",
+            "internal/discovery/filters.go::DiscoveryFilters",
+            "internal/discovery/filters.go::FiltersFromSignal",
+            "internal/discovery/filters.go::Signal",
+            "internal/discovery/state.go::NewWorkflowState",
+            "internal/discovery/state.go::WithWorkflowState",
+            "internal/discovery/state.go::WorkflowState",
+            "internal/discovery/state.go::WorkflowState.Add",
+            "internal/discovery/state.go::WorkflowState.Contains",
+            "internal/discovery/state.go::WorkflowStateFromContext",
+            "internal/discovery/state.go::workflowStateKey",
+            "internal/execution/runner.go::ValidateWorkflowParameters",
+            "internal/metrics/validator.go::ValidateMetricName",
+            "internal/selection/retry.go::SelectWithRetry",
+            "internal/selection/retry.go::SelfCorrectSelection",
+            "internal/selection/retry.go::retrySelection",
+            "internal/selection/validator.go::NewValidator",
+            "internal/selection/validator.go::ValidationError",
+            "internal/selection/validator.go::ValidationError.Error",
+            "internal/selection/validator.go::Validator",
+            "internal/selection/validator.go::Validator.IsAllowed",
+            "internal/selection/validator.go::Validator.SetWorkflowState",
+            "internal/selection/validator.go::Validator.Validate",
+            "internal/tools/list_workflows.go::ListWorkflows",
+            "internal/tools/list_workflows.go::RecordDiscovered",
+            "internal/tools/select_workflow.go::DiscoveryResult",
+            "internal/tools/select_workflow.go::HandleSelectWorkflow",
+            "internal/tools/select_workflow.go::WorkflowResult",
+            "internal/tools/select_workflow.go::applySelectedWorkflow",
+            "internal/tools/select_workflow.go::authorizeSelectionDriver",
+            "internal/tools/select_workflow.go::isWorkflowInDiscoveryResult",
+            "internal/tools/select_workflow.go::lookupDiscoveredParameters"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "internal/api/types.go::WorkflowSummary",
@@ -778,6 +994,22 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "internal/discovery/state.go::NewWorkflowState",
+            "internal/discovery/state.go::WithWorkflowState",
+            "internal/discovery/state.go::WorkflowState",
+            "internal/discovery/state.go::WorkflowState.Add",
+            "internal/discovery/state.go::WorkflowState.Contains",
+            "internal/discovery/state.go::WorkflowStateFromContext",
+            "internal/selection/retry.go::SelfCorrectSelection",
+            "internal/selection/validator.go::Validator",
+            "internal/selection/validator.go::Validator.SetWorkflowState",
+            "internal/tools/list_workflows.go::ListWorkflows",
+            "internal/tools/list_workflows.go::RecordDiscovered"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "internal/discovery/state.go::NewWorkflowState",
@@ -852,6 +1084,12 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "internal/execution/runner.go::ValidateWorkflowParameters"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "internal/execution/runner.go::ValidateWorkflowParameters"
@@ -911,6 +1149,12 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "internal/tools/select_workflow.go::lookupDiscoveredParameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "internal/tools/select_workflow.go::lookupDiscoveredParameters"
           ],
@@ -977,6 +1221,14 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "internal/discovery/state.go::WithWorkflowState",
+            "internal/discovery/state.go::WorkflowStateFromContext",
+            "internal/discovery/state.go::workflowStateKey"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "internal/discovery/state.go::WithWorkflowState",
             "internal/discovery/state.go::WorkflowStateFromContext",

@@ -24,6 +24,8 @@ PIN_GLOBS = [
     "fixtures/*/truth-cross-tool-v1.json",
     "arms/*.json",
     "blind/reconciliation-*.json",
+    "blind/grades-*.json",
+    "blind/package-*.json",
     "REPORT.md",
 ]
 
