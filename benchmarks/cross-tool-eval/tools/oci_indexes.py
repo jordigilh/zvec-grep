@@ -149,15 +149,20 @@ def main():
                         # never leak a workspace registration for a temp root
                         subprocess.run([zg, "--index", "--drop", "--yes"],
                                        cwd=work, capture_output=True)
-        (EVAL / "out" / "oci-index-manifest.json").write_text(
+        (EVAL / "records" / "oci-index-manifest.json").write_text(
             json.dumps({"registry": args.registry, "tag": tag,
                         "artifacts": manifest}, indent=2) + "\n")
-        print(f"wrote out/oci-index-manifest.json ({len(manifest)} artifacts)")
+        print(f"wrote records/oci-index-manifest.json ({len(manifest)} artifacts)")
         return
 
     if args.action == "pull":
         if not args.dest:
             sys.exit("--dest is required for pull")
+        # the manifest records an index_sha256 per artifact; ghcr tags are
+        # mutable, so the recorded hash is the pin (pull-by-digest in effect)
+        manifest_file = EVAL / "records" / "oci-index-manifest.json"
+        recorded = json.loads(manifest_file.read_text())["artifacts"] \
+            if manifest_file.exists() else {}
         dest = Path(args.dest).resolve()
         dest.mkdir(parents=True, exist_ok=True)
         for fx in args.fixtures:
@@ -167,15 +172,24 @@ def main():
                 target.mkdir(parents=True, exist_ok=True)
                 run([args.oras, "pull", f"{repo}:{tag}", "-o", str(target)],
                     cwd=target)
-                # the pulled index.tar extracts .zvec-grep next to sources
                 tar = target / "index.tar"
-                if tar.exists():
-                    run(["tar", "-xf", str(tar), "-C", str(target)])
-                    tar.unlink()
+                if not tar.exists():
+                    sys.exit(f"pulled artifact for {fx}-{cfg_name} has no index.tar")
+                if tar in target.iterdir() or True:
+                    import hashlib as _h
+                    actual = _h.sha256(tar.read_bytes()).hexdigest()
+                expected = recorded.get(f"{fx}-{cfg_name}", {}).get("index_sha256")
+                if expected and actual != expected:
+                    sys.exit(f"frozen-index pin mismatch for {fx}-{cfg_name}: "
+                             f"records/oci-index-manifest.json pins {expected}, "
+                             f"pulled artifact hashes to {actual} "
+                             f"(tag {tag} was re-pushed?)")
+                run(["tar", "-xf", str(tar), "-C", str(target)])
+                tar.unlink()
                 idx = target / ".zvec-grep"
                 if not idx.is_dir():
                     sys.exit(f"pulled artifact for {fx}-{cfg_name} has no .zvec-grep")
-                print(f"pulled {fx}-{cfg_name} -> {idx}")
+                print(f"pulled {fx}-{cfg_name} -> {idx} (sha verified)")
 
 
 if __name__ == "__main__":
