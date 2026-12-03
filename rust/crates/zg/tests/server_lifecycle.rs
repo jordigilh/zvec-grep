@@ -993,6 +993,84 @@ fn full_toolset_exposes_lifecycle_tools_and_runs_managed_rg() -> Result<(), Box<
     Ok(())
 }
 
+/// One queryable record per tool call (issue #114): a `tools/call` through
+/// the resident daemon lands in the rotated request log with the fields the
+/// usage queries need. `HOME` is pointed at the daemon home so a developer's
+/// own `log.requests` setting cannot disable the log under test.
+#[test]
+fn tool_calls_land_in_the_rotated_request_log() -> Result<(), Box<dyn Error>> {
+    let _permit = server_test_permit();
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_zg"));
+    let home = TempDir::new()?;
+    let (mut guard, _output) = start_server(&binary, &home, "full", None, |command| {
+        // Isolate the global config so a developer's own `log.requests`
+        // setting cannot disable the log under test.
+        command.env("HOME", home.path());
+    })?;
+    let port = guard.listen.parse::<SocketAddr>()?.port();
+
+    let initialize = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "zg-request-log-test", "version": "1" }
+        }
+    });
+    let response = post_json(port, None, &initialize.to_string())?;
+    let session = response
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("mcp-session-id:")
+                .map(str::trim)
+                .map(str::to_owned)
+        })
+        .ok_or("initialize response did not contain mcp-session-id")?;
+    let initialized = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized",
+        "params": {}
+    });
+    let _ = post_json(port, Some(&session), &initialized.to_string())?;
+
+    let status = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "zvec_grep_server_status",
+            "arguments": {}
+        }
+    });
+    let response = post_json(port, Some(&session), &status.to_string())?;
+    assert!(response.contains("\"isError\":false"), "{response}");
+
+    let request_log =
+        std::fs::read_to_string(home.path().join("daemon").join("logs").join("requests.log"))?;
+    let lines: Vec<&str> = request_log.lines().collect();
+    let records: Vec<serde_json::Value> = lines
+        .iter()
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|error| panic!("malformed request record {line:?}: {error}"))
+        })
+        .collect();
+    assert_eq!(
+        records.len(),
+        1,
+        "one tools/call must produce exactly one record: {request_log}"
+    );
+    assert_eq!(records[0]["tool"], "zvec_grep_server_status");
+    assert_eq!(records[0]["schema_version"], 1);
+    assert_eq!(records[0]["is_error"], false);
+    assert!(records[0]["ts_ms"].as_u64().is_some_and(|ts| ts > 0));
+    assert!(records[0]["latency_ms"].as_u64().is_some());
+    assert_command_success(&guard.stop()?);
+    Ok(())
+}
+
 #[test]
 fn new_daemon_defaults_to_agent_without_a_toolset() -> Result<(), Box<dyn Error>> {
     let _permit = server_test_permit();

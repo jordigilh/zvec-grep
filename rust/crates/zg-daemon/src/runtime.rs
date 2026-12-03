@@ -84,6 +84,99 @@ fn session_manager() -> Arc<crate::mcp_sessions::BoundedSessionManager> {
     Arc::new(sessions)
 }
 
+/// Builds the MCP server with the request recorder installed (issue #114),
+/// returning the server and the open request log (for the maintenance
+/// schedule) when recording is enabled. Kept out of `run_server` so the
+/// lifecycle function stays under the project's line-count lint.
+fn mcp_server(
+    config: &ServerConfig,
+    engine: &Arc<ZvecGrep>,
+    status: Arc<dyn ServerStatusProvider>,
+    index_operations: Arc<dyn IndexOperationProvider>,
+) -> (
+    ZvecGrepMcpServer,
+    Option<Arc<crate::request_log::RequestLog>>,
+) {
+    let server = match config.mcp_toolset.unwrap_or_default() {
+        McpToolset::Agent => {
+            ZvecGrepMcpServer::agent_with_index_operations(Arc::clone(engine), index_operations)
+        }
+        McpToolset::Full => ZvecGrepMcpServer::full_with_index_operations(
+            Arc::clone(engine),
+            status,
+            index_operations,
+        ),
+    };
+    // One queryable record per tool call, through the same rotation bounds
+    // as the tracing log. A log that cannot open leaves the daemon serving
+    // without request records — observability must not gate availability —
+    // but the failure is loud in the server log.
+    //
+    // A failed second config read fails closed for privacy: recording must
+    // not be silently re-enabled against an explicit `log.requests: false`
+    // when the file becomes unreadable between the startup read and this
+    // one. The startup read itself hard-fails the daemon.
+    let log_options = zg_engine::config::daemon_log_options().unwrap_or_else(|error| {
+        warn!(%error, "daemon log settings unreadable; request recording disabled");
+        zg_engine::config::DaemonLogOptions {
+            requests: false,
+            ..zg_engine::config::DaemonLogOptions::default()
+        }
+    });
+    let opened = crate::request_log::RequestLog::open(&config.home, log_options);
+    if log_options.requests {
+        match opened {
+            Ok(request_log) => {
+                let request_log: Arc<crate::request_log::RequestLog> = Arc::new(request_log);
+                let recorder: Arc<dyn zg_transport_mcp::RequestRecorder> =
+                    Arc::clone(&request_log) as Arc<dyn zg_transport_mcp::RequestRecorder>;
+                (server.with_request_recorder(recorder), Some(request_log))
+            }
+            Err(error) => {
+                warn!(%error, "daemon request log unavailable; tool calls are not recorded");
+                (server, None)
+            }
+        }
+    } else {
+        // Recording is off, but an existing requests.log from an earlier run
+        // still holds clear-text records: open it for maintenance only (no
+        // recorder installed) so the age window keeps expiring them.
+        match opened {
+            Ok(request_log) => (server, Some(Arc::new(request_log))),
+            Err(error) => {
+                warn!(%error, "daemon request log unavailable for maintenance");
+                (server, None)
+            }
+        }
+    }
+}
+
+/// Append-independent expiry for the request log: an idle daemon that never
+/// receives another tool call still sheds request records past the age
+/// window. The schedule runs at half the window (matching the append-path
+/// re-check); a maintenance failure warns and retries on the next tick.
+fn spawn_request_log_maintenance(
+    request_log: Arc<crate::request_log::RequestLog>,
+    shutdown: &CancellationToken,
+) {
+    let maintenance = shutdown.child_token();
+    tokio::spawn(async move {
+        let interval =
+            tokio::time::Duration::from_secs(request_log.maintenance_interval().as_secs().max(1));
+        loop {
+            tokio::select! {
+                biased;
+                () = maintenance.cancelled() => break,
+                () = tokio::time::sleep(interval) => {
+                    if let Err(error) = request_log.maintain() {
+                        tracing::warn!(%error, "daemon request log maintenance failed");
+                    }
+                }
+            }
+        }
+    });
+}
+
 pub(crate) async fn run_server(
     config: ServerConfig,
     engine: Arc<ZvecGrep>,
@@ -120,16 +213,14 @@ pub(crate) async fn run_server(
         engine: Arc::clone(&engine),
     });
     let index_operations: Arc<dyn IndexOperationProvider> = Arc::new(runtimes.clone());
-    let mcp_server = match config.mcp_toolset.unwrap_or_default() {
-        McpToolset::Agent => {
-            ZvecGrepMcpServer::agent_with_index_operations(Arc::clone(&engine), index_operations)
-        }
-        McpToolset::Full => ZvecGrepMcpServer::full_with_index_operations(
-            Arc::clone(&engine),
-            status,
-            index_operations,
-        ),
-    };
+    let (mcp_server, request_log) = mcp_server(&config, &engine, status, index_operations);
+    // Append-independent expiry (issue #114): an idle daemon that never
+    // receives another tool call still sheds request records past the age
+    // window. The schedule runs at half the window, matching the append-path
+    // re-check; a maintenance failure warns and retries on the next tick.
+    if let Some(request_log) = request_log {
+        spawn_request_log_maintenance(request_log, &shutdown);
+    }
     let mcp_config = StreamableHttpServerConfig::default()
         .with_cancellation_token(shutdown.child_token())
         .with_allowed_hosts([

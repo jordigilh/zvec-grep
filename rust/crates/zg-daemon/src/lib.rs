@@ -6,6 +6,7 @@
 
 mod authentication;
 mod controller;
+mod request_log;
 pub use authentication::resolve_token;
 mod http_client;
 mod job_scheduler;

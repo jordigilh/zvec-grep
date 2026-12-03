@@ -577,8 +577,13 @@ fn stored_schema_round_trips_backend_identity_and_refuses_foreign_runtimes() {
     assert!(text.contains("\"backend\":\"onnx-cpu\""));
     assert!(text.contains("\"dtype\":\"q8\""));
 
-    // The same identity reopens the stored generation.
-    open_with(directory.path(), vec![recorded.clone()]).expect("same backend reopens");
+    // The same identity reopens the stored generation. Closed explicitly:
+    // a bare drop releases the store lock asynchronously, and a following
+    // open in this test can observe RESOURCE_BUSY before the release lands
+    // (seen once on a loaded CI runner).
+    let reopened =
+        open_with(directory.path(), vec![recorded.clone()]).expect("same backend reopens");
+    reopened.close().expect("checkpoint reopened");
     // A different backend or dtype refuses with a structured error.
     for (backend, dtype) in [("onnx-coreml", "q8"), ("onnx-cpu", "fp32")] {
         let foreign = EmbeddingModelInfo {

@@ -247,13 +247,24 @@ reading logs; routine searches do not need a status preflight.
 
 The daemon writes JSON lines to `~/.zvec-grep/daemon/logs/server.log`.
 Size-based rotation is enabled by default: 10 MiB per file and five backups,
-numbered `server.log.1` (newest) through `server.log.5` (oldest). The oldest
-backup is removed on rotation. File writes and rotation use `rotating-file-stream`.
+numbered `server.log.1` (newest) through `server.log.5` (oldest). A file is
+rotated before an incoming record would push it past the limit, so no file
+exceeds `maxBytes` unless a single record is itself larger (such a record is
+written intact — dropping records is worse — and moved aside). The retained
+backups together stay within a `keep × maxBytes` configured byte budget —
+except that the newest backup is always retained, so a single oversized
+backup can exceed it until the next rotation displaces it. Older backups are
+expired once the total exceeds the budget, so oversized records can occupy
+several backups but only while their combined size fits within it — the
+retained total never grows past the budget plus that one newest backup.
+File writes and rotation use `rotating-file-stream`.
 Surplus numbered backups are removed when the logger opens after reducing `keep`.
 Existing logs are checked on the first write
-following a restart. Rotation happens after a complete record brings the file to
-or above the limit; the new active file may therefore be empty. Each JSON record
-is kept intact, so a rotated file may exceed the limit by one record.
+following a restart. Each JSON record is kept intact across rotation.
+An age window also applies to `server.log` exactly as to the request log:
+a file is rotated out once it has been accumulating records for
+`maxAgeDays` days, and an aged file is also rotated out when the log opens
+after a restart.
 
 Configure logging in `~/.zvec-grep/config.json`, preserving your other settings:
 
@@ -263,17 +274,124 @@ Configure logging in `~/.zvec-grep/config.json`, preserving your other settings:
   "log": {
     "maxBytes": 10485760,
     "keep": 5,
-    "level": "info"
+    "level": "info",
+    "maxAgeDays": 30,
+    "requests": true
   }
 }
 ```
 
 `maxBytes` must be a positive safe integer; `keep` must be a non-negative safe
-integer and counts backups in addition to the active file. Setting `keep` to
-`0` removes the temporary backup after rotation completes.
+integer and counts backups in addition to the active file. `maxBytes` and
+`keep` together must stay within a 150 MB per-log budget — the daemon keeps
+two logs under a 300 MB configured budget, subject to the
+oversized-record exception below; configurations beyond the budget are
+clamped at load rather than rejected. Setting `keep` to
+`0` removes the temporary backup after rotation completes. `maxAgeDays` must
+be an integer from 1 to 36_500 (a century) and bounds how long any log file —
+`server.log` or `requests.log` — may accumulate records before it is rotated
+out. `requests` must be a boolean and toggles the request log.
 Restart the daemon after changing these settings.
 
 Successful `GET /healthz` completion events have level `debug` and are omitted
 at the default `info` level. Set `level` to `debug` to include them for diagnostics.
 Unsuccessful health checks and other requests continue to be logged at `info`.
 Each record includes a `level` field alongside the existing event fields.
+
+## Request log
+
+The daemon additionally writes one JSON line per MCP tool call to
+`~/.zvec-grep/daemon/logs/requests.log` (issue #114), so usage questions —
+which roots are searched, with which query shapes, at what latency — are
+answerable from the product itself. Rotation and retention match the server
+log's size limits and add an age window that applies per file: a log file is
+rotated out once it has been accumulating records for `maxAgeDays`
+(default 30) — measured from the file's first record, not its last write, so
+a file receiving small daily writes still expires its oldest records. The
+accumulation start persists across restarts in a `.since` sidecar next to
+the log (the file's last write is the fallback when the sidecar is missing;
+a sidecar that cannot be written degrades restart resilience loudly, never
+silently). The rotated backup is stamped with the file's accumulation start
+and is pruned once its oldest record is at least that old — newer records
+in it may be pruned early, the conservative direction for a retention
+window. Expiry does not depend on appends: the daemon runs a maintenance
+pass at half the window, so an idle request log still sheds old records —
+with up to half a window of scheduling slack beyond `maxAgeDays` (with the
+default 30 days, up to about 15 days; run a tighter `maxAgeDays` when the
+bound must be exact). The pass runs whether or not `requests` is enabled,
+so records from an earlier run still expire when recording is off.
+A file is rotated before an incoming record would push it past `maxBytes`
+and the retained backups stay within a `keep × maxBytes` configured byte
+budget — with the oversized-record exception that the newest backup always
+survives, so the runtime footprint is bounded by the configured limits
+plus at most one oversized record per log while rotations succeed. A
+failed rotation can transiently leave oversized records in both the active
+file and the newest backup; the failure is surfaced on the append, and the
+rotation is retried by the next append — plus, for `requests.log` only, the
+scheduled maintenance pass (`server.log` has no maintenance schedule; it
+retries on its next write or a restart). Under the
+default limits the daemon's whole log footprint (request log plus server
+log, active files plus backups) stays around 120 MB; `maxBytes`/`keep`
+configurations beyond a 150 MB per-log budget (300 MB across the two logs,
+again subject to the oversized-record exception) are clamped down to the
+budget at load, not rejected. Invalid `log` values are different: an
+out-of-range `maxAgeDays` or a non-boolean `requests` fails the
+configuration read, and commands that load the configuration — including
+indexed search, indexing, and authorization — then fail too.
+
+Only MCP `tools/call` traffic is recorded. CLI commands that talk to the
+same daemon over its HTTP control endpoint (`zg --server context`, `info`,
+`index`, and the authorization commands) are not recorded; the schema is
+tool-shaped and the daemon's programmatic clients — the usage this log
+exists to answer — are MCP consumers.
+
+Unlike `server.log`, the request log intentionally records the queried root
+and the call's primary argument (`query`, the joined `queries`/`fts`/`vector`
+groups, `function`, `command`, or a path tool's `source`/`target`) in
+clear: the files are `0600` and local-only, and the text is the data the log
+exists to keep. Error messages may also echo call input such as paths. Set
+`"requests": false` under `log` in `~/.zvec-grep/config.json` to disable the
+request log entirely.
+
+Record schema (`schema_version` 1):
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | Record schema version (currently `1`) |
+| `ts_ms` | Unix epoch milliseconds |
+| `tool` | MCP tool name |
+| `root` | Workspace root, when the tool takes one |
+| `arg` | Primary argument (`query`, joined `queries`/`fts`/`vector` groups, `function`, `command`, or a path tool's `source`/`target`), when present |
+| `latency_ms` | Server-side execution time |
+| `is_error` | Whether the call failed |
+| `error` | Error message for failed calls (may echo call input such as paths) |
+| `result_count` | Compact result lines for search-style responses (0 for empty searches), content-block count otherwise; `None` for responses with no result yet. For `zvec_grep_rg` this is 0 for an empty search and 1 otherwise — the match count is not extracted from rg output |
+| `freshness` | Freshness the search tools reported, when present |
+| `response_chars` | Total response content size in bytes (non-text blocks count as a nominal 64; 0 for responses with no result yet) |
+
+Example queries:
+
+```sh
+# Top query roots in the last 7 days. The find selects the active log and
+# numbered backups only — the bare requests.log* glob would also feed the
+# .since sidecar (a bare integer) to jq and fail.
+find ~/.zvec-grep/daemon/logs -name 'requests.log*' ! -name '*.since' -print0 |
+  xargs -0 jq -r 'select(.ts_ms > now*1000 - 7*86400*1000) | select(.root != null) | .root' |
+  sort | uniq -c | sort -rn | head
+
+# Latency and call counts per tool (sqlite3; jq converts the JSONL to CSV).
+sqlite3 :memory: <<'SQL'
+.mode csv
+CREATE TABLE r(tool TEXT, latency_ms INTEGER, root TEXT);
+.import "|jq -r '[.tool, .latency_ms, .root] | @csv' ~/.zvec-grep/daemon/logs/requests.log" r
+SELECT tool, count(*) AS calls, round(avg(latency_ms), 1) AS avg_ms
+FROM r GROUP BY tool ORDER BY calls DESC;
+SQL
+```
+
+The recorder is observability only: it cannot change a tool call's outcome,
+and a request log that fails to open leaves the daemon serving without
+request records (the failure is logged to `server.log`). One limitation: a
+call that crashes the tool handler itself (a panic rather than an error
+return) emits no record — panic containment for handlers belongs to the MCP
+runtime, not the recorder.
