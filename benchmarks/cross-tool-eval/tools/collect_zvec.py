@@ -99,6 +99,11 @@ def verify_zg_pin(arms, zg_arg, source_build=False):
         sys.exit(f"source-build pin: rust/ differs from the pinned zg_commit "
                  f"{commit}; regenerate the out/ artifacts and re-pin in the "
                  f"same reviewed change")
+    untracked = subprocess.run(["git", "-C", str(repo), "status", "--porcelain",
+                                "--", "rust/"], capture_output=True, text=True)
+    if untracked.stdout.strip():
+        sys.exit(f"source-build pin: untracked files under rust/ would be "
+                 f"compiled into the measured binary:\n{untracked.stdout.strip()}")
     return computed, "source-build"
 
 
