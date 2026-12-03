@@ -259,16 +259,10 @@
   ],
   "adjudication": {
     "grader": "blind-1",
-    "report": "benchmarks/cross-tool-eval/blind/report-rust-workflow-discovery-v1.json",
-    "grades": "benchmarks/cross-tool-eval/blind/grades-rust-workflow-discovery-v1.json",
-    "stats_from_report": {
-      "threshold_agreement": 67.6,
-      "exact_agreement": 90.3,
-      "quadratic_weighted_kappa": 0.884,
-      "threshold_disagreements": 11
-    },
+    "threshold_agreement": 67.6,
+    "exact_agreement": 90.3,
+    "quadratic_weighted_kappa": 0.884,
     "reconciled_disagreements": 11,
-    "ambiguity_resolutions": 3,
-    "reconciliation_path": "benchmarks/cross-tool-eval/blind/reconciliation-rust-workflow-discovery-v1.json"
+    "reconciliation_file": "blind/reconciliation-rust-workflow-discovery-v1.json"
   }
 }
