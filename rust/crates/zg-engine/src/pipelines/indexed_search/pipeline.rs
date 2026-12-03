@@ -241,21 +241,24 @@ pub(crate) async fn search_workspace_index(
 
     let load_started = Instant::now();
     // Multi-answer expansion reorders the fused cut for structural queries; a
-    // plain plan keeps the rank-like cut unchanged.
-    let hits = if sibling::applicable(limit, &routes, fused.len()) {
-        let selection = sibling::expand(fused, limit, storage)?;
-        let mut data = selection.data;
-        build_hits(
-            selection.candidates,
-            limit,
-            plan.trace,
-            &mut data,
-            &selection.promoted,
-        )?
-    } else {
-        let selected = fused.into_iter().take(limit).collect::<Vec<_>>();
-        load_candidates(selected, limit, plan.trace, storage)?
-    };
+    // plain plan keeps the rank-like cut unchanged. The anchor-confidence
+    // check runs on recall traces alone, so queries that never expand pay no
+    // window-load cost.
+    let hits =
+        if sibling::applicable(limit, &routes, fused.len()) && sibling::anchor_confident(&fused) {
+            let selection = sibling::expand(fused, limit, storage)?;
+            let mut data = selection.data;
+            build_hits(
+                selection.candidates,
+                limit,
+                plan.trace,
+                &mut data,
+                &selection.promoted,
+            )?
+        } else {
+            let selected = fused.into_iter().take(limit).collect::<Vec<_>>();
+            load_candidates(selected, limit, plan.trace, storage)?
+        };
     let load_duration = load_started.elapsed();
 
     Ok(SearchPlanResult {
@@ -2665,6 +2668,84 @@ mod tests {
                 "only promoted siblings carry the forced marker"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn unconfident_anchors_keep_the_plain_fused_order() {
+        use crate::domain::SymbolType;
+        // Applicable query shape, but the rank-1 hit is not corroborated at
+        // the confidence bar: the plain fused cut comes back in order, with
+        // no window load (the confidence check runs on recall traces first).
+        let query = "methods that guard a nil receiver";
+        let source = file(1, "src/guards.rs", 100);
+        // The anchor leads the vector leg but the lexical leg ranks it far
+        // beyond the confidence bar, so it stays fused rank 1 without being
+        // corroborated.
+        let anchor = code_entity(&source, "weak_anchor", SymbolType::Function);
+        let fts_hits = vec![hit(&anchor, 43, StorageSearchPath::Fts, 1.0)];
+        let mut vector_hits = vec![hit(&anchor, 1, StorageSearchPath::Vector, 1.0)];
+        let mut entities = vec![(anchor.entity.id.as_str().to_owned(), anchor.clone())];
+        let mut add = |name: &str, symbol_type: SymbolType, vector_rank: u32| {
+            let stored = code_entity(&source, name, symbol_type);
+            entities.push((stored.entity.id.as_str().to_owned(), stored.clone()));
+            vector_hits.push(hit(&stored, vector_rank, StorageSearchPath::Vector, 1.0));
+        };
+        for rank in 2u32..=10 {
+            add(&format!("container{rank}"), SymbolType::Class, rank);
+        }
+        add("buried_sibling", SymbolType::Function, 11);
+
+        let storage = FixtureStorage {
+            paths_only: false,
+            forbid_enumeration: false,
+            files: vec![source],
+            entities: entities.into_iter().collect(),
+            fts: HashMap::from([(query.to_owned(), fts_hits)]),
+            vector: vector_hits,
+            filters: Arc::new(Mutex::new(Vec::new())),
+            load_batches: Mutex::default(),
+        };
+        let model = FixtureModel::new();
+        let mut search = plan(vec![
+            SearchRoute {
+                mode: SearchRouteMode::Fts,
+                query: query.to_owned(),
+            },
+            SearchRoute {
+                mode: SearchRouteMode::Vector,
+                query: query.to_owned(),
+            },
+        ]);
+        search.limit = Some(11);
+
+        let result = search_workspace_index(Path::new("/workspace"), search, &storage, &[&model])
+            .await
+            .expect("hybrid search");
+
+        let names = result.hits.iter().map(code_symbol_name).collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "weak_anchor",
+                "container2",
+                "container3",
+                "container4",
+                "container5",
+                "container6",
+                "container7",
+                "container8",
+                "container9",
+                "container10",
+                "buried_sibling",
+            ],
+            "an unconfident anchor keeps the plain fused order"
+        );
+        assert!(
+            result
+                .hits
+                .iter()
+                .all(|hit| !hit.trace.as_ref().expect("trace").fusion.forced)
+        );
     }
 
     fn code_symbol_name(hit: &super::SearchHit) -> &str {

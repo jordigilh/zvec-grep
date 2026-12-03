@@ -46,10 +46,11 @@ const ANCHOR_RANK_BAR: usize = 10;
 /// cross-tool fixtures (vector 10–15, lexical 15–30 all within noise).
 const PROMOTEE_VECTOR_RANK_BAR: usize = 12;
 const PROMOTEE_FTS_RANK_BAR: usize = 20;
-/// At most this many siblings are promoted into the head of the result cut.
-/// Larger caps displace more of the fused head and measured worse on
-/// already-saturated queries; two recovers the ranked-low class without that
-/// cost.
+/// At most this many siblings are promoted into the head of the result cut —
+/// reduced to one when the cut has no room behind the head (limit == head),
+/// because displaced hits are dropped outright there. Larger caps displace
+/// more of the fused head and measured worse on already-saturated queries;
+/// two recovers the ranked-low class without that cost.
 const PROMOTION_CAP: usize = 2;
 /// Siblings are promoted into the tail of this many leading slots (clamped to
 /// the result limit). The head is the window downstream consumers read — the
@@ -99,6 +100,18 @@ fn promotion_head(limit: usize) -> usize {
     limit.min(PROMOTION_HEAD_LIMIT)
 }
 
+/// Whether the fused rank-1 candidate is a confident anchor: corroborated by
+/// both recall legs at or above [`ANCHOR_RANK_BAR`]. Computed from recall
+/// traces alone, before any storage load, so queries that never expand pay no
+/// window-load cost.
+pub(super) fn anchor_confident(fused: &[Candidate]) -> bool {
+    fused.first().is_some_and(|anchor| {
+        best_rank(anchor, SearchRouteMode::Fts).is_some_and(|rank| rank <= ANCHOR_RANK_BAR)
+            && best_rank(anchor, SearchRouteMode::Vector)
+                .is_some_and(|rank| rank <= ANCHOR_RANK_BAR)
+    })
+}
+
 /// Orders the scan window for emission, promoting up to [`PROMOTION_CAP`]
 /// structural siblings of a confident anchor into the tail of the head
 /// window (the first [`PROMOTION_HEAD_LIMIT`] slots, clamped to the limit).
@@ -124,12 +137,7 @@ pub(super) fn expand(
     else {
         return Ok(unpromoted(window, limit, data));
     };
-    let anchor_confident = window.first().is_some_and(|anchor| {
-        best_rank(anchor, SearchRouteMode::Fts).is_some_and(|rank| rank <= ANCHOR_RANK_BAR)
-            && best_rank(anchor, SearchRouteMode::Vector)
-                .is_some_and(|rank| rank <= ANCHOR_RANK_BAR)
-    });
-    if !anchor_confident {
+    if !anchor_confident(&window) {
         return Ok(unpromoted(window, limit, data));
     }
 
@@ -535,6 +543,41 @@ mod tests {
             assert!(selection.candidates.len() <= limit);
             assert!(selection.promoted.len() < limit);
         }
+    }
+
+    #[test]
+    fn candidate_sets_shorter_than_the_limit_are_emitted_whole() {
+        // The cut cannot exceed the candidate set; a short fused list is
+        // reordered in place and emitted whole.
+        let limit = 15;
+        let (fused, storage) = multi_answer_fused(limit);
+        let short: Vec<Candidate> = fused.into_iter().take(12).collect();
+        let selection = expand(short, limit, &storage).expect("expansion");
+        assert_eq!(selection.candidates.len(), 12);
+        assert!(selection.promoted.len() <= 2);
+        // Ranks stay sequential over the emitted set.
+        for (index, candidate) in selection.candidates.iter().enumerate() {
+            assert_eq!(candidate.rank, index + 1);
+        }
+    }
+
+    #[test]
+    fn anchors_with_unclassified_code_metadata_do_not_expand() {
+        // Code metadata without a symbol type is not a structural anchor.
+        let limit = 15;
+        let (fused, mut storage) = multi_answer_fused(limit);
+        let id = fused[0].id.clone();
+        let mut unclassified = stored("anchor", None);
+        unclassified.entity.metadata = Some(EntityMetadata::Code(CodeMetadata {
+            symbol_type: None,
+            symbol_name: Some("anchor".to_owned()),
+            scope: None,
+            signature: None,
+            documentation: None,
+        }));
+        storage.data.entities.insert(id, unclassified);
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        assert!(selection.promoted.is_empty());
     }
 
     #[test]
