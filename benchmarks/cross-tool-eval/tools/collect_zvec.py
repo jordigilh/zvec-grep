@@ -25,6 +25,7 @@ Lane-gap queries (expressible=false) are recorded, never omitted.
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import re
@@ -170,6 +171,10 @@ def main():
     ap.add_argument("--model-config", required=True,
                     help="key into the arms file's model_configs")
     ap.add_argument("--model-cache", default="~/.zvec-grep/models")
+    ap.add_argument("--frozen-root",
+                    help="use a pre-built index at this root (e.g. pulled from "
+                         "the OCI artifacts) instead of building; the root must "
+                         "contain the fixture sources and .zvec-grep/")
     ap.add_argument("--zg-source-build", action="store_true",
                     help="cross-platform mode: verify the source pin "
                          "(zg_commit) instead of the reference-platform "
@@ -196,25 +201,30 @@ def main():
 
     fixture_id = manifest.get("fixture_id", "fixture")
     drop_failed = None
-    with tempfile.TemporaryDirectory(prefix="zvec-arm-") as tmp:
-        # Run-unique workspace name (tempdir suffix) so concurrent runs and
-        # crashed prior runs cannot collide on the registered name.
-        run_name = f"{fixture_id}-{args.model_config}-{Path(tmp).name}"
-        work_root = (Path(tmp) / run_name).resolve()
-        work_root.mkdir()
-        copy_sources(fixture_root, manifest, work_root)
+    frozen = Path(args.frozen_root).resolve() if args.frozen_root else None
+    with (tempfile.TemporaryDirectory(prefix="zvec-arm-") if not frozen
+          else contextlib.nullcontext(frozen)) as tmp:
+        if frozen:
+            run_name = f"{fixture_id}-{args.model_config}-frozen"
+            work_root = frozen
+        else:
+            # Run-unique workspace name (tempdir suffix) so concurrent runs and
+            # crashed prior runs cannot collide on the registered name.
+            run_name = f"{fixture_id}-{args.model_config}-{Path(tmp).name}"
+            work_root = (Path(tmp) / run_name).resolve()
+            work_root.mkdir()
+            copy_sources(fixture_root, manifest, work_root)
 
         try:
-            # Build the index with the pinned model configuration. The
-            # workspace is registered under the run-unique name and dropped
-            # afterwards so the registry does not accumulate temp entries.
-            idx = subprocess.run(
+            # Build the index with the pinned model configuration, unless a
+            # frozen (pulled) index root was given — then query it as-is.
+            idx = None if frozen else subprocess.run(
                 [args.zg, "--index", "--name", run_name,
                  "--embedding", config["model"],
                  "--model-cache", str(model_cache), "--device", config["device"],
                  "--mode", "direct"],
                 cwd=work_root, capture_output=True, text=True)
-            if idx.returncode != 0:
+            if idx is not None and idx.returncode != 0:
                 sys.exit(f"zg index build failed for config {args.model_config!r}: "
                          f"{idx.stderr.strip()[:2000]}")
             line_index, index_source = build_line_index(
@@ -288,10 +298,11 @@ def main():
             # an indexing option and cannot combine with --drop. A failed
             # drop leaks a registry entry, so it fails the run (after the
             # output is written, with drop_failed recorded in provenance).
-            drop = subprocess.run(
+            # A frozen (pulled) index is never dropped here.
+            drop = None if frozen else subprocess.run(
                 [args.zg, "--index", "--drop", "--yes"],
                 cwd=work_root, capture_output=True, text=True)
-            if drop.returncode != 0:
+            if drop is not None and drop.returncode != 0:
                 drop_failed = drop.stderr.strip()[:500]
                 print(f"warning: workspace drop failed for {run_name}: "
                       f"{drop_failed}", file=sys.stderr)

@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""OCI artifacts for frozen fixture indexes (issue #116 follow-up).
+
+Builds the zvec index for each fixture x model config and pushes it as an
+OCI artifact, so CI can pull a frozen index instead of re-embedding —
+making per-model/per-language degradation checks byte-exact across
+platforms (the existing lanes tolerate 2e-3 nDCG drift because every
+runner re-embeds; a frozen index removes that).
+
+Contract notes:
+- A pulled index measures the QUERY path (ranking/fusion/retrieval).
+  Ingestion changes are caught by the rebuild-based lane; both together
+  cover the full pipeline.
+- Engine storage-format changes will make a pulled index unreadable —
+  that failure is meaningful (format migration) and is reported loudly.
+- Artifacts are addressed by fixture id + model config; the tag records
+  the zg source pin so a pulled index is always traceable to the build.
+
+Usage:
+  oci_indexes.py push  [--registry ghcr.io/jordigilh/zvec-eval] [--fixtures ...]
+  oci_indexes.py pull  --dest <dir> [--registry ...] [--fixtures ...] [--tag ...]
+  oci_indexes.py list  [--registry ...]
+"""
+
+import argparse
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+EVAL = Path(__file__).resolve().parent.parent
+REPO = EVAL.parent.parent
+FIXTURES = EVAL.parent / "quality-lanes" / "fixtures"
+
+ALL = ["go-workflow-discovery-v1", "java-workflow-discovery-v1",
+       "python-workflow-discovery-v1", "rust-workflow-discovery-v1",
+       "typescript-workflow-discovery-v1", "go-inventory-audit-v1",
+       "java-inventory-audit-v1", "python-inventory-audit-v1",
+       "rust-inventory-audit-v1", "typescript-inventory-audit-v1"]
+
+DEFAULT_REGISTRY = "ghcr.io/jordigilh/zvec-eval"
+
+
+def repo_for(registry, fx, cfg):
+    return f"{registry}/indexes/{fx}-{cfg}"
+
+
+def tag_for():
+    arm = json.loads((EVAL / "arms" / "zvec-go-workflow-v1.json").read_text())
+    return arm["zg_commit"].split()[0][:12]
+
+
+def run(cmd, **kw):
+    proc = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if proc.returncode != 0:
+        sys.exit(f"FAILED: {' '.join(map(str, cmd))}\n{proc.stdout}\n{proc.stderr}")
+    return proc.stdout
+
+
+def copy_sources(fixture_root, manifest, work_root):
+    from fnmatch import fnmatch
+    import shutil
+    include = manifest["source"]["include"]
+    exclude = manifest["source"]["exclude"]
+    for src in fixture_root.rglob("*"):
+        if not src.is_file():
+            continue
+        rel = str(src.relative_to(fixture_root))
+        if not any(fnmatch(rel, p) for p in include):
+            continue
+        if any(fnmatch(rel, p) for p in exclude):
+            continue
+        dst = work_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+
+def build_index(zg, fixture, cfg_name, cfg, model_cache, work_root, ws_name):
+    manifest = json.loads((FIXTURES / fixture / "manifest.json").read_text())
+    copy_sources(FIXTURES / fixture, manifest, work_root)
+    run([zg, "--index", "--name", ws_name,
+         "--embedding", cfg["model"], "--model-cache", model_cache,
+         "--device", cfg["device"], "--mode", "direct"], cwd=work_root)
+    return work_root / ".zvec-grep"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("action", choices=["push", "pull", "list"])
+    ap.add_argument("--registry", default=DEFAULT_REGISTRY)
+    ap.add_argument("--fixtures", nargs="+", default=ALL)
+    ap.add_argument("--configs", nargs="+",
+                    default=["default", "model2vec", "best-per-language"])
+    ap.add_argument("--zg", default=str(REPO / "rust" / "target" / "release" / "zg"))
+    ap.add_argument("--model-cache", default="~/.zvec-grep/models")
+    ap.add_argument("--oras", default="oras")
+    ap.add_argument("--dest", help="pull destination root")
+    ap.add_argument("--tag", help="override the zg-pin tag")
+    args = ap.parse_args()
+
+    zg = str(Path(args.zg).resolve())
+    model_cache = str(Path(args.model_cache).expanduser().resolve())
+    tag = args.tag or tag_for()
+
+    if args.action == "list":
+        for fx in args.fixtures:
+            for cfg in args.configs:
+                repo = repo_for(args.registry, fx, cfg)
+                out = subprocess.run([args.oras, "repo", "tags", repo],
+                                     capture_output=True, text=True)
+                tags = out.stdout.split() if out.returncode == 0 else []
+                print(f"{fx}-{cfg}: {tags or '(none)'}")
+        return
+
+    if args.action == "push":
+        manifest = {}
+        for fx in args.fixtures:
+            lang = fx.split("-")[0]
+            dom = "inventory" if "inventory" in fx else "workflow"
+            arms = json.loads((EVAL / f"arms/zvec-{lang}-{dom}-v1.json").read_text())
+            for cfg_name in args.configs:
+                cfg = arms["model_configs"][cfg_name]
+                with tempfile.TemporaryDirectory(prefix="oci-idx-") as tmp:
+                    work = Path(tmp) / "w"
+                    work.mkdir()
+                    ws_name = f"oci-{fx[:12]}-{cfg_name}-{Path(tmp).name}"
+                    try:
+                        idx = build_index(zg, fx, cfg_name, cfg, model_cache, work,
+                                          ws_name)
+                        tar = Path(tmp) / "index.tar"
+                        run(["tar", "-cf", str(tar), "-C", str(work), ".zvec-grep"])
+                        sha = hashlib.sha256(tar.read_bytes()).hexdigest()
+                        anno = json.dumps({"fixture": fx, "model_config": cfg_name,
+                                           "model": cfg["model"],
+                                           "zg_commit": tag,
+                                           "index_sha256": sha})
+                        repo = repo_for(args.registry, fx, cfg_name)
+                        # oras validates relative layer paths against its cwd
+                        run([args.oras, "push", f"{repo}:{tag}", "index.tar",
+                             "--annotation",
+                             f"org.opencontainers.image.description={anno}"],
+                            cwd=tmp)
+                        manifest[f"{fx}-{cfg_name}"] = {"repo": repo, "tag": tag,
+                                                         "index_sha256": sha}
+                        print(f"pushed {repo}:{tag} ({sha[:12]})")
+                    finally:
+                        # never leak a workspace registration for a temp root
+                        subprocess.run([zg, "--index", "--drop", "--yes"],
+                                       cwd=work, capture_output=True)
+        (EVAL / "out" / "oci-index-manifest.json").write_text(
+            json.dumps({"registry": args.registry, "tag": tag,
+                        "artifacts": manifest}, indent=2) + "\n")
+        print(f"wrote out/oci-index-manifest.json ({len(manifest)} artifacts)")
+        return
+
+    if args.action == "pull":
+        if not args.dest:
+            sys.exit("--dest is required for pull")
+        dest = Path(args.dest).resolve()
+        dest.mkdir(parents=True, exist_ok=True)
+        for fx in args.fixtures:
+            for cfg_name in args.configs:
+                repo = repo_for(args.registry, fx, cfg_name)
+                target = dest / f"{fx}-{cfg_name}"
+                target.mkdir(parents=True, exist_ok=True)
+                run([args.oras, "pull", f"{repo}:{tag}", "-o", str(target)],
+                    cwd=target)
+                # the pulled index.tar extracts .zvec-grep next to sources
+                tar = target / "index.tar"
+                if tar.exists():
+                    run(["tar", "-xf", str(tar), "-C", str(target)])
+                    tar.unlink()
+                idx = target / ".zvec-grep"
+                if not idx.is_dir():
+                    sys.exit(f"pulled artifact for {fx}-{cfg_name} has no .zvec-grep")
+                print(f"pulled {fx}-{cfg_name} -> {idx}")
+
+
+if __name__ == "__main__":
+    main()
