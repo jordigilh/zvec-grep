@@ -76,5 +76,7 @@
       "mode": "regex",
       "query": "scanState"
     }
-  ]
+  ],
+  "zg_sha256_platform": "macos-arm64",
+  "zg_pin_policy": "zg_sha256 is the reference-platform (macos-arm64) build sha, verified fail-closed when collecting on that platform. On other platforms (CI builds zg from source) the sha check is replaced by the source pin: run_lane --zg-source-build requires the repo to contain zg_commit, whose rust/ tree is identical to origin/main 0ed2da9. Build shas are not byte-reproducible across environments and are excluded from the drift comparison; the pin check is the enforcement point."
 }

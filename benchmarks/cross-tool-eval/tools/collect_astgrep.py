@@ -29,19 +29,33 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import platform
+
 import normalize_astgrep  # noqa: E402
 
 
 def verify_arm_pin(arms, ast_grep_arg):
-    """Resolve the binary, hash it, and verify the arms-file pin. Fails closed."""
+    """Resolve the binary, hash it, and verify the arm-file pin. Fails closed.
+
+    Platform-aware: the arm records per-platform release shas in
+    ast_grep_release; the sha for THIS platform is the pin. Arms without
+    ast_grep_release fall back to the single ast_grep_sha256 (reference
+    platform only).
+    """
     which = shutil.which(ast_grep_arg)
     if not which:
         sys.exit(f"ast-grep binary {ast_grep_arg!r} not found on PATH")
     computed_sha = hashlib.sha256(Path(which).resolve().read_bytes()).hexdigest()
-    pinned_sha = arms.get("ast_grep_sha256")
+    release = arms.get("ast_grep_release") or {}
+    system = platform.system().lower()
+    key = {"darwin": "macos_binary_sha256",
+           "linux": "linux_binary_sha256"}.get(system)
+    pinned_sha = release.get(key) if key else None
+    if pinned_sha is None:
+        pinned_sha = arms.get("ast_grep_sha256")
     if not pinned_sha:
-        sys.exit(f"arms file must pin ast_grep_sha256 (fail closed); "
-                 f"found binary {which} hashes to {computed_sha}")
+        sys.exit(f"arms file must pin an ast-grep sha for this platform "
+                 f"(fail closed); found binary {which} hashes to {computed_sha}")
     if computed_sha != pinned_sha:
         sys.exit(f"ast-grep binary sha mismatch: arms file pins {pinned_sha}, "
                  f"but {which} hashes to {computed_sha}")
