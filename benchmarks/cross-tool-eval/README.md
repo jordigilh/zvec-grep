@@ -1,6 +1,6 @@
 # Cross-tool evaluation workspace (issue #116, M1)
 
-## Grading policy (draft truths, pre-M2)
+## Grading policy
 
 Judgments follow one uniform criterion across all fixtures:
 
@@ -58,7 +58,9 @@ Layout:
   stays byte-comparable across the macOS dev box and the linux CI runner.
 - Pool provenance `sources` lists the pooling arms (ast-grep + zvec default
   + best-per-language per the #116 amendment); model2vec candidate files are
-  scored but not pooled. Because manifest units are always pooled in, every
+  scored; all four arm configurations are pooled per the standard's
+  every-arm rule (the pooling pair distinction was superseded there).
+  Because manifest units are always pooled in, every
   pool is the full unit universe and the source list is informational — no
   arm's recall is capped by the pooling pair choice.
 

@@ -244,14 +244,10 @@
   ],
   "adjudication": {
     "grader": "blind-1",
-    "stats": {
-      "threshold_agreement": 83.3,
-      "exact_agreement": 93.8,
-      "quadratic_weighted_kappa": 0.899,
-      "threshold_disagreements": 5,
-      "judged_units_per_query": 45
-    },
+    "threshold_agreement": 83.3,
+    "exact_agreement": 93.8,
+    "quadratic_weighted_kappa": 0.899,
     "reconciled_disagreements": 5,
-    "reconciliation_path": "blind/reconciliation-go-inventory-audit-v1.json"
+    "reconciliation_file": "blind/reconciliation-go-inventory-audit-v1.json"
   }
 }

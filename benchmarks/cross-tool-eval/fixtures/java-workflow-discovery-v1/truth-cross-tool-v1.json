@@ -6,16 +6,8 @@
   "description": "Cross-tool query suite (categories a and b) for the Java workflow-discovery fixture, mirroring the Go pilot's intents in Java idioms. Judgments were drafted by the source author, blind-graded (grader blind-1), and reconciled in M2 adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
   "adjudication": {
     "grader": "blind-1",
-    "stats": {
-      "judged_units_per_query": 40,
-      "overall_threshold_agreement": 66.7,
-      "overall_exact_agreement": 91.7,
-      "overall_quadratic_weighted_kappa": 0.889,
-      "threshold_disagreements": 8
-    },
     "reconciled_disagreements": 8,
-    "reconciliation_report": "blind/reconciliation-java-workflow-discovery-v1.json",
-    "notes": "All 8 threshold disagreements resolved (6 to the draft grade, 2 to the blind grade, 0 both-wrong). Two judgments changed relative to the draft: stream-filter-tolist/WorkflowCatalog.getWorkflow 2->1 (near-miss, pattern site absent) and throw-on-policy-failure/ValidationException added at 2 (declaring container of the exception type)."
+    "reconciliation_file": "blind/reconciliation-java-workflow-discovery-v1.json"
   },
   "queries": [
     {

@@ -99,7 +99,10 @@ document covers what changes when a **second tool** enters the comparison.
   **once**, in the change that lands the lane, **after** qrels are final — via
   `check_fixture_hashes.py --regenerate` in the same reviewed change. Pinning
   earlier pins a tree whose qrels are still changing.
-- Two-rep byte-comparison; a ranking that differs between repeats aborts.
+- Reproducibility is enforced by the lane's drift check: every artifact
+  is regenerated and compared against the committed version (JSON-parse
+  equality with platform-dependent provenance excluded); any mismatch
+  aborts the lane.
 - A new cross-tool lane starts **report-only** (no baselines exist on first
   run) and is promoted to a pinned gate only after baselines are reviewed and
   committed to the baselines file. (Precedent: the multilanguage lane.)
