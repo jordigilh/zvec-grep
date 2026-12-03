@@ -6,6 +6,9 @@
   "description": "Cross-tool query suite (categories a and b) for the Java workflow-discovery fixture, mirroring the Go pilot's intents in Java idioms. Judgments were drafted by the source author, blind-graded (grader blind-1), and reconciled in M2 adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
   "adjudication": {
     "grader": "blind-1",
+    "threshold_agreement": 66.7,
+    "exact_agreement": 91.7,
+    "quadratic_weighted_kappa": 0.889,
     "reconciled_disagreements": 8,
     "reconciliation_file": "blind/reconciliation-java-workflow-discovery-v1.json"
   },

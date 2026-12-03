@@ -244,15 +244,10 @@
   ],
   "adjudication": {
     "grader": "blind-1",
-    "report": {
-      "judged_units_per_query": 33,
-      "queries": 9,
-      "threshold_agreement": 70.4,
-      "exact_agreement": 93.6,
-      "quadratic_weighted_kappa": 0.917,
-      "threshold_disagreements": 8
-    },
+    "threshold_agreement": 70.4,
+    "exact_agreement": 93.6,
+    "quadratic_weighted_kappa": 0.917,
     "reconciled_disagreements": 8,
-    "reconciliation": "blind/reconciliation-typescript-workflow-discovery-v1.json"
+    "reconciliation_file": "blind/reconciliation-typescript-workflow-discovery-v1.json"
   }
 }

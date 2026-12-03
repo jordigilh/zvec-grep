@@ -5,14 +5,11 @@
   "judgment_status": "adjudicated",
   "adjudication": {
     "grader": "blind-1",
-    "stats": {
-      "threshold_agreement": 56.7,
-      "exact_agreement": 91.5,
-      "quadratic_weighted_kappa": 0.795,
-      "threshold_disagreements": 13
-    },
+    "threshold_agreement": 56.7,
+    "exact_agreement": 91.5,
+    "quadratic_weighted_kappa": 0.795,
     "reconciled_disagreements": 13,
-    "reconciliation_file": "benchmarks/cross-tool-eval/blind/reconciliation-typescript-inventory-audit-v1.json"
+    "reconciliation_file": "blind/reconciliation-typescript-inventory-audit-v1.json"
   },
   "description": "Cross-tool query suite (categories a and b) for the TypeScript inventory-audit fixture, translating the Go inventory-audit intents into TypeScript idioms. Judgments were source-authored drafts, adjudicated against the blind-1 audit (see adjudication block); category (a) judgments follow the uniform text-containment criterion over the manifest's 1-based line spans (grade 3 = declaration/core site, 2 = same-file defining usage, 1 = qualifier-only or incidental occurrence). Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
   "queries": [
