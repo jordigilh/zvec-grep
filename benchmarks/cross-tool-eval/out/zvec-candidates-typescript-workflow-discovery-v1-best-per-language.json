@@ -1,6 +1,7 @@
 {
   "provenance": {
     "zg_sha256": "6353ec55c7132968fde86340b52cf5079a589a3743c1f5cb2eb39d4b66076768",
+    "zg_pin_mode": "binary-sha",
     "zg_commit": "493f0fdde4f20430aac18187948b1565adb64de0 (rust/ identical to origin/main 0ed2da9)",
     "model_config": "best-per-language",
     "model": "local/gte-modernbert-base",

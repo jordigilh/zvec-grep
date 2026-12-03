@@ -47,6 +47,7 @@ jobs:
 
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
+        working-directory: rust
 
       - name: Rust cache
         uses: actions/cache@v5
