@@ -806,16 +806,11 @@
     "java-workflow-discovery-v1": {
       "adjudication": {
         "grader": "blind-1",
-        "stats": {
-          "judged_units_per_query": 40,
-          "overall_threshold_agreement": 66.7,
-          "overall_exact_agreement": 91.7,
-          "overall_quadratic_weighted_kappa": 0.889,
-          "threshold_disagreements": 8
-        },
+        "threshold_agreement": 66.7,
+        "exact_agreement": 91.7,
+        "quadratic_weighted_kappa": 0.889,
         "reconciled_disagreements": 8,
-        "reconciliation_report": "blind/reconciliation-java-workflow-discovery-v1.json",
-        "notes": "All 8 threshold disagreements resolved (6 to the draft grade, 2 to the blind grade, 0 both-wrong). Two judgments changed relative to the draft: stream-filter-tolist/WorkflowCatalog.getWorkflow 2->1 (near-miss, pattern site absent) and throw-on-policy-failure/ValidationException added at 2 (declaring container of the exception type)."
+        "reconciliation_file": "blind/reconciliation-java-workflow-discovery-v1.json"
       },
       "rows": {
         "a": [
@@ -2417,17 +2412,11 @@
     "rust-workflow-discovery-v1": {
       "adjudication": {
         "grader": "blind-1",
-        "report": "benchmarks/cross-tool-eval/blind/report-rust-workflow-discovery-v1.json",
-        "grades": "benchmarks/cross-tool-eval/blind/grades-rust-workflow-discovery-v1.json",
-        "stats_from_report": {
-          "threshold_agreement": 67.6,
-          "exact_agreement": 90.3,
-          "quadratic_weighted_kappa": 0.884,
-          "threshold_disagreements": 11
-        },
+        "threshold_agreement": 67.6,
+        "exact_agreement": 90.3,
+        "quadratic_weighted_kappa": 0.884,
         "reconciled_disagreements": 11,
-        "ambiguity_resolutions": 3,
-        "reconciliation_path": "benchmarks/cross-tool-eval/blind/reconciliation-rust-workflow-discovery-v1.json"
+        "reconciliation_file": "blind/reconciliation-rust-workflow-discovery-v1.json"
       },
       "rows": {
         "a": [
@@ -3226,16 +3215,11 @@
     "typescript-workflow-discovery-v1": {
       "adjudication": {
         "grader": "blind-1",
-        "report": {
-          "judged_units_per_query": 33,
-          "queries": 9,
-          "threshold_agreement": 70.4,
-          "exact_agreement": 93.6,
-          "quadratic_weighted_kappa": 0.917,
-          "threshold_disagreements": 8
-        },
+        "threshold_agreement": 70.4,
+        "exact_agreement": 93.6,
+        "quadratic_weighted_kappa": 0.917,
         "reconciled_disagreements": 8,
-        "reconciliation": "blind/reconciliation-typescript-workflow-discovery-v1.json"
+        "reconciliation_file": "blind/reconciliation-typescript-workflow-discovery-v1.json"
       },
       "rows": {
         "a": [
@@ -4034,15 +4018,11 @@
     "go-inventory-audit-v1": {
       "adjudication": {
         "grader": "blind-1",
-        "stats": {
-          "threshold_agreement": 83.3,
-          "exact_agreement": 93.8,
-          "quadratic_weighted_kappa": 0.899,
-          "threshold_disagreements": 5,
-          "judged_units_per_query": 45
-        },
+        "threshold_agreement": 83.3,
+        "exact_agreement": 93.8,
+        "quadratic_weighted_kappa": 0.899,
         "reconciled_disagreements": 5,
-        "reconciliation_path": "blind/reconciliation-go-inventory-audit-v1.json"
+        "reconciliation_file": "blind/reconciliation-go-inventory-audit-v1.json"
       },
       "rows": {
         "a": [
@@ -4841,15 +4821,11 @@
     "java-inventory-audit-v1": {
       "adjudication": {
         "grader": "blind-1",
-        "blind_report": "../../blind/report-java-inventory-audit-v1.json",
-        "stats": {
-          "threshold_agreement": 73.9,
-          "exact_agreement": 94.7,
-          "quadratic_weighted_kappa": 0.89,
-          "threshold_disagreements": 6
-        },
+        "threshold_agreement": 73.9,
+        "exact_agreement": 94.7,
+        "quadratic_weighted_kappa": 0.89,
         "reconciled_disagreements": 6,
-        "reconciliation": "../../blind/reconciliation-java-inventory-audit-v1.json"
+        "reconciliation_file": "blind/reconciliation-java-inventory-audit-v1.json"
       },
       "rows": {
         "a": [
@@ -7254,14 +7230,11 @@
     "typescript-inventory-audit-v1": {
       "adjudication": {
         "grader": "blind-1",
-        "stats": {
-          "threshold_agreement": 56.7,
-          "exact_agreement": 91.5,
-          "quadratic_weighted_kappa": 0.795,
-          "threshold_disagreements": 13
-        },
+        "threshold_agreement": 56.7,
+        "exact_agreement": 91.5,
+        "quadratic_weighted_kappa": 0.795,
         "reconciled_disagreements": 13,
-        "reconciliation_file": "benchmarks/cross-tool-eval/blind/reconciliation-typescript-inventory-audit-v1.json"
+        "reconciliation_file": "blind/reconciliation-typescript-inventory-audit-v1.json"
       },
       "rows": {
         "a": [

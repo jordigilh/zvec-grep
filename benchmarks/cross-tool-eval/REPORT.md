@@ -69,8 +69,10 @@ embedding model.
    config shows a real set-recall deficit on some structural queries
    (cat-b SetR 0.972 macro; as low as 0.817 on typescript-inventory,
    where hybrid queries returned 28 of 43 units and missed graded units)
-   — unmatched-hit normalization losses, not an artifact. The
-   best-per-language and model2vec configs reach SetR 1.0 on cat-b.
+   — unmatched-hit normalization losses, not an artifact. Only
+   model2vec reaches cat-b SetR 1.0 macro; best-per-language reaches
+   0.977 and shares the default's dropped-unit losses on the typescript
+   fixtures — see finding 5.
 5. **Dropped-units normalization loss is config-dependent.** The
    gte-modernbert default returned fewer resolvable units on several
    fixtures (cat-b SetR 0.972); model2vec reaches 1.0 macro, while
