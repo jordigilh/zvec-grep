@@ -93,7 +93,7 @@ def main():
         }
 
     result = {
-        "provenance": {"sources": args.candidates,
+        "provenance": {"sources": [f"out/{Path(p).name}" for p in args.candidates],
                        "manifest_units": len(all_units)},
         "queries": out,
     }
