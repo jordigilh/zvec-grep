@@ -211,7 +211,10 @@ def main():
         "manifest_units_unindexed": missing_units,
         "matches_total": len(raw_matches),
         "matches_mapped": len(raw_matches) - len(unmatched),
-        "unmatched": unmatched,
+        # ast-grep's multithreaded scan returns matches in nondeterministic
+        # file order under load; sort unmatched for byte-stable output.
+        "unmatched": sorted(unmatched, key=lambda u: (u.get("file", ""),
+                                                      u.get("line", 0))),
         "unit_hits": unit_hits,
     }
     json.dump(out, sys.stdout, indent=2)
