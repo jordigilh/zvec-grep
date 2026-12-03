@@ -75,13 +75,13 @@
       "unmatched_count": 2,
       "unmatched": [
         {
-          "file": "tools/list_assets.py",
-          "line": 5,
+          "file": "audit/review.py",
+          "line": 6,
           "text": "ScanState"
         },
         {
-          "file": "audit/review.py",
-          "line": 6,
+          "file": "tools/list_assets.py",
+          "line": 5,
           "text": "ScanState"
         }
       ]
