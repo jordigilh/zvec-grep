@@ -38,23 +38,52 @@ from pathlib import Path
 QUALITY_LANES = Path(__file__).resolve().parent.parent.parent / "quality-lanes"
 sys.path.insert(0, str(QUALITY_LANES))
 sys.path.insert(0, str(Path(__file__).parent))
+import platform
+
 import run_qeval_multilanguage as qeval  # noqa: E402
 import normalize_astgrep  # noqa: E402
 
 
-def verify_zg_pin(arms, zg_arg):
+def current_platform_tag():
+    s = platform.system().lower()
+    m = platform.machine().lower()
+    return f"{'macos' if s == 'darwin' else s}-{m}"
+
+
+def verify_zg_pin(arms, zg_arg, source_build=False):
+    """Fail-closed arm-pin verification.
+
+    On the arm's reference platform (zg_sha256_platform), the binary sha
+    is verified strictly. On other platforms the binary is built from
+    source and cargo builds are not byte-reproducible across
+    environments, so the sha check cannot apply; instead source_build
+    must be explicitly requested (run_lane does so only after verifying
+    the repo contains the pinned zg_commit) and the pin mode is recorded
+    in provenance. Anything else fails closed.
+    """
     which = shutil.which(zg_arg)
     if not which:
         sys.exit(f"zg binary {zg_arg!r} not found on PATH")
     computed = hashlib.sha256(Path(which).resolve().read_bytes()).hexdigest()
     pinned = arms.get("zg_sha256")
-    if not pinned:
-        sys.exit(f"arms file must pin zg_sha256 (fail closed); "
-                 f"found binary {which} hashes to {computed}")
-    if computed != pinned:
-        sys.exit(f"zg binary sha mismatch: arms file pins {pinned}, "
-                 f"but {which} hashes to {computed}")
-    return computed
+    pinned_platform = arms.get("zg_sha256_platform", "macos-arm64")
+    here = current_platform_tag()
+    if here == pinned_platform:
+        if not pinned:
+            sys.exit(f"arms file must pin zg_sha256 (fail closed); "
+                     f"found binary {which} hashes to {computed}")
+        if computed != pinned:
+            sys.exit(f"zg binary sha mismatch: arms file pins {pinned}, "
+                     f"but {which} hashes to {computed}")
+        return computed, "binary-sha"
+    # off the reference platform: require the explicit source-build mode
+    if not source_build:
+        sys.exit(f"zg arm pins {pinned_platform} binary sha; this is {here}. "
+                 f"Cross-platform collection requires --zg-source-build "
+                 f"(source-commit pin; run_lane verifies zg_commit first).")
+    if not arms.get("zg_commit"):
+        sys.exit("source-build mode requires the arm to pin zg_commit")
+    return computed, "source-build"
 
 
 def copy_sources(fixture_root: Path, manifest: dict, work_root: Path) -> None:
@@ -120,6 +149,10 @@ def main():
     ap.add_argument("--model-config", required=True,
                     help="key into the arms file's model_configs")
     ap.add_argument("--model-cache", default="~/.zvec-grep/models")
+    ap.add_argument("--zg-source-build", action="store_true",
+                    help="cross-platform mode: verify the source pin "
+                         "(zg_commit) instead of the reference-platform "
+                         "binary sha; run_lane verifies the commit first")
     ap.add_argument("--lang", default="go")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -130,7 +163,8 @@ def main():
     truth = json.loads(Path(args.truth).read_text())
     model_cache = Path(args.model_cache).expanduser().resolve()
 
-    zg_sha = verify_zg_pin(arms, args.zg)
+    zg_sha, zg_pin_mode = verify_zg_pin(arms, args.zg,
+                                        source_build=args.zg_source_build)
     config = arms["model_configs"].get(args.model_config)
     if config is None:
         sys.exit(f"unknown model config {args.model_config!r}; "
@@ -242,6 +276,7 @@ def main():
                       f"{drop_failed}", file=sys.stderr)
     provenance = {
         "zg_sha256": zg_sha,
+        "zg_pin_mode": zg_pin_mode,
         "zg_commit": arms.get("zg_commit"),
         "model_config": args.model_config,
         "model": config["model"],

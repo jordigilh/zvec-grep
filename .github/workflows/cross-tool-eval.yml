@@ -45,14 +45,18 @@ jobs:
           actual=$(sha256sum "$GITHUB_WORKSPACE/benchmarks/cross-tool-eval/bin/ast-grep" | cut -d' ' -f1)
           [ "$actual" = "$bin_sha" ] || { echo "ast-grep binary sha mismatch: $actual != $bin_sha"; exit 1; }
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
 
       - name: Rust cache
         uses: actions/cache@v5
         with:
-          path: rust/target
+          path: |
+            ~/.cargo/registry
+            rust/target
           key: ${{ runner.os }}-${{ runner.arch }}-cross-tool-rust-v1-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cross-tool-rust-v1-
 
       - name: Build zg
         run: cargo build --release --locked -p zg
@@ -66,13 +70,16 @@ jobs:
 
       - name: Run the cross-tool lane
         run: |
+          mkdir -p /tmp/cross-tool-out
           python3 benchmarks/cross-tool-eval/tools/run_lane.py \
             --ast-grep benchmarks/cross-tool-eval/bin/ast-grep \
-            --zg rust/target/release/zg
+            --zg rust/target/release/zg \
+            --zg-source-build \
+            --score-out /tmp/cross-tool-out/score-report.json
 
       - name: Upload score report
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: cross-tool-score-report
-          path: benchmarks/cross-tool-eval/out/score-report.json
+          path: /tmp/cross-tool-out/score-report.json

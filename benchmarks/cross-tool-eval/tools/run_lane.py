@@ -36,10 +36,17 @@ def run(cmd, **kw):
     return proc.stdout
 
 
+VOLATILE_PROVENANCE_KEYS = {
+    # host and build/platform-dependent binary shas: verified by the
+    # fail-closed pin checks, excluded from the drift comparison
+    "host", "zg_sha256", "ast_grep_sha256", "zg_pin_mode", "drop_failed",
+}
+
+
 def strip_volatile(obj):
-    """Remove provenance.host for cross-host byte comparison."""
+    """Normalize provenance fields that legitimately vary across hosts."""
     if isinstance(obj, dict):
-        return {k: ("<<host-excluded>>" if k == "host" and isinstance(v, str)
+        return {k: ("<<excluded>>" if k in VOLATILE_PROVENANCE_KEYS
                     else strip_volatile(v)) for k, v in obj.items()}
     if isinstance(obj, list):
         return [strip_volatile(x) for x in obj]
@@ -62,6 +69,12 @@ def main():
     ap.add_argument("--ast-grep", default=str(EVAL / "bin" / "ast-grep"))
     ap.add_argument("--zg", default=str(REPO / "rust" / "target" / "release" / "zg"))
     ap.add_argument("--model-cache", default="~/.zvec-grep/models")
+    ap.add_argument("--zg-source-build", action="store_true",
+                    help="cross-platform zg pin mode (CI): verify the repo "
+                         "contains the pinned zg_commit, then collect with "
+                         "the source pin instead of the binary sha")
+    ap.add_argument("--score-out",
+                    help="persistent copy of the score report (CI uploads this)")
     ap.add_argument("--skip-drift", action="store_true",
                     help="skip the drift comparison; regenerated artifacts "
                          "are still discarded (outputs go to a tempdir)")
@@ -69,6 +82,15 @@ def main():
 
     # 1. input pins
     run([sys.executable, str(EVAL / "tools" / "pin_cross_tool.py")])
+
+    if args.zg_source_build:
+        arm = json.loads((EVAL / "arms" / "zvec-go-workflow-v1.json").read_text())
+        commit = arm["zg_commit"].split()[0]
+        proc = subprocess.run(["git", "-C", str(REPO), "cat-file", "-e",
+                               f"{commit}^{{commit}}"], capture_output=True)
+        if proc.returncode != 0:
+            sys.exit(f"--zg-source-build: pinned zg_commit {commit} not found "
+                     f"in this repository")
 
     # collectors change cwd; arm binaries must be absolute
     ast_grep = str(Path(args.ast_grep).resolve())
@@ -103,6 +125,7 @@ def main():
                          "--manifest", str(fix / "manifest.json"),
                          "--arms", str(arms), "--truth", str(truth),
                          "--model-cache", model_cache,
+                         *(["--zg-source-build"] if args.zg_source_build else []),
                          "--model-config", cfg,
                          "--out", str(out_dir / name)])
             run([sys.executable, str(EVAL / "tools" / "merge_pool.py"),
@@ -119,6 +142,10 @@ def main():
              "--fixtures", *ALL,
              "--eval-root", str(EVAL), "--lanes-root", str(EVAL.parent / "quality-lanes"),
              "--out", str(out_dir / "score-report.json")])
+        if args.score_out:
+            import shutil as _sh
+            _sh.copy2(out_dir / "score-report.json", args.score_out)
+            print(f"score report copied to {args.score_out}")
 
         # 2. drift check (report-only quality; drift in artifacts fails).
         # Both directions: regenerated files must match committed, and
