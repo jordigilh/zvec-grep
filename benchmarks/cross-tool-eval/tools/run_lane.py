@@ -73,6 +73,11 @@ def main():
                     help="cross-platform zg pin mode (CI): verify the repo "
                          "contains the pinned zg_commit, then collect with "
                          "the source pin instead of the binary sha")
+    ap.add_argument("--fixtures", nargs="+", default=ALL)
+    ap.add_argument("--frozen", action="store_true",
+                    help="pull the OCI index artifacts instead of building; "
+                         "query-path-only evaluation (ingestion is covered by "
+                         "the rebuild lane). Requires oras on PATH.")
     ap.add_argument("--score-out",
                     help="persistent copy of the score report (CI uploads this)")
     ap.add_argument("--skip-drift", action="store_true",
@@ -92,7 +97,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cross-tool-lane-") as tmp:
         out_dir = Path(tmp) / "out"
         out_dir.mkdir()
-        for fx in ALL:
+        frozen_dir = Path(tmp) / "frozen"
+        for fx in args.fixtures:
             fix = FIXTURES / fx
             lang = fx.split("-")[0]
             dom = "inventory" if "inventory" in fx else "workflow"
@@ -103,6 +109,19 @@ def main():
                  "--lang", lang,
                  "--out", str(out_dir / f"astgrep-candidates-{fx}.json")])
             for cfg in ("default", "model2vec", "best-per-language"):
+                frozen_root = None
+                if args.frozen:
+                    frozen_root = frozen_dir / f"{fx}-{cfg}"
+                    # sources must sit next to the pulled .zvec-grep
+                    run([sys.executable, str(EVAL / "tools" / "oci_indexes.py"),
+                         "pull", "--fixtures", fx, "--configs", cfg,
+                         "--dest", str(frozen_dir)])
+                    run([sys.executable, "-c",
+                         f"import sys; sys.path.insert(0, {str(EVAL / 'tools')!r}); "
+                         f"from collect_zvec import copy_sources; "
+                         f"import json; from pathlib import Path; "
+                         f"m = json.loads(Path({str(fix / 'manifest.json')!r}).read_text()); "
+                         f"copy_sources(Path({str(fix)!r}), m, Path({str(frozen_root)!r}))"])
                 for lane, arms, truth in (
                     ("cross", EVAL / f"arms/zvec-{lang}-{dom}-v1.json",
                      EVAL / f"fixtures/{fx}/truth-cross-tool-v1.json"),
@@ -116,6 +135,7 @@ def main():
                          "--manifest", str(fix / "manifest.json"),
                          "--arms", str(arms), "--truth", str(truth),
                          "--model-cache", model_cache,
+                         *(["--frozen-root", str(frozen_root)] if frozen_root else []),
                          *(["--zg-source-build"] if args.zg_source_build else []),
                          "--model-config", cfg,
                          "--out", str(out_dir / name)])
@@ -130,7 +150,7 @@ def main():
             print(f"collected {fx}")
 
         run([sys.executable, str(EVAL / "tools" / "score.py"),
-             "--fixtures", *ALL,
+             "--fixtures", *args.fixtures,
              "--eval-root", str(EVAL), "--lanes-root", str(EVAL.parent / "quality-lanes"),
              "--out", str(out_dir / "score-report.json")])
         if args.score_out:
