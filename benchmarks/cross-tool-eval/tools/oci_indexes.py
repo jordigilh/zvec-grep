@@ -159,10 +159,13 @@ def main():
         if not args.dest:
             sys.exit("--dest is required for pull")
         # the manifest records an index_sha256 per artifact; ghcr tags are
-        # mutable, so the recorded hash is the pin (pull-by-digest in effect)
+        # mutable, so the recorded hash is the pin (pull-by-digest in
+        # effect). Missing manifest or missing entry FAILS CLOSED.
         manifest_file = EVAL / "records" / "oci-index-manifest.json"
-        recorded = json.loads(manifest_file.read_text())["artifacts"] \
-            if manifest_file.exists() else {}
+        if not manifest_file.exists():
+            sys.exit("frozen-index pull requires records/oci-index-manifest.json "
+                     "(fail closed); run push first or restore the manifest")
+        recorded = json.loads(manifest_file.read_text())["artifacts"]
         dest = Path(args.dest).resolve()
         dest.mkdir(parents=True, exist_ok=True)
         for fx in args.fixtures:
@@ -175,21 +178,31 @@ def main():
                 tar = target / "index.tar"
                 if not tar.exists():
                     sys.exit(f"pulled artifact for {fx}-{cfg_name} has no index.tar")
-                if tar in target.iterdir() or True:
-                    import hashlib as _h
-                    actual = _h.sha256(tar.read_bytes()).hexdigest()
+                import hashlib as _h
+                import tarfile
+                actual = _h.sha256(tar.read_bytes()).hexdigest()
                 expected = recorded.get(f"{fx}-{cfg_name}", {}).get("index_sha256")
-                if expected and actual != expected:
+                if not expected:
+                    sys.exit(f"frozen-index pin missing for {fx}-{cfg_name} in "
+                             f"records/oci-index-manifest.json (fail closed)")
+                if actual != expected:
                     sys.exit(f"frozen-index pin mismatch for {fx}-{cfg_name}: "
                              f"records/oci-index-manifest.json pins {expected}, "
                              f"pulled artifact hashes to {actual} "
                              f"(tag {tag} was re-pushed?)")
+                # traversal guard: sha is verified, but reject path-absolute
+                # or parent-escaping members regardless
+                with tarfile.open(tar) as tf:
+                    for m in tf.getmembers():
+                        if m.name.startswith(("/", "..")) or "/../" in m.name:
+                            sys.exit(f"frozen-index tar for {fx}-{cfg_name} has "
+                                     f"unsafe member {m.name!r}")
                 run(["tar", "-xf", str(tar), "-C", str(target)])
                 tar.unlink()
                 idx = target / ".zvec-grep"
                 if not idx.is_dir():
                     sys.exit(f"pulled artifact for {fx}-{cfg_name} has no .zvec-grep")
-                print(f"pulled {fx}-{cfg_name} -> {idx} (sha verified)")
+                print(f"pulled {fx}-{cfg_name} -> {idx} (index sha verified)")
 
 
 if __name__ == "__main__":

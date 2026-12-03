@@ -25,6 +25,7 @@ PIN_GLOBS = [
     "arms/*.json",
     "blind/reconciliation-*.json",
     "blind/grades-*.json",
+    "blind/report-*.json",
     "blind/package-*.json",
     "REPORT.md",
 ]

@@ -5,6 +5,15 @@ on:
     branches: [main]
     paths:
       - "rust/crates/zg-engine/**"
+      - "rust/crates/zg-daemon/**"
+      - "rust/crates/zg-daemon-protocol/**"
+      - "rust/crates/zg-engine-macros/**"
+      - "rust/crates/zg-ficlone/**"
+      - "rust/crates/zg-host-native/**"
+      - "rust/crates/zg-ort-version/**"
+      - "rust/crates/zg-testkit/**"
+      - "rust/crates/zg-transport-mcp/**"
+      - "rust/crates/zg-zvec-fp16/**"
       - "rust/crates/zg/**"
       - "rust/crates/zg-cli/**"
       - "benchmarks/cross-tool-eval/**"
@@ -21,6 +30,15 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - "rust/crates/zg-engine/**"
+      - "rust/crates/zg-daemon/**"
+      - "rust/crates/zg-daemon-protocol/**"
+      - "rust/crates/zg-engine-macros/**"
+      - "rust/crates/zg-ficlone/**"
+      - "rust/crates/zg-host-native/**"
+      - "rust/crates/zg-ort-version/**"
+      - "rust/crates/zg-testkit/**"
+      - "rust/crates/zg-transport-mcp/**"
+      - "rust/crates/zg-zvec-fp16/**"
       - "rust/crates/zg/**"
       - "rust/crates/zg-cli/**"
       - "rust/crates/zg-codegraph/**"
@@ -106,7 +124,7 @@ jobs:
                 graph=true ;;
             esac
             case "$path" in
-              rust/crates/zg-engine/*|rust/crates/zg/*|rust/crates/zg-cli/*|benchmarks/cross-tool-eval/*|.github/workflows/quality-lanes.yml|rust/Cargo.lock|rust/rust-toolchain.toml)
+              rust/crates/zg/*|rust/crates/zg-cli/*|rust/crates/zg-codegraph/*|rust/crates/zg-daemon/*|rust/crates/zg-daemon-protocol/*|rust/crates/zg-engine/*|rust/crates/zg-engine-macros/*|rust/crates/zg-ficlone/*|rust/crates/zg-host-native/*|rust/crates/zg-ort-version/*|rust/crates/zg-testkit/*|rust/crates/zg-transport-mcp/*|rust/crates/zg-zvec-fp16/*|benchmarks/cross-tool-eval/*|.github/workflows/quality-lanes.yml|rust/Cargo.lock|rust/rust-toolchain.toml)
                 cross_tool=true ;;
             esac
           done <<< "$changed"
@@ -408,6 +426,9 @@ jobs:
           echo "9229ccc6d17bb282039ad4a69abb16dcb887a5bce567c075d731d9b3c7ad8eaf  /tmp/oras.tar.gz" | sha256sum -c -
           sudo tar -xzf /tmp/oras.tar.gz -C /usr/local/bin oras
           oras version
+
+      - name: Verify quality-lanes fixture pins
+        run: python3 benchmarks/quality-lanes/check_fixture_hashes.py
 
       - name: Run the cross-tool lane (rebuild pass)
         run: |
