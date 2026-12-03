@@ -89,13 +89,41 @@ lookup — recall is equivalent and the difference is precision shape
 semantic quality is model-dependent enough that any zvec-grep quality
 claim must name its model configuration.
 
+## Performance (M4, secondary — never overrides quality)
+
+Measured on helios08 (linux/amd64, zg @ 321b86b6… built from the 0ed2da9
+rust/ pin via the PyPI onnxruntime 1.28.0 wheel route), 10 fixtures x 3
+model configs. Every query runs as a fresh direct-mode process, so cold
+and warm latencies both include model load and differ little; the
+meaningful comparison is across model configs.
+
+| Config | Index build (avg) | Hybrid query (avg) | Peak RSS (max) |
+|---|---|---|---|
+| model2vec (potion-code) | **1.7s** | **1.05s** | **376MB** |
+| default (gte-modernbert) | 15.8s | 1.88s | 752MB |
+| best-per-language | 19.8s | 2.08s | 2,298MB |
+
+Per-language detail under best-per-language: jina (rust) ~10-12s / 1.7s /
+~600MB; e5 (python) ~7-9s / 2.6-2.8s / ~1,020MB; qwen3 (java) **54-57s
+index / 2.2s / ~2,290MB**; gte (go/ts) matches the default config.
+
+The quality/quality-cost trade is stark: the Model2Vec potion
+configuration is ~9x faster to index, ~1.8x faster per query, and ~2-6x
+lighter than the transformer configs — and on the structural lane it was
+also the quality leader (MRR 0.850). The transformer configs win only
+the semantic lane, where the default leads MRR/nDCG. qwen3's 55s index
+build and 2.3GB RSS for the Java fixtures is the heaviest arm in the
+evaluation.
+
 ## Provenance
 
-- Arms: ast-grep 0.51.3 (sha-pinned per arm file; release-binary swap
-  tracked for M3 CI), zvec-grep @ 493f0fd (rust/ identical to origin/main
-  0ed2da9), models gte-modernbert-base / potion-code-16m-v2 /
-  all-minilm-l6-v2, all device=cpu, macOS/arm64 (M4 re-measures on
-  helios08). best-per-language uses the engine's language_profile.rs
+- Arms: ast-grep 0.51.3 (official 0.51.3 release binary, per-platform
+  shas in every arm file), zvec-grep @ 493f0fd (rust/ identical to
+  origin/main 0ed2da9), models gte-modernbert-base / potion-code-16m-v2
+  / per-language transformers, all device=cpu. Quality numbers were
+  collected on macOS/arm64 with the reference binary sha; M4 performance
+  on helios08 (linux/amd64) with zg @ 321b86b6… built from the same
+  source pin via the PyPI onnxruntime wheel route. best-per-language uses the engine's language_profile.rs
   routing: gte-modernbert (go/ts), multilingual-e5-small (python),
   jina-embeddings-v2-base-code (rust), qwen3-embedding-0.6b (java).
 - Qrels: adjudicated (blind grader, κ 0.788–0.966, all disagreements
