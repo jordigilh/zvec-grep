@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - "rust/crates/zg-engine/**"
+      - "rust/crates/zg/**"
+      - "rust/crates/zg-cli/**"
+      - "benchmarks/cross-tool-eval/**"
       - "rust/crates/zg-codegraph/**"
       - "rust/crates/zg-graph-projection/**"
       - "rust/crates/zg-ort-version/**"
@@ -52,6 +55,7 @@ jobs:
     outputs:
       retrieval: ${{ steps.filter.outputs.retrieval }}
       graph: ${{ steps.filter.outputs.graph }}
+      cross-tool: ${{ steps.filter.outputs.cross-tool }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -73,6 +77,7 @@ jobs:
              || ! git rev-parse --quiet --verify "$head^{commit}" >/dev/null 2>&1; then
             echo "retrieval=true" >> "$GITHUB_OUTPUT"
             echo "graph=true" >> "$GITHUB_OUTPUT"
+            echo "cross-tool=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
@@ -81,12 +86,14 @@ jobs:
             base=$(git merge-base "$base" "$head") || {
               echo "retrieval=true" >> "$GITHUB_OUTPUT"
               echo "graph=true" >> "$GITHUB_OUTPUT"
+              echo "cross-tool=true" >> "$GITHUB_OUTPUT"
               exit 0
             }
           fi
           changed=$(git diff --name-only "$base..$head")
           retrieval=false
           graph=false
+          cross_tool=false
           while IFS= read -r path; do
             [ -n "$path" ] || continue
             case "$path" in
@@ -97,9 +104,14 @@ jobs:
               rust/crates/zg-codegraph/*|rust/crates/zg-graph-projection/*|benchmarks/quality-lanes/*|.github/workflows/quality-lanes.yml|rust/Cargo.lock|rust/rust-toolchain.toml)
                 graph=true ;;
             esac
+            case "$path" in
+              rust/crates/zg-engine/*|rust/crates/zg/*|rust/crates/zg-cli/*|benchmarks/cross-tool-eval/*|.github/workflows/quality-lanes.yml|rust/Cargo.lock|rust/rust-toolchain.toml)
+                cross_tool=true ;;
+            esac
           done <<< "$changed"
           echo "retrieval=$retrieval" >> "$GITHUB_OUTPUT"
           echo "graph=$graph" >> "$GITHUB_OUTPUT"
+          echo "cross-tool=$cross_tool" >> "$GITHUB_OUTPUT"
 
   retrieval-quality:
     name: retrieval quality (qeval, pinned baselines)
@@ -473,3 +485,82 @@ jobs:
               --fixture "$fixture" \
               --results "$RUNNER_TEMP/adjudication-$fixture.json"
           done
+
+  cross-tool-eval:
+    needs: changes
+    if: needs.changes.outputs.cross-tool == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Install ast-grep 0.51.3 (checksum-verified release binary)
+        run: |
+          set -euo pipefail
+          zip_sha=$(python3 -c "import json; print(json.load(open('benchmarks/cross-tool-eval/arms/astgrep-go-workflow-v1.json'))['ast_grep_release']['linux_zip_sha256'])")
+          bin_sha=$(python3 -c "import json; print(json.load(open('benchmarks/cross-tool-eval/arms/astgrep-go-workflow-v1.json'))['ast_grep_release']['linux_binary_sha256'])")
+          curl -fsSL -o /tmp/asg.zip \
+            https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-unknown-linux-gnu.zip
+          echo "$zip_sha  /tmp/asg.zip" | sha256sum -c -
+          mkdir -p "$GITHUB_WORKSPACE/benchmarks/cross-tool-eval/bin"
+          unzip -o -q /tmp/asg.zip -d /tmp/asg
+          install -m 0755 /tmp/asg/ast-grep "$GITHUB_WORKSPACE/benchmarks/cross-tool-eval/bin/ast-grep"
+          actual=$(sha256sum "$GITHUB_WORKSPACE/benchmarks/cross-tool-eval/bin/ast-grep" | cut -d' ' -f1)
+          [ "$actual" = "$bin_sha" ] || { echo "ast-grep binary sha mismatch: $actual != $bin_sha"; exit 1; }
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+        working-directory: rust
+
+      - name: Rust cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: ${{ runner.os }}-${{ runner.arch }}-cross-tool-rust-v1-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cross-tool-rust-v1-
+
+      - name: Build zg
+        run: cargo build --release --locked -p zg
+        working-directory: rust
+
+      - name: Model cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.zvec-grep/models
+          key: cross-tool-models-v1
+
+      - name: Install oras (OCI artifact pulls)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/oras.tar.gz https://github.com/oras-project/oras/releases/download/v1.3.2/oras_1.3.2_linux_amd64.tar.gz
+          echo "9229ccc6d17bb282039ad4a69abb16dcb887a5bce567c075d731d9b3c7ad8eaf  /tmp/oras.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/oras.tar.gz -C /usr/local/bin oras
+          oras version
+
+      - name: Run the cross-tool lane (rebuild pass)
+        run: |
+          mkdir -p /tmp/cross-tool-out
+          python3 benchmarks/cross-tool-eval/tools/run_lane.py \
+            --ast-grep benchmarks/cross-tool-eval/bin/ast-grep \
+            --zg rust/target/release/zg \
+            --zg-source-build \
+            --score-out /tmp/cross-tool-out/score-report.json
+
+      - name: Run the frozen-index pass (query-path degradation)
+        run: |
+          python3 benchmarks/cross-tool-eval/tools/run_lane.py --frozen \
+            --ast-grep benchmarks/cross-tool-eval/bin/ast-grep \
+            --zg rust/target/release/zg \
+            --zg-source-build
+
+      - name: Upload score report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cross-tool-score-report
+          path: /tmp/cross-tool-out/score-report.json
