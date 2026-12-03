@@ -19,7 +19,7 @@ Judgments follow one uniform criterion across all fixtures:
 
 The quality artifacts were collected on macOS/arm64 (disclosed per
 artifact in `provenance.host`); the ubuntu CI lane regenerates and
-drift-checks them byte-identically, which is what makes them
+drift-checks them (JSON equality, platform-dependent provenance excluded), which is what makes them
 CI-referenceable under the standard's reproducibility principle.
 
 ## Adjudication outcome (M2)
