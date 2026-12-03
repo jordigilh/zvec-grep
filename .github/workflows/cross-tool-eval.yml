@@ -1,0 +1,76 @@
+name: cross-tool-eval
+
+# Report-only lane for the zvec-grep vs ast-grep evaluation (issue #116).
+# Collects all arms, merges pools, scores, and verifies that the committed
+# out/ artifacts regenerate byte-identically (excluding provenance.host).
+# Quality changes do NOT fail this lane (no baselines yet — promotion to a
+# pinned gate is a separate reviewed change). Pin or drift failures do.
+
+on:
+  pull_request:
+    paths:
+      - "benchmarks/cross-tool-eval/**"
+      - "rust/crates/zg-engine/**"
+      - "rust/crates/zg-cli/**"
+      - "rust/Cargo.lock"
+  push:
+    branches: [main]
+    paths:
+      - "benchmarks/cross-tool-eval/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cross-tool-eval:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ast-grep 0.51.3 (checksum-verified release binary)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/asg.zip \
+            https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-unknown-linux-gnu.zip
+          echo "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47  /tmp/asg.zip" | sha256sum -c -
+          mkdir -p "$GITHUB_WORKSPACE/benchmarks/cross-tool-eval/bin"
+          unzip -o -q /tmp/asg.zip -d /tmp/asg
+          install -m 0755 /tmp/asg/ast-grep "$GITHUB_WORKSPACE/benchmarks/cross-tool-eval/bin/ast-grep"
+          # the arm files pin the macOS binary sha; the linux binary sha is
+          # pinned in ast_grep_release.linux_binary_sha256 — verify it too
+          actual=$(sha256sum "$GITHUB_WORKSPACE/benchmarks/cross-tool-eval/bin/ast-grep" | cut -d' ' -f1)
+          expected=$(python3 -c "import json; print(json.load(open('$GITHUB_WORKSPACE/benchmarks/cross-tool-eval/arms/astgrep-go-workflow-v1.json'))['ast_grep_release']['linux_binary_sha256'])")
+          [ "$actual" = "$expected" ] || { echo "ast-grep binary sha mismatch: $actual != $expected"; exit 1; }
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Build zg
+        run: cargo build --release --locked -p zg-cli
+        working-directory: rust
+
+      - name: Model cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.zvec-grep/models
+          key: cross-tool-models-v1
+
+      - name: Run the cross-tool lane
+        run: |
+          python3 benchmarks/cross-tool-eval/tools/run_lane.py \
+            --ast-grep benchmarks/cross-tool-eval/bin/ast-grep \
+            --zg rust/target/release/zg
+
+      - name: Upload score report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-tool-score-report
+          path: benchmarks/cross-tool-eval/out/score-report.json

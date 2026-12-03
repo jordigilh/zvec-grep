@@ -1,8 +1,8 @@
 {
   "provenance": {
     "ast_grep_version": "0.51.3",
-    "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
-    "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+    "ast_grep_sha256": "692f48460b123f3abb00e86f85dcbf72ce963d91bd66e8e0372a2f6bf7089c60",
+    "ast_grep_source": "ast-grep 0.51.3 official release binary (github.com/ast-grep/ast-grep tag 0.51.3); zip checksums and both platform binary shas in ast_grep_release",
     "host": "Darwin arm64"
   },
   "queries": {

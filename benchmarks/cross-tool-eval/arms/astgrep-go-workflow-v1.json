@@ -5,8 +5,8 @@
   "language": "go",
   "description": "ast-grep idiom expressions per query. expressible=false entries are lane gaps recorded per the cross-tool evaluation standard. Patterns are ast-grep pattern strings (Go); $$$ matches any sequence, $NAME a single node. Rules are ast-grep YAML rule bodies (language + rule), run via `ast-grep scan --inline-rules`.",
   "ast_grep_version": "0.51.3",
-  "ast_grep_sha256": "5f763280c6b53e684b87196612e385c239012c4100cf740f8961bca64504a086",
-  "ast_grep_source": "homebrew ast-grep 0.51.3, macOS/arm64 local install; M3 replaces with the checksum-verified release binary per the standard",
+  "ast_grep_sha256": "692f48460b123f3abb00e86f85dcbf72ce963d91bd66e8e0372a2f6bf7089c60",
+  "ast_grep_source": "ast-grep 0.51.3 official release binary (github.com/ast-grep/ast-grep tag 0.51.3); zip checksums and both platform binary shas in ast_grep_release",
   "invocation": "ast-grep run --json -p <pattern> -l go <root> | ast-grep scan --json --inline-rules <rule> <root>",
   "expressions": [
     {
@@ -17,7 +17,10 @@
     {
       "query_id": "context-value-plumbing",
       "expressible": true,
-      "patterns": ["context.WithValue($X, $K, $V)", "$CTX.Value($K{}).($T)"],
+      "patterns": [
+        "context.WithValue($X, $K, $V)",
+        "$CTX.Value($K{}).($T)"
+      ],
       "note": "ctx.Value matches only as part of its type-assertion expression; variadic $$$ in argument position matches nothing in the Go grammar, so explicit arities are used."
     },
     {
@@ -25,7 +28,8 @@
       "expressible": true,
       "rule": "language: Go\nrule:\n  any:\n    - pattern: return fmt.Errorf($$$ARGS)\n    - pattern: return $A, fmt.Errorf($$$ARGS)\n    - pattern: return &ValidationError{$$$FIELDS}",
       "note": "Rule form: plain patterns over-match pointer constructors of non-error types and miss multi-value returns."
-    },    {
+    },
+    {
       "query_id": "ranged-loop-with-skip",
       "expressible": true,
       "pattern": "for _, $X := range $M {\n\t\t$$$PRE\n\t\tif $COND {\n\t\t\tcontinue\n\t\t}\n\t\t$$$POST\n\t}"
@@ -59,5 +63,12 @@
       "rule": "language: Go\nrule:\n  any:\n    - kind: identifier\n      regex: \"^workflowStateKey$\"\n    - kind: type_identifier\n      regex: \"^workflowStateKey$\"",
       "note": "Anchored whole-identifier matching via kind+regex rules for the key type and its uses."
     }
-  ]
+  ],
+  "ast_grep_release": {
+    "tag": "0.51.3",
+    "macos_zip_sha256": "7954eab1e2803d1485f263377be7f359db6d3915312b5d773cd575eb009330b1",
+    "linux_zip_sha256": "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47",
+    "macos_binary_sha256": "692f48460b123f3abb00e86f85dcbf72ce963d91bd66e8e0372a2f6bf7089c60",
+    "linux_binary_sha256": "9abc33cdb0e75c909bead3cefb94deccb1e4d71751392ff5f5bff7d1d09d6861"
+  }
 }

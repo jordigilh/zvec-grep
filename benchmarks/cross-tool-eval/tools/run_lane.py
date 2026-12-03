@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Run the full cross-tool evaluation lane (report-only, M3).
+
+Per fixture: collect ast-grep candidates, collect zvec candidates for all
+model configs (cross-tool + semantic lanes), merge pools, score. Then:
+  - verify input pins (pin_cross_tool.py)
+  - drift-check the regenerated out/ artifacts against the committed ones,
+    excluding provenance.host (cross-host byte comparability per README)
+
+Report-only: results are printed and written; quality changes do NOT fail
+the run (no baselines to gate on yet). Pin failures and drift DO fail.
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+EVAL = Path(__file__).resolve().parent.parent
+REPO = EVAL.parent.parent
+FIXTURES = EVAL.parent / "quality-lanes" / "fixtures"
+
+ALL = ["go-workflow-discovery-v1", "java-workflow-discovery-v1",
+       "python-workflow-discovery-v1", "rust-workflow-discovery-v1",
+       "typescript-workflow-discovery-v1", "go-inventory-audit-v1",
+       "java-inventory-audit-v1", "python-inventory-audit-v1",
+       "rust-inventory-audit-v1", "typescript-inventory-audit-v1"]
+
+
+def run(cmd, **kw):
+    proc = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if proc.returncode != 0:
+        sys.exit(f"FAILED: {' '.join(map(str, cmd))}\n{proc.stdout}\n{proc.stderr}")
+    return proc.stdout
+
+
+def strip_volatile(obj):
+    """Remove provenance.host for cross-host byte comparison."""
+    if isinstance(obj, dict):
+        return {k: ("<<host-excluded>>" if k == "host" and isinstance(v, str)
+                    else strip_volatile(v)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [strip_volatile(x) for x in obj]
+    return obj
+
+
+def drift_check(path: Path, committed_root: Path, failures: list):
+    committed = committed_root / "out" / path.name
+    if not committed.exists():
+        failures.append(f"out/{path.name}: regenerated but not committed")
+        return
+    a = strip_volatile(json.loads(committed.read_text()))
+    b = strip_volatile(json.loads(path.read_text()))
+    if a != b:
+        failures.append(f"out/{path.name}: drift vs committed (excluding provenance.host)")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ast-grep", default=str(EVAL / "bin" / "ast-grep"))
+    ap.add_argument("--zg", default=str(REPO / "rust" / "target" / "release" / "zg"))
+    ap.add_argument("--model-cache", default="~/.zvec-grep/models")
+    ap.add_argument("--skip-drift", action="store_true",
+                    help="first run on a new host: write out/ fresh, skip comparison")
+    args = ap.parse_args()
+
+    # 1. input pins
+    run([sys.executable, str(EVAL / "tools" / "pin_cross_tool.py")])
+
+    # collectors change cwd; arm binaries must be absolute
+    ast_grep = str(Path(args.ast_grep).resolve())
+    zg = str(Path(args.zg).resolve())
+    model_cache = str(Path(args.model_cache).expanduser().resolve())
+    failures = []
+
+    with tempfile.TemporaryDirectory(prefix="cross-tool-lane-") as tmp:
+        out_dir = Path(tmp) / "out"
+        out_dir.mkdir()
+        for fx in ALL:
+            fix = FIXTURES / fx
+            lang = fx.split("-")[0]
+            dom = "inventory" if "inventory" in fx else "workflow"
+            run([sys.executable, str(EVAL / "tools" / "collect_astgrep.py"),
+                 "--ast-grep", ast_grep, "--fixture-root", str(fix),
+                 "--manifest", str(fix / "manifest.json"),
+                 "--arms", str(EVAL / f"arms/astgrep-{lang}-{dom}-v1.json"),
+                 "--lang", lang,
+                 "--out", str(out_dir / f"astgrep-candidates-{fx}.json")])
+            for cfg in ("default", "model2vec", "best-per-language"):
+                for lane, arms, truth in (
+                    ("cross", EVAL / f"arms/zvec-{lang}-{dom}-v1.json",
+                     EVAL / f"fixtures/{fx}/truth-cross-tool-v1.json"),
+                    ("semantic", EVAL / f"arms/zvec-{fx}-semantic.json",
+                     fix / "truth.json")):
+                    name = (f"zvec-candidates-{fx}-{cfg}.json" if lane == "cross"
+                            else f"zvec-semantic-{fx}-{cfg}.json")
+                    run([sys.executable, str(EVAL / "tools" / "collect_zvec.py"),
+                         "--zg", args.zg, "--ast-grep", ast_grep,
+                         "--fixture-root", str(fix),
+                         "--manifest", str(fix / "manifest.json"),
+                         "--arms", str(arms), "--truth", str(truth),
+                         "--model-cache", model_cache,
+                         "--model-config", cfg,
+                         "--out", str(out_dir / name)])
+            run([sys.executable, str(EVAL / "tools" / "merge_pool.py"),
+                 "--candidates", str(out_dir / f"astgrep-candidates-{fx}.json"),
+                 "--candidates", str(out_dir / f"zvec-candidates-{fx}-default.json"),
+                 "--candidates", str(out_dir / f"zvec-candidates-{fx}-best-per-language.json"),
+                 "--manifest", str(fix / "manifest.json"),
+                 "--truth", str(EVAL / f"fixtures/{fx}/truth-cross-tool-v1.json"),
+                 "--out", str(out_dir / f"pool-{fx}.json")])
+            print(f"collected {fx}")
+
+        run([sys.executable, str(EVAL / "tools" / "score.py"),
+             "--fixtures", *ALL,
+             "--eval-root", str(EVAL), "--lanes-root", str(EVAL.parent / "quality-lanes"),
+             "--out", str(out_dir / "score-report.json")])
+
+        # 2. drift check (report-only quality; drift in artifacts fails)
+        if not args.skip_drift:
+            for p in sorted(out_dir.glob("*.json")):
+                drift_check(p, EVAL, failures)
+
+    if failures:
+        print("LANE DRIFT (inputs changed or artifacts not regenerated):")
+        for f in failures:
+            print(f"  {f}")
+        sys.exit(1)
+    print("CROSS-TOOL LANE OK (report-only; pins verified, artifacts reproducible)")
+
+
+if __name__ == "__main__":
+    main()
