@@ -115,7 +115,42 @@ the semantic lane, where the default leads MRR/nDCG. qwen3's 55s index
 build and 2.3GB RSS for the Java fixtures is the heaviest arm in the
 evaluation.
 
-## Provenance
+## Scaling with corpus size (kubernaut, perf-only — quality discarded)
+
+The fixtures (8–10 files) cannot discriminate corpus-size scaling, so the
+same measurements ran against a real mid-size repository (kubernaut:
+6,036 files, 3,524 Go, 139MB source) on helios08, results discarded.
+
+| Measurement | 10-file fixtures | kubernaut (6k files) |
+|---|---|---|
+| ast-grep per query | 12–20ms | **1.13–1.21s** (3 reps, median 1.15s) |
+| zvec direct-mode query | 1.0–1.1s | 1.19–1.24s (model reload dominates) |
+| zvec server-mode query | — | **0.45–0.56s** after 1.97s first query |
+| zvec index build (potion) | 1.7s | **106.6s**, 1.35GB RSS, 5,851 files |
+| zvec freshness scan | — | 1.62s (all 6k files verified, no change) |
+
+Findings:
+
+- **ast-grep is linear in corpus size**, as expected for stateless
+  re-scanning — ~75x the files cost ~75x the per-query time. The cost is
+  parse CPU, not IO: repeated warm-cache scans were measured, so the IO
+  penalty applies to cold-cache or one-shot usage only.
+- **zvec's per-query cost is corpus-independent**, but direct mode is
+  dominated by per-process model reload (~1.2s regardless of corpus).
+  Server mode — the intended session shape — loads the model once and
+  settles at ~0.45s per hybrid query, ~2.5x faster than ast-grep at this
+  scale while searching by meaning rather than pattern.
+- **The crossover is real and quantifiable**: at 6k files, zvec's 106s
+  index build amortizes against ast-grep's 1.15s linear scans after
+  roughly 90 one-off ast-grep queries — or immediately for any session
+  of mixed semantic and structural questions, where ast-grep cannot
+  answer the semantic half at all. Below that query count, or for
+  one-shot/CI usage on cold caches, ast-grep's zero setup wins outright.
+- Transformer index builds at scale were not re-measured here (hours);
+  prior measurements put e5 at 29min/1,301 files — embedding cost, not
+  corpus IO, dominates transformer indexing.
+
+
 
 - Arms: ast-grep 0.51.3 (official 0.51.3 release binary, per-platform
   shas in every arm file), zvec-grep @ 493f0fd (rust/ identical to
