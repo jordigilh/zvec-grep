@@ -3,6 +3,7 @@
     "sources": [
       "out/astgrep-candidates-rust-inventory-audit-v1.json",
       "out/zvec-candidates-rust-inventory-audit-v1-default.json",
+      "out/zvec-candidates-rust-inventory-audit-v1-model2vec.json",
       "out/zvec-candidates-rust-inventory-audit-v1-best-per-language.json"
     ],
     "manifest_units": 45
@@ -101,6 +102,45 @@
             "src/permissions/policy.rs::PolicySet.new",
             "src/tools/list_assets.rs::list_assets",
             "src/tools/list_assets.rs::record_scanned",
+            "src/tools/select_asset.rs::ScanResult",
+            "src/tools/select_asset.rs::apply_selected_asset",
+            "src/tools/select_asset.rs::authorize_access",
+            "src/tools/select_asset.rs::handle_select_asset"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
+          "units": [
+            "src/audit/ledger.rs::AuditLedger",
+            "src/audit/ledger.rs::AuditLedger.entries",
+            "src/audit/ledger.rs::AuditLedger.record",
+            "src/audit/ledger.rs::AuditRecord",
+            "src/audit/mod.rs::module-declarations",
+            "src/audit/review.rs::check_access",
+            "src/audit/review.rs::findings_by_asset",
+            "src/inventory/filters.rs::AuditFilters",
+            "src/inventory/filters.rs::ScanSignal",
+            "src/inventory/mod.rs::module-declarations",
+            "src/inventory/registry.rs::Asset",
+            "src/inventory/registry.rs::AssetRegistry",
+            "src/inventory/registry.rs::AssetRegistry.list_assets",
+            "src/inventory/state.rs::ScanState",
+            "src/inventory/state.rs::ScanState.add",
+            "src/inventory/state.rs::ScanState.contains",
+            "src/inventory/state.rs::scan_state_from_context",
+            "src/lib.rs::module-declarations",
+            "src/permissions/enforcer.rs::AccessDenied",
+            "src/permissions/enforcer.rs::Enforcer",
+            "src/permissions/enforcer.rs::Enforcer.check_access",
+            "src/permissions/enforcer.rs::Enforcer.require_permission",
+            "src/permissions/mod.rs::module-declarations",
+            "src/permissions/policy.rs::Permission",
+            "src/permissions/policy.rs::PolicySet",
+            "src/permissions/policy.rs::PolicySet.grant",
+            "src/permissions/policy.rs::PolicySet.new",
+            "src/tools/list_assets.rs::list_assets",
+            "src/tools/list_assets.rs::record_scanned",
+            "src/tools/mod.rs::module-declarations",
             "src/tools/select_asset.rs::ScanResult",
             "src/tools/select_asset.rs::apply_selected_asset",
             "src/tools/select_asset.rs::authorize_access",
@@ -226,6 +266,50 @@
             "src/inventory/mod.rs::module-declarations",
             "src/inventory/registry.rs::AssetRegistry",
             "src/inventory/registry.rs::AssetRegistry.list_assets",
+            "src/inventory/state.rs::ScanState",
+            "src/inventory/state.rs::ScanState.add",
+            "src/inventory/state.rs::ScanState.contains",
+            "src/inventory/state.rs::scan_state_from_context",
+            "src/lib.rs::module-declarations",
+            "src/permissions/enforcer.rs::AccessDenied",
+            "src/permissions/enforcer.rs::Enforcer",
+            "src/permissions/enforcer.rs::Enforcer.check_access",
+            "src/permissions/enforcer.rs::Enforcer.new",
+            "src/permissions/enforcer.rs::Enforcer.require_permission",
+            "src/permissions/mod.rs::module-declarations",
+            "src/permissions/policy.rs::Permission",
+            "src/permissions/policy.rs::PolicySet",
+            "src/permissions/policy.rs::PolicySet.grant",
+            "src/permissions/policy.rs::PolicySet.is_granted",
+            "src/permissions/policy.rs::PolicySet.new",
+            "src/tools/list_assets.rs::list_assets",
+            "src/tools/list_assets.rs::record_scanned",
+            "src/tools/mod.rs::module-declarations",
+            "src/tools/select_asset.rs::ScanResult",
+            "src/tools/select_asset.rs::apply_selected_asset",
+            "src/tools/select_asset.rs::authorize_access",
+            "src/tools/select_asset.rs::handle_select_asset",
+            "src/tools/select_asset.rs::is_asset_in_scan_result"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
+          "units": [
+            "src/audit/ledger.rs::AuditLedger.entries",
+            "src/audit/ledger.rs::AuditRecord",
+            "src/audit/mod.rs::module-declarations",
+            "src/audit/review.rs::check_access",
+            "src/audit/review.rs::findings_by_asset",
+            "src/audit/review.rs::review_budget",
+            "src/inventory/filters.rs::AuditFilters",
+            "src/inventory/filters.rs::ScanSignal",
+            "src/inventory/filters.rs::filters_from_signal",
+            "src/inventory/mod.rs::module-declarations",
+            "src/inventory/registry.rs::Asset",
+            "src/inventory/registry.rs::AssetRegistry",
+            "src/inventory/registry.rs::AssetRegistry.get_asset",
+            "src/inventory/registry.rs::AssetRegistry.list_assets",
+            "src/inventory/registry.rs::AssetRegistry.new",
             "src/inventory/state.rs::ScanState",
             "src/inventory/state.rs::ScanState.add",
             "src/inventory/state.rs::ScanState.contains",
@@ -398,6 +482,49 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "src/audit/ledger.rs::AuditLedger",
+            "src/audit/ledger.rs::AuditLedger.entries",
+            "src/audit/ledger.rs::AuditLedger.new",
+            "src/audit/ledger.rs::AuditLedger.record",
+            "src/audit/ledger.rs::AuditRecord",
+            "src/audit/mod.rs::AssetSummary",
+            "src/audit/mod.rs::module-declarations",
+            "src/audit/review.rs::ReviewFindings",
+            "src/audit/review.rs::findings_by_asset",
+            "src/audit/review.rs::review_budget",
+            "src/inventory/filters.rs::AuditFilters",
+            "src/inventory/filters.rs::ScanSignal",
+            "src/inventory/filters.rs::filters_from_signal",
+            "src/inventory/registry.rs::Asset",
+            "src/inventory/registry.rs::AssetRegistry",
+            "src/inventory/registry.rs::AssetRegistry.get_asset",
+            "src/inventory/registry.rs::AssetRegistry.list_assets",
+            "src/inventory/registry.rs::AssetRegistry.new",
+            "src/inventory/state.rs::ScanState",
+            "src/inventory/state.rs::ScanState.add",
+            "src/inventory/state.rs::scan_state_from_context",
+            "src/lib.rs::module-declarations",
+            "src/permissions/enforcer.rs::AccessDenied",
+            "src/permissions/enforcer.rs::Enforcer",
+            "src/permissions/enforcer.rs::Enforcer.check_access",
+            "src/permissions/enforcer.rs::Enforcer.require_permission",
+            "src/permissions/mod.rs::module-declarations",
+            "src/permissions/policy.rs::Permission",
+            "src/permissions/policy.rs::PolicySet.grant",
+            "src/permissions/policy.rs::PolicySet.new",
+            "src/tools/list_assets.rs::list_assets",
+            "src/tools/list_assets.rs::record_scanned",
+            "src/tools/mod.rs::module-declarations",
+            "src/tools/select_asset.rs::ScanResult",
+            "src/tools/select_asset.rs::apply_selected_asset",
+            "src/tools/select_asset.rs::authorize_access",
+            "src/tools/select_asset.rs::handle_select_asset",
+            "src/tools/select_asset.rs::is_asset_in_scan_result"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "src/audit/ledger.rs::AuditLedger",
@@ -535,6 +662,50 @@
             "src/permissions/policy.rs::PolicySet",
             "src/permissions/policy.rs::PolicySet.grant",
             "src/permissions/policy.rs::PolicySet.is_granted",
+            "src/permissions/policy.rs::PolicySet.new",
+            "src/tools/list_assets.rs::list_assets",
+            "src/tools/list_assets.rs::record_scanned",
+            "src/tools/mod.rs::module-declarations",
+            "src/tools/select_asset.rs::ScanResult",
+            "src/tools/select_asset.rs::apply_selected_asset",
+            "src/tools/select_asset.rs::authorize_access",
+            "src/tools/select_asset.rs::handle_select_asset",
+            "src/tools/select_asset.rs::is_asset_in_scan_result"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
+          "units": [
+            "src/audit/ledger.rs::AuditLedger",
+            "src/audit/ledger.rs::AuditLedger.entries",
+            "src/audit/ledger.rs::AuditLedger.new",
+            "src/audit/ledger.rs::AuditLedger.record",
+            "src/audit/review.rs::ReviewFindings",
+            "src/audit/review.rs::check_access",
+            "src/audit/review.rs::findings_by_asset",
+            "src/inventory/filters.rs::AuditFilters",
+            "src/inventory/filters.rs::ScanSignal",
+            "src/inventory/filters.rs::apply_tag_filters",
+            "src/inventory/filters.rs::filters_from_signal",
+            "src/inventory/mod.rs::module-declarations",
+            "src/inventory/registry.rs::Asset",
+            "src/inventory/registry.rs::AssetRegistry",
+            "src/inventory/registry.rs::AssetRegistry.get_asset",
+            "src/inventory/registry.rs::AssetRegistry.list_assets",
+            "src/inventory/registry.rs::AssetRegistry.new",
+            "src/inventory/state.rs::ScanState",
+            "src/inventory/state.rs::ScanState.add",
+            "src/inventory/state.rs::ScanState.contains",
+            "src/inventory/state.rs::scan_state_from_context",
+            "src/lib.rs::module-declarations",
+            "src/permissions/enforcer.rs::AccessDenied",
+            "src/permissions/enforcer.rs::Enforcer",
+            "src/permissions/enforcer.rs::Enforcer.new",
+            "src/permissions/enforcer.rs::Enforcer.require_permission",
+            "src/permissions/mod.rs::module-declarations",
+            "src/permissions/policy.rs::Permission",
+            "src/permissions/policy.rs::PolicySet",
+            "src/permissions/policy.rs::PolicySet.grant",
             "src/permissions/policy.rs::PolicySet.new",
             "src/tools/list_assets.rs::list_assets",
             "src/tools/list_assets.rs::record_scanned",
@@ -694,6 +865,50 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "src/audit/ledger.rs::AuditLedger",
+            "src/audit/ledger.rs::AuditLedger.entries",
+            "src/audit/ledger.rs::AuditLedger.new",
+            "src/audit/ledger.rs::AuditLedger.record",
+            "src/audit/mod.rs::module-declarations",
+            "src/audit/review.rs::ReviewFindings",
+            "src/audit/review.rs::check_access",
+            "src/audit/review.rs::findings_by_asset",
+            "src/audit/review.rs::review_budget",
+            "src/inventory/filters.rs::AuditFilters",
+            "src/inventory/filters.rs::ScanSignal",
+            "src/inventory/filters.rs::apply_tag_filters",
+            "src/inventory/filters.rs::filters_from_signal",
+            "src/inventory/mod.rs::module-declarations",
+            "src/inventory/registry.rs::AssetRegistry",
+            "src/inventory/registry.rs::AssetRegistry.get_asset",
+            "src/inventory/registry.rs::AssetRegistry.list_assets",
+            "src/inventory/registry.rs::AssetRegistry.new",
+            "src/inventory/state.rs::ScanState",
+            "src/inventory/state.rs::ScanState.add",
+            "src/inventory/state.rs::ScanState.contains",
+            "src/inventory/state.rs::scan_state_from_context",
+            "src/lib.rs::module-declarations",
+            "src/permissions/enforcer.rs::AccessDenied",
+            "src/permissions/enforcer.rs::Enforcer",
+            "src/permissions/enforcer.rs::Enforcer.check_access",
+            "src/permissions/enforcer.rs::Enforcer.new",
+            "src/permissions/enforcer.rs::Enforcer.require_permission",
+            "src/permissions/mod.rs::module-declarations",
+            "src/permissions/policy.rs::PolicySet.grant",
+            "src/permissions/policy.rs::PolicySet.is_granted",
+            "src/permissions/policy.rs::PolicySet.new",
+            "src/tools/list_assets.rs::list_assets",
+            "src/tools/list_assets.rs::record_scanned",
+            "src/tools/mod.rs::module-declarations",
+            "src/tools/select_asset.rs::apply_selected_asset",
+            "src/tools/select_asset.rs::authorize_access",
+            "src/tools/select_asset.rs::handle_select_asset",
+            "src/tools/select_asset.rs::is_asset_in_scan_result"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "src/audit/ledger.rs::AuditLedger",
@@ -808,6 +1023,17 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "src/audit/review.rs::check_access",
+            "src/inventory/state.rs::ScanState",
+            "src/inventory/state.rs::scan_state_from_context",
+            "src/tools/list_assets.rs::list_assets",
+            "src/tools/list_assets.rs::record_scanned",
+            "src/tools/select_asset.rs::handle_select_asset"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "src/audit/review.rs::check_access",
@@ -886,6 +1112,13 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "src/tools/select_asset.rs::authorize_access",
+            "src/tools/select_asset.rs::handle_select_asset"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "src/tools/select_asset.rs::authorize_access",
@@ -958,6 +1191,12 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "src/audit/ledger.rs::AuditLedger.record"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "src/audit/ledger.rs::AuditLedger.record"
@@ -1024,6 +1263,13 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "src/audit/review.rs::check_access",
+            "src/inventory/state.rs::scan_state_from_context"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "src/audit/review.rs::check_access",
             "src/inventory/state.rs::scan_state_from_context"

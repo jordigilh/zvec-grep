@@ -3,6 +3,7 @@
     "sources": [
       "out/astgrep-candidates-python-inventory-audit-v1.json",
       "out/zvec-candidates-python-inventory-audit-v1-default.json",
+      "out/zvec-candidates-python-inventory-audit-v1-model2vec.json",
       "out/zvec-candidates-python-inventory-audit-v1-best-per-language.json"
     ],
     "manifest_units": 45
@@ -74,6 +75,54 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "api/types.py::AssetSummary",
+            "audit/ledger.py::AuditLedger",
+            "audit/ledger.py::AuditLedger.__init__",
+            "audit/ledger.py::AuditLedger.entries",
+            "audit/ledger.py::AuditLedger.record",
+            "audit/ledger.py::AuditRecord",
+            "audit/review.py::ReviewFindings",
+            "audit/review.py::check_access",
+            "audit/review.py::findings_by_asset",
+            "audit/review.py::summarize_severity",
+            "inventory/filters.py::AuditFilters",
+            "inventory/filters.py::ScanSignal",
+            "inventory/filters.py::apply_tag_filters",
+            "inventory/filters.py::filters_from_signal",
+            "inventory/registry.py::Asset",
+            "inventory/registry.py::AssetRegistry",
+            "inventory/registry.py::AssetRegistry.__init__",
+            "inventory/registry.py::AssetRegistry.get_asset",
+            "inventory/registry.py::AssetRegistry.list_assets",
+            "inventory/state.py::ScanState",
+            "inventory/state.py::ScanState.add",
+            "inventory/state.py::ScanState.contains",
+            "inventory/state.py::state_from_context",
+            "permissions/enforcer.py::AccessDenied",
+            "permissions/enforcer.py::AccessDenied.__init__",
+            "permissions/enforcer.py::AccessDenied.__str__",
+            "permissions/enforcer.py::Enforcer",
+            "permissions/enforcer.py::Enforcer.__init__",
+            "permissions/enforcer.py::Enforcer.check_access",
+            "permissions/enforcer.py::Enforcer.require_permission",
+            "permissions/policy.py::Permission",
+            "permissions/policy.py::PolicySet",
+            "permissions/policy.py::PolicySet.__init__",
+            "permissions/policy.py::PolicySet.grant",
+            "permissions/policy.py::PolicySet.is_granted",
+            "tools/list_assets.py::list_assets",
+            "tools/list_assets.py::record_scanned",
+            "tools/select_asset.py::ScanResult",
+            "tools/select_asset.py::_asset_in_scan_result",
+            "tools/select_asset.py::_authorize_access",
+            "tools/select_asset.py::apply_selected_asset",
+            "tools/select_asset.py::handle_select_asset",
+            "tools/select_asset.py::lookup_scan_parameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "api/types.py::AssetSummary",
             "audit/ledger.py::AuditLedger",
@@ -279,6 +328,54 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "api/types.py::AssetSummary",
+            "audit/ledger.py::AuditLedger",
+            "audit/ledger.py::AuditLedger.__init__",
+            "audit/ledger.py::AuditLedger.entries",
+            "audit/ledger.py::AuditLedger.record",
+            "audit/ledger.py::AuditRecord",
+            "audit/review.py::ReviewFindings",
+            "audit/review.py::check_access",
+            "audit/review.py::findings_by_asset",
+            "audit/review.py::summarize_severity",
+            "inventory/filters.py::AuditFilters",
+            "inventory/filters.py::ScanSignal",
+            "inventory/filters.py::apply_tag_filters",
+            "inventory/filters.py::filters_from_signal",
+            "inventory/registry.py::Asset",
+            "inventory/registry.py::AssetRegistry",
+            "inventory/registry.py::AssetRegistry.__init__",
+            "inventory/registry.py::AssetRegistry.get_asset",
+            "inventory/registry.py::AssetRegistry.list_assets",
+            "inventory/state.py::ScanState",
+            "inventory/state.py::ScanState.add",
+            "inventory/state.py::ScanState.contains",
+            "inventory/state.py::state_from_context",
+            "permissions/enforcer.py::AccessDenied",
+            "permissions/enforcer.py::AccessDenied.__init__",
+            "permissions/enforcer.py::AccessDenied.__str__",
+            "permissions/enforcer.py::Enforcer",
+            "permissions/enforcer.py::Enforcer.__init__",
+            "permissions/enforcer.py::Enforcer.check_access",
+            "permissions/enforcer.py::Enforcer.require_permission",
+            "permissions/policy.py::Permission",
+            "permissions/policy.py::PolicySet",
+            "permissions/policy.py::PolicySet.__init__",
+            "permissions/policy.py::PolicySet.grant",
+            "permissions/policy.py::PolicySet.is_granted",
+            "tools/list_assets.py::list_assets",
+            "tools/list_assets.py::record_scanned",
+            "tools/select_asset.py::ScanResult",
+            "tools/select_asset.py::_asset_in_scan_result",
+            "tools/select_asset.py::_authorize_access",
+            "tools/select_asset.py::apply_selected_asset",
+            "tools/select_asset.py::handle_select_asset",
+            "tools/select_asset.py::lookup_scan_parameters"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "api/types.py::AssetSummary",
@@ -389,6 +486,54 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "api/types.py::AssetSummary",
+            "audit/ledger.py::AuditLedger",
+            "audit/ledger.py::AuditLedger.__init__",
+            "audit/ledger.py::AuditLedger.entries",
+            "audit/ledger.py::AuditLedger.record",
+            "audit/ledger.py::AuditRecord",
+            "audit/review.py::ReviewFindings",
+            "audit/review.py::check_access",
+            "audit/review.py::findings_by_asset",
+            "audit/review.py::summarize_severity",
+            "inventory/filters.py::AuditFilters",
+            "inventory/filters.py::ScanSignal",
+            "inventory/filters.py::apply_tag_filters",
+            "inventory/filters.py::filters_from_signal",
+            "inventory/registry.py::Asset",
+            "inventory/registry.py::AssetRegistry",
+            "inventory/registry.py::AssetRegistry.__init__",
+            "inventory/registry.py::AssetRegistry.get_asset",
+            "inventory/registry.py::AssetRegistry.list_assets",
+            "inventory/state.py::ScanState",
+            "inventory/state.py::ScanState.add",
+            "inventory/state.py::ScanState.contains",
+            "inventory/state.py::state_from_context",
+            "permissions/enforcer.py::AccessDenied",
+            "permissions/enforcer.py::AccessDenied.__init__",
+            "permissions/enforcer.py::AccessDenied.__str__",
+            "permissions/enforcer.py::Enforcer",
+            "permissions/enforcer.py::Enforcer.__init__",
+            "permissions/enforcer.py::Enforcer.check_access",
+            "permissions/enforcer.py::Enforcer.require_permission",
+            "permissions/policy.py::Permission",
+            "permissions/policy.py::PolicySet",
+            "permissions/policy.py::PolicySet.__init__",
+            "permissions/policy.py::PolicySet.grant",
+            "permissions/policy.py::PolicySet.is_granted",
+            "tools/list_assets.py::list_assets",
+            "tools/list_assets.py::record_scanned",
+            "tools/select_asset.py::ScanResult",
+            "tools/select_asset.py::_asset_in_scan_result",
+            "tools/select_asset.py::_authorize_access",
+            "tools/select_asset.py::apply_selected_asset",
+            "tools/select_asset.py::handle_select_asset",
+            "tools/select_asset.py::lookup_scan_parameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "api/types.py::AssetSummary",
             "audit/ledger.py::AuditLedger",
@@ -594,6 +739,54 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "api/types.py::AssetSummary",
+            "audit/ledger.py::AuditLedger",
+            "audit/ledger.py::AuditLedger.__init__",
+            "audit/ledger.py::AuditLedger.entries",
+            "audit/ledger.py::AuditLedger.record",
+            "audit/ledger.py::AuditRecord",
+            "audit/review.py::ReviewFindings",
+            "audit/review.py::check_access",
+            "audit/review.py::findings_by_asset",
+            "audit/review.py::summarize_severity",
+            "inventory/filters.py::AuditFilters",
+            "inventory/filters.py::ScanSignal",
+            "inventory/filters.py::apply_tag_filters",
+            "inventory/filters.py::filters_from_signal",
+            "inventory/registry.py::Asset",
+            "inventory/registry.py::AssetRegistry",
+            "inventory/registry.py::AssetRegistry.__init__",
+            "inventory/registry.py::AssetRegistry.get_asset",
+            "inventory/registry.py::AssetRegistry.list_assets",
+            "inventory/state.py::ScanState",
+            "inventory/state.py::ScanState.add",
+            "inventory/state.py::ScanState.contains",
+            "inventory/state.py::state_from_context",
+            "permissions/enforcer.py::AccessDenied",
+            "permissions/enforcer.py::AccessDenied.__init__",
+            "permissions/enforcer.py::AccessDenied.__str__",
+            "permissions/enforcer.py::Enforcer",
+            "permissions/enforcer.py::Enforcer.__init__",
+            "permissions/enforcer.py::Enforcer.check_access",
+            "permissions/enforcer.py::Enforcer.require_permission",
+            "permissions/policy.py::Permission",
+            "permissions/policy.py::PolicySet",
+            "permissions/policy.py::PolicySet.__init__",
+            "permissions/policy.py::PolicySet.grant",
+            "permissions/policy.py::PolicySet.is_granted",
+            "tools/list_assets.py::list_assets",
+            "tools/list_assets.py::record_scanned",
+            "tools/select_asset.py::ScanResult",
+            "tools/select_asset.py::_asset_in_scan_result",
+            "tools/select_asset.py::_authorize_access",
+            "tools/select_asset.py::apply_selected_asset",
+            "tools/select_asset.py::handle_select_asset",
+            "tools/select_asset.py::lookup_scan_parameters"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "api/types.py::AssetSummary",
@@ -703,6 +896,54 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "api/types.py::AssetSummary",
+            "audit/ledger.py::AuditLedger",
+            "audit/ledger.py::AuditLedger.__init__",
+            "audit/ledger.py::AuditLedger.entries",
+            "audit/ledger.py::AuditLedger.record",
+            "audit/ledger.py::AuditRecord",
+            "audit/review.py::ReviewFindings",
+            "audit/review.py::check_access",
+            "audit/review.py::findings_by_asset",
+            "audit/review.py::summarize_severity",
+            "inventory/filters.py::AuditFilters",
+            "inventory/filters.py::ScanSignal",
+            "inventory/filters.py::apply_tag_filters",
+            "inventory/filters.py::filters_from_signal",
+            "inventory/registry.py::Asset",
+            "inventory/registry.py::AssetRegistry",
+            "inventory/registry.py::AssetRegistry.__init__",
+            "inventory/registry.py::AssetRegistry.get_asset",
+            "inventory/registry.py::AssetRegistry.list_assets",
+            "inventory/state.py::ScanState",
+            "inventory/state.py::ScanState.add",
+            "inventory/state.py::ScanState.contains",
+            "inventory/state.py::state_from_context",
+            "permissions/enforcer.py::AccessDenied",
+            "permissions/enforcer.py::AccessDenied.__init__",
+            "permissions/enforcer.py::AccessDenied.__str__",
+            "permissions/enforcer.py::Enforcer",
+            "permissions/enforcer.py::Enforcer.__init__",
+            "permissions/enforcer.py::Enforcer.check_access",
+            "permissions/enforcer.py::Enforcer.require_permission",
+            "permissions/policy.py::Permission",
+            "permissions/policy.py::PolicySet",
+            "permissions/policy.py::PolicySet.__init__",
+            "permissions/policy.py::PolicySet.grant",
+            "permissions/policy.py::PolicySet.is_granted",
+            "tools/list_assets.py::list_assets",
+            "tools/list_assets.py::record_scanned",
+            "tools/select_asset.py::ScanResult",
+            "tools/select_asset.py::_asset_in_scan_result",
+            "tools/select_asset.py::_authorize_access",
+            "tools/select_asset.py::apply_selected_asset",
+            "tools/select_asset.py::handle_select_asset",
+            "tools/select_asset.py::lookup_scan_parameters"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "api/types.py::AssetSummary",
             "audit/ledger.py::AuditLedger",
@@ -871,6 +1112,16 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "audit/review.py::check_access",
+            "inventory/state.py::ScanState",
+            "inventory/state.py::state_from_context",
+            "tools/list_assets.py::list_assets",
+            "tools/list_assets.py::record_scanned"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "audit/review.py::check_access",
@@ -941,6 +1192,12 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "permissions/enforcer.py::AccessDenied.__str__"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "permissions/enforcer.py::AccessDenied.__str__"
           ],
@@ -1017,6 +1274,12 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "audit/ledger.py::AuditLedger.record"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "audit/ledger.py::AuditLedger.record"
@@ -1084,6 +1347,13 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "inventory/state.py::_scan_state_key",
+            "inventory/state.py::state_from_context"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "inventory/state.py::_scan_state_key",
             "inventory/state.py::state_from_context"

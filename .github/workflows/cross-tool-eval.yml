@@ -11,7 +11,7 @@ on:
     paths:
       - "benchmarks/cross-tool-eval/**"
       - "rust/crates/zg-engine/**"
-      - "rust/crates/zg-cli/**"
+      - "rust/crates/zg/**"
       - "rust/Cargo.lock"
   push:
     branches: [main]
@@ -27,37 +27,36 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install ast-grep 0.51.3 (checksum-verified release binary)
         run: |
           set -euo pipefail
+          zip_sha=$(python3 -c "import json; print(json.load(open('benchmarks/cross-tool-eval/arms/astgrep-go-workflow-v1.json'))['ast_grep_release']['linux_zip_sha256'])")
+          bin_sha=$(python3 -c "import json; print(json.load(open('benchmarks/cross-tool-eval/arms/astgrep-go-workflow-v1.json'))['ast_grep_release']['linux_binary_sha256'])")
           curl -fsSL -o /tmp/asg.zip \
             https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-unknown-linux-gnu.zip
-          echo "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47  /tmp/asg.zip" | sha256sum -c -
+          echo "$zip_sha  /tmp/asg.zip" | sha256sum -c -
           mkdir -p "$GITHUB_WORKSPACE/benchmarks/cross-tool-eval/bin"
           unzip -o -q /tmp/asg.zip -d /tmp/asg
           install -m 0755 /tmp/asg/ast-grep "$GITHUB_WORKSPACE/benchmarks/cross-tool-eval/bin/ast-grep"
-          # the arm files pin the macOS binary sha; the linux binary sha is
-          # pinned in ast_grep_release.linux_binary_sha256 — verify it too
           actual=$(sha256sum "$GITHUB_WORKSPACE/benchmarks/cross-tool-eval/bin/ast-grep" | cut -d' ' -f1)
-          expected=$(python3 -c "import json; print(json.load(open('$GITHUB_WORKSPACE/benchmarks/cross-tool-eval/arms/astgrep-go-workflow-v1.json'))['ast_grep_release']['linux_binary_sha256'])")
-          [ "$actual" = "$expected" ] || { echo "ast-grep binary sha mismatch: $actual != $expected"; exit 1; }
+          [ "$actual" = "$bin_sha" ] || { echo "ast-grep binary sha mismatch: $actual != $bin_sha"; exit 1; }
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: actions/cache@v5
         with:
           workspaces: rust
 
       - name: Build zg
-        run: cargo build --release --locked -p zg-cli
+        run: cargo build --release --locked -p zg
         working-directory: rust
 
       - name: Model cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.zvec-grep/models
           key: cross-tool-models-v1

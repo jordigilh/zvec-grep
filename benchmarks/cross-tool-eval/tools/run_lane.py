@@ -63,7 +63,8 @@ def main():
     ap.add_argument("--zg", default=str(REPO / "rust" / "target" / "release" / "zg"))
     ap.add_argument("--model-cache", default="~/.zvec-grep/models")
     ap.add_argument("--skip-drift", action="store_true",
-                    help="first run on a new host: write out/ fresh, skip comparison")
+                    help="skip the drift comparison; regenerated artifacts "
+                         "are still discarded (outputs go to a tempdir)")
     args = ap.parse_args()
 
     # 1. input pins
@@ -97,7 +98,7 @@ def main():
                     name = (f"zvec-candidates-{fx}-{cfg}.json" if lane == "cross"
                             else f"zvec-semantic-{fx}-{cfg}.json")
                     run([sys.executable, str(EVAL / "tools" / "collect_zvec.py"),
-                         "--zg", args.zg, "--ast-grep", ast_grep,
+                         "--zg", zg, "--ast-grep", ast_grep,
                          "--fixture-root", str(fix),
                          "--manifest", str(fix / "manifest.json"),
                          "--arms", str(arms), "--truth", str(truth),
@@ -107,6 +108,7 @@ def main():
             run([sys.executable, str(EVAL / "tools" / "merge_pool.py"),
                  "--candidates", str(out_dir / f"astgrep-candidates-{fx}.json"),
                  "--candidates", str(out_dir / f"zvec-candidates-{fx}-default.json"),
+                 "--candidates", str(out_dir / f"zvec-candidates-{fx}-model2vec.json"),
                  "--candidates", str(out_dir / f"zvec-candidates-{fx}-best-per-language.json"),
                  "--manifest", str(fix / "manifest.json"),
                  "--truth", str(EVAL / f"fixtures/{fx}/truth-cross-tool-v1.json"),
@@ -118,10 +120,17 @@ def main():
              "--eval-root", str(EVAL), "--lanes-root", str(EVAL.parent / "quality-lanes"),
              "--out", str(out_dir / "score-report.json")])
 
-        # 2. drift check (report-only quality; drift in artifacts fails)
+        # 2. drift check (report-only quality; drift in artifacts fails).
+        # Both directions: regenerated files must match committed, and
+        # committed files the lane no longer regenerates are orphans.
         if not args.skip_drift:
+            regenerated = {p.name for p in out_dir.glob("*.json")}
             for p in sorted(out_dir.glob("*.json")):
                 drift_check(p, EVAL, failures)
+            for p in sorted((EVAL / "out").glob("*.json")):
+                if p.name not in regenerated:
+                    failures.append(f"out/{p.name}: committed but not regenerated "
+                                    f"by the lane (orphaned artifact)")
 
     if failures:
         print("LANE DRIFT (inputs changed or artifacts not regenerated):")

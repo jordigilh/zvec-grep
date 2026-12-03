@@ -3,6 +3,7 @@
     "sources": [
       "out/astgrep-candidates-go-inventory-audit-v1.json",
       "out/zvec-candidates-go-inventory-audit-v1-default.json",
+      "out/zvec-candidates-go-inventory-audit-v1-model2vec.json",
       "out/zvec-candidates-go-inventory-audit-v1-best-per-language.json"
     ],
     "manifest_units": 45
@@ -67,6 +68,55 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "internal/api/types.go::AssetSummary",
+            "internal/audit/ledger.go::AuditLedger",
+            "internal/audit/ledger.go::AuditLedger.Entries",
+            "internal/audit/ledger.go::AuditLedger.Record",
+            "internal/audit/ledger.go::AuditRecord",
+            "internal/audit/ledger.go::NewAuditLedger",
+            "internal/audit/review.go::CheckAccess",
+            "internal/audit/review.go::FindingsByAsset",
+            "internal/audit/review.go::ReviewFindings",
+            "internal/audit/review.go::SummarizeSeverity",
+            "internal/inventory/filters.go::ApplyTagFilters",
+            "internal/inventory/filters.go::AuditFilters",
+            "internal/inventory/filters.go::FiltersFromSignal",
+            "internal/inventory/filters.go::ScanSignal",
+            "internal/inventory/registry.go::Asset",
+            "internal/inventory/registry.go::AssetRegistry",
+            "internal/inventory/registry.go::AssetRegistry.GetAsset",
+            "internal/inventory/registry.go::AssetRegistry.ListAssets",
+            "internal/inventory/registry.go::NewAssetRegistry",
+            "internal/inventory/state.go::AssetState",
+            "internal/inventory/state.go::AssetState.Add",
+            "internal/inventory/state.go::AssetState.Contains",
+            "internal/inventory/state.go::AssetStateFromContext",
+            "internal/inventory/state.go::NewAssetState",
+            "internal/inventory/state.go::WithAssetState",
+            "internal/inventory/state.go::assetStateKey",
+            "internal/permissions/enforcer.go::AccessDenied",
+            "internal/permissions/enforcer.go::AccessDenied.Error",
+            "internal/permissions/enforcer.go::Enforcer",
+            "internal/permissions/enforcer.go::Enforcer.CheckAccess",
+            "internal/permissions/enforcer.go::Enforcer.RequirePermission",
+            "internal/permissions/enforcer.go::NewEnforcer",
+            "internal/permissions/policy.go::NewPolicySet",
+            "internal/permissions/policy.go::Permission",
+            "internal/permissions/policy.go::PolicySet",
+            "internal/permissions/policy.go::PolicySet.Grant",
+            "internal/permissions/policy.go::PolicySet.IsGranted",
+            "internal/tools/list_assets.go::ListAssets",
+            "internal/tools/list_assets.go::RecordScanned",
+            "internal/tools/select_asset.go::HandleSelectAsset",
+            "internal/tools/select_asset.go::ScanResult",
+            "internal/tools/select_asset.go::applySelectedAsset",
+            "internal/tools/select_asset.go::authorizeAccess",
+            "internal/tools/select_asset.go::isAssetInScanResult"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "internal/api/types.go::AssetSummary",
             "internal/audit/ledger.go::AuditLedger",
@@ -225,6 +275,55 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "internal/api/types.go::AssetSummary",
+            "internal/audit/ledger.go::AuditLedger",
+            "internal/audit/ledger.go::AuditLedger.Entries",
+            "internal/audit/ledger.go::AuditLedger.Record",
+            "internal/audit/ledger.go::AuditRecord",
+            "internal/audit/ledger.go::NewAuditLedger",
+            "internal/audit/review.go::CheckAccess",
+            "internal/audit/review.go::FindingsByAsset",
+            "internal/audit/review.go::ReviewFindings",
+            "internal/audit/review.go::SummarizeSeverity",
+            "internal/inventory/filters.go::ApplyTagFilters",
+            "internal/inventory/filters.go::AuditFilters",
+            "internal/inventory/filters.go::FiltersFromSignal",
+            "internal/inventory/filters.go::ScanSignal",
+            "internal/inventory/registry.go::Asset",
+            "internal/inventory/registry.go::AssetRegistry",
+            "internal/inventory/registry.go::AssetRegistry.GetAsset",
+            "internal/inventory/registry.go::AssetRegistry.ListAssets",
+            "internal/inventory/registry.go::NewAssetRegistry",
+            "internal/inventory/state.go::AssetState",
+            "internal/inventory/state.go::AssetState.Add",
+            "internal/inventory/state.go::AssetState.Contains",
+            "internal/inventory/state.go::AssetStateFromContext",
+            "internal/inventory/state.go::NewAssetState",
+            "internal/inventory/state.go::WithAssetState",
+            "internal/inventory/state.go::assetStateKey",
+            "internal/permissions/enforcer.go::AccessDenied",
+            "internal/permissions/enforcer.go::AccessDenied.Error",
+            "internal/permissions/enforcer.go::Enforcer",
+            "internal/permissions/enforcer.go::Enforcer.CheckAccess",
+            "internal/permissions/enforcer.go::Enforcer.RequirePermission",
+            "internal/permissions/enforcer.go::NewEnforcer",
+            "internal/permissions/policy.go::NewPolicySet",
+            "internal/permissions/policy.go::Permission",
+            "internal/permissions/policy.go::PolicySet",
+            "internal/permissions/policy.go::PolicySet.Grant",
+            "internal/permissions/policy.go::PolicySet.IsGranted",
+            "internal/tools/list_assets.go::ListAssets",
+            "internal/tools/list_assets.go::RecordScanned",
+            "internal/tools/select_asset.go::HandleSelectAsset",
+            "internal/tools/select_asset.go::ScanResult",
+            "internal/tools/select_asset.go::applySelectedAsset",
+            "internal/tools/select_asset.go::authorizeAccess",
+            "internal/tools/select_asset.go::isAssetInScanResult"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "internal/api/types.go::AssetSummary",
             "internal/audit/ledger.go::AuditLedger",
@@ -432,6 +531,55 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "internal/api/types.go::AssetSummary",
+            "internal/audit/ledger.go::AuditLedger",
+            "internal/audit/ledger.go::AuditLedger.Entries",
+            "internal/audit/ledger.go::AuditLedger.Record",
+            "internal/audit/ledger.go::AuditRecord",
+            "internal/audit/ledger.go::NewAuditLedger",
+            "internal/audit/review.go::CheckAccess",
+            "internal/audit/review.go::FindingsByAsset",
+            "internal/audit/review.go::ReviewFindings",
+            "internal/audit/review.go::SummarizeSeverity",
+            "internal/inventory/filters.go::ApplyTagFilters",
+            "internal/inventory/filters.go::AuditFilters",
+            "internal/inventory/filters.go::FiltersFromSignal",
+            "internal/inventory/filters.go::ScanSignal",
+            "internal/inventory/registry.go::Asset",
+            "internal/inventory/registry.go::AssetRegistry",
+            "internal/inventory/registry.go::AssetRegistry.GetAsset",
+            "internal/inventory/registry.go::AssetRegistry.ListAssets",
+            "internal/inventory/registry.go::NewAssetRegistry",
+            "internal/inventory/state.go::AssetState",
+            "internal/inventory/state.go::AssetState.Add",
+            "internal/inventory/state.go::AssetState.Contains",
+            "internal/inventory/state.go::AssetStateFromContext",
+            "internal/inventory/state.go::NewAssetState",
+            "internal/inventory/state.go::WithAssetState",
+            "internal/inventory/state.go::assetStateKey",
+            "internal/permissions/enforcer.go::AccessDenied",
+            "internal/permissions/enforcer.go::AccessDenied.Error",
+            "internal/permissions/enforcer.go::Enforcer",
+            "internal/permissions/enforcer.go::Enforcer.CheckAccess",
+            "internal/permissions/enforcer.go::Enforcer.RequirePermission",
+            "internal/permissions/enforcer.go::NewEnforcer",
+            "internal/permissions/policy.go::NewPolicySet",
+            "internal/permissions/policy.go::Permission",
+            "internal/permissions/policy.go::PolicySet",
+            "internal/permissions/policy.go::PolicySet.Grant",
+            "internal/permissions/policy.go::PolicySet.IsGranted",
+            "internal/tools/list_assets.go::ListAssets",
+            "internal/tools/list_assets.go::RecordScanned",
+            "internal/tools/select_asset.go::HandleSelectAsset",
+            "internal/tools/select_asset.go::ScanResult",
+            "internal/tools/select_asset.go::applySelectedAsset",
+            "internal/tools/select_asset.go::authorizeAccess",
+            "internal/tools/select_asset.go::isAssetInScanResult"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "internal/api/types.go::AssetSummary",
@@ -541,6 +689,55 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "internal/api/types.go::AssetSummary",
+            "internal/audit/ledger.go::AuditLedger",
+            "internal/audit/ledger.go::AuditLedger.Entries",
+            "internal/audit/ledger.go::AuditLedger.Record",
+            "internal/audit/ledger.go::AuditRecord",
+            "internal/audit/ledger.go::NewAuditLedger",
+            "internal/audit/review.go::CheckAccess",
+            "internal/audit/review.go::FindingsByAsset",
+            "internal/audit/review.go::ReviewFindings",
+            "internal/audit/review.go::SummarizeSeverity",
+            "internal/inventory/filters.go::ApplyTagFilters",
+            "internal/inventory/filters.go::AuditFilters",
+            "internal/inventory/filters.go::FiltersFromSignal",
+            "internal/inventory/filters.go::ScanSignal",
+            "internal/inventory/registry.go::Asset",
+            "internal/inventory/registry.go::AssetRegistry",
+            "internal/inventory/registry.go::AssetRegistry.GetAsset",
+            "internal/inventory/registry.go::AssetRegistry.ListAssets",
+            "internal/inventory/registry.go::NewAssetRegistry",
+            "internal/inventory/state.go::AssetState",
+            "internal/inventory/state.go::AssetState.Add",
+            "internal/inventory/state.go::AssetState.Contains",
+            "internal/inventory/state.go::AssetStateFromContext",
+            "internal/inventory/state.go::NewAssetState",
+            "internal/inventory/state.go::WithAssetState",
+            "internal/inventory/state.go::assetStateKey",
+            "internal/permissions/enforcer.go::AccessDenied",
+            "internal/permissions/enforcer.go::AccessDenied.Error",
+            "internal/permissions/enforcer.go::Enforcer",
+            "internal/permissions/enforcer.go::Enforcer.CheckAccess",
+            "internal/permissions/enforcer.go::Enforcer.RequirePermission",
+            "internal/permissions/enforcer.go::NewEnforcer",
+            "internal/permissions/policy.go::NewPolicySet",
+            "internal/permissions/policy.go::Permission",
+            "internal/permissions/policy.go::PolicySet",
+            "internal/permissions/policy.go::PolicySet.Grant",
+            "internal/permissions/policy.go::PolicySet.IsGranted",
+            "internal/tools/list_assets.go::ListAssets",
+            "internal/tools/list_assets.go::RecordScanned",
+            "internal/tools/select_asset.go::HandleSelectAsset",
+            "internal/tools/select_asset.go::ScanResult",
+            "internal/tools/select_asset.go::applySelectedAsset",
+            "internal/tools/select_asset.go::authorizeAccess",
+            "internal/tools/select_asset.go::isAssetInScanResult"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "internal/api/types.go::AssetSummary",
             "internal/audit/ledger.go::AuditLedger",
@@ -750,6 +947,55 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "internal/api/types.go::AssetSummary",
+            "internal/audit/ledger.go::AuditLedger",
+            "internal/audit/ledger.go::AuditLedger.Entries",
+            "internal/audit/ledger.go::AuditLedger.Record",
+            "internal/audit/ledger.go::AuditRecord",
+            "internal/audit/ledger.go::NewAuditLedger",
+            "internal/audit/review.go::CheckAccess",
+            "internal/audit/review.go::FindingsByAsset",
+            "internal/audit/review.go::ReviewFindings",
+            "internal/audit/review.go::SummarizeSeverity",
+            "internal/inventory/filters.go::ApplyTagFilters",
+            "internal/inventory/filters.go::AuditFilters",
+            "internal/inventory/filters.go::FiltersFromSignal",
+            "internal/inventory/filters.go::ScanSignal",
+            "internal/inventory/registry.go::Asset",
+            "internal/inventory/registry.go::AssetRegistry",
+            "internal/inventory/registry.go::AssetRegistry.GetAsset",
+            "internal/inventory/registry.go::AssetRegistry.ListAssets",
+            "internal/inventory/registry.go::NewAssetRegistry",
+            "internal/inventory/state.go::AssetState",
+            "internal/inventory/state.go::AssetState.Add",
+            "internal/inventory/state.go::AssetState.Contains",
+            "internal/inventory/state.go::AssetStateFromContext",
+            "internal/inventory/state.go::NewAssetState",
+            "internal/inventory/state.go::WithAssetState",
+            "internal/inventory/state.go::assetStateKey",
+            "internal/permissions/enforcer.go::AccessDenied",
+            "internal/permissions/enforcer.go::AccessDenied.Error",
+            "internal/permissions/enforcer.go::Enforcer",
+            "internal/permissions/enforcer.go::Enforcer.CheckAccess",
+            "internal/permissions/enforcer.go::Enforcer.RequirePermission",
+            "internal/permissions/enforcer.go::NewEnforcer",
+            "internal/permissions/policy.go::NewPolicySet",
+            "internal/permissions/policy.go::Permission",
+            "internal/permissions/policy.go::PolicySet",
+            "internal/permissions/policy.go::PolicySet.Grant",
+            "internal/permissions/policy.go::PolicySet.IsGranted",
+            "internal/tools/list_assets.go::ListAssets",
+            "internal/tools/list_assets.go::RecordScanned",
+            "internal/tools/select_asset.go::HandleSelectAsset",
+            "internal/tools/select_asset.go::ScanResult",
+            "internal/tools/select_asset.go::applySelectedAsset",
+            "internal/tools/select_asset.go::authorizeAccess",
+            "internal/tools/select_asset.go::isAssetInScanResult"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "internal/api/types.go::AssetSummary",
@@ -879,6 +1125,20 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "internal/audit/review.go::CheckAccess",
+            "internal/inventory/state.go::AssetState",
+            "internal/inventory/state.go::AssetState.Add",
+            "internal/inventory/state.go::AssetState.Contains",
+            "internal/inventory/state.go::AssetStateFromContext",
+            "internal/inventory/state.go::NewAssetState",
+            "internal/inventory/state.go::WithAssetState",
+            "internal/tools/list_assets.go::ListAssets",
+            "internal/tools/list_assets.go::RecordScanned"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "internal/audit/review.go::CheckAccess",
@@ -958,6 +1218,12 @@
           ],
           "lane_gap": false
         },
+        "zvec/model2vec": {
+          "units": [
+            "internal/permissions/enforcer.go::AccessDenied.Error"
+          ],
+          "lane_gap": false
+        },
         "zvec/best-per-language": {
           "units": [
             "internal/permissions/enforcer.go::AccessDenied.Error"
@@ -1024,6 +1290,12 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "internal/audit/ledger.go::AuditLedger.Record"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "internal/audit/ledger.go::AuditLedger.Record"
           ],
@@ -1097,6 +1369,14 @@
           "lane_gap": false
         },
         "zvec/default": {
+          "units": [
+            "internal/inventory/state.go::AssetStateFromContext",
+            "internal/inventory/state.go::WithAssetState",
+            "internal/inventory/state.go::assetStateKey"
+          ],
+          "lane_gap": false
+        },
+        "zvec/model2vec": {
           "units": [
             "internal/inventory/state.go::AssetStateFromContext",
             "internal/inventory/state.go::WithAssetState",
