@@ -15,6 +15,13 @@ Judgments follow one uniform criterion across all fixtures:
   only through a nested unit — is NOT judged.
 - Grade 3 requires a declaration-level or sole-site justification.
 
+## Provenance note
+
+The quality artifacts were collected on macOS/arm64 (disclosed per
+artifact in `provenance.host`); the ubuntu CI lane regenerates and
+drift-checks them byte-identically, which is what makes them
+CI-referenceable under the standard's reproducibility principle.
+
 ## Adjudication outcome (M2)
 
 All 10 truths are adjudicated (blind grader + reconciliation; see each
@@ -31,10 +38,11 @@ Working area for the zvec-grep vs ast-grep evaluation defined in
 executed against the
 [cross-tool evaluation standard](../quality-lanes/CROSS_TOOL_EVALUATION.md).
 
-Files here are **not** hash-pinned yet: per the standard, the fixture tree is
-pinned once, in the change that lands the CI lane (M3), after qrels are final
-(M2). This directory therefore lives outside `benchmarks/quality-lanes/` so the
-existing lanes keep passing while evaluation artifacts are drafted.
+Inputs here are hash-pinned by `baselines-cross-tool.json` (verify with
+`tools/pin_cross_tool.py`; re-pin only via `--regenerate` in a reviewed
+change). Generated `out/` artifacts are drift-checked by `run_lane.py`
+instead of pinned. The directory lives outside `benchmarks/quality-lanes/`
+so the gate baselines there are unaffected by evaluation-input changes.
 
 Layout:
 

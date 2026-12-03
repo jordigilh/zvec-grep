@@ -161,7 +161,9 @@ Findings:
   / per-language transformers, all device=cpu. Quality numbers were
   collected on macOS/arm64 with the reference binary sha; M4 performance
   on helios08 (linux/amd64) with zg @ 321b86b6… built from the same
-  source pin via the PyPI onnxruntime wheel route. best-per-language uses the engine's language_profile.rs
+  source pin via the PyPI onnxruntime wheel route. The macOS-collected
+  quality artifacts are CI-referenceable because the ubuntu lane
+  regenerates and drift-checks them byte-identically. best-per-language uses the engine's language_profile.rs
   routing: gte-modernbert (go/ts), multilingual-e5-small (python),
   jina-embeddings-v2-base-code (rust), qwen3-embedding-0.6b (java).
 - Qrels: adjudicated (blind grader, κ 0.788–0.966, all disagreements
