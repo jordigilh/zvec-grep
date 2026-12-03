@@ -81,8 +81,24 @@ def verify_zg_pin(arms, zg_arg, source_build=False):
         sys.exit(f"zg arm pins {pinned_platform} binary sha; this is {here}. "
                  f"Cross-platform collection requires --zg-source-build "
                  f"(source-commit pin; run_lane verifies zg_commit first).")
-    if not arms.get("zg_commit"):
+    commit = arms.get("zg_commit")
+    if not commit:
         sys.exit("source-build mode requires the arm to pin zg_commit")
+    # The source pin means: this commit exists in the repo AND the rust/
+    # working tree matches it. A PR that changes rust/ must regenerate the
+    # artifacts and re-pin in the same reviewed change.
+    commit = commit.split()[0]
+    repo = Path(__file__).resolve().parent.parent.parent.parent
+    exists = subprocess.run(["git", "-C", str(repo), "cat-file", "-e",
+                             f"{commit}^{{commit}}"], capture_output=True)
+    if exists.returncode != 0:
+        sys.exit(f"source-build pin: zg_commit {commit} not found in {repo}")
+    diff = subprocess.run(["git", "-C", str(repo), "diff", "--quiet",
+                           commit, "--", "rust/"], capture_output=True)
+    if diff.returncode != 0:
+        sys.exit(f"source-build pin: rust/ differs from the pinned zg_commit "
+                 f"{commit}; regenerate the out/ artifacts and re-pin in the "
+                 f"same reviewed change")
     return computed, "source-build"
 
 

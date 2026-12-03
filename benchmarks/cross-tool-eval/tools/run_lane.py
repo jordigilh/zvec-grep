@@ -83,15 +83,6 @@ def main():
     # 1. input pins
     run([sys.executable, str(EVAL / "tools" / "pin_cross_tool.py")])
 
-    if args.zg_source_build:
-        arm = json.loads((EVAL / "arms" / "zvec-go-workflow-v1.json").read_text())
-        commit = arm["zg_commit"].split()[0]
-        proc = subprocess.run(["git", "-C", str(REPO), "cat-file", "-e",
-                               f"{commit}^{{commit}}"], capture_output=True)
-        if proc.returncode != 0:
-            sys.exit(f"--zg-source-build: pinned zg_commit {commit} not found "
-                     f"in this repository")
-
     # collectors change cwd; arm binaries must be absolute
     ast_grep = str(Path(args.ast_grep).resolve())
     zg = str(Path(args.zg).resolve())
