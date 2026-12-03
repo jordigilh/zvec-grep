@@ -294,7 +294,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload multi-language metrics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: quality-lanes-multilanguage
           path: ${{ runner.temp }}/results-ml-*/metrics.json
@@ -498,6 +498,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install ast-grep 0.51.3 (checksum-verified release binary)
         run: |
@@ -535,7 +536,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.zvec-grep/models
-          key: cross-tool-models-v1
+          key: cross-tool-models-v1-${{ hashFiles('rust/crates/zg-engine/src/pipelines/indexing/language_profile.rs') }}
 
       - name: Install oras (OCI artifact pulls)
         run: |

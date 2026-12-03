@@ -38,7 +38,10 @@ def run(cmd, **kw):
 
 VOLATILE_PROVENANCE_KEYS = {
     # host and build/platform-dependent binary shas: verified by the
-    # fail-closed pin checks, excluded from the drift comparison
+    # fail-closed pin checks, excluded from the drift comparison.
+    # drop_failed: a failed drop exits the run before any artifact is
+    # committed (collect_zvec exits 1), so committed artifacts always
+    # carry null — excluded for shape stability, not pin coverage.
     "host", "zg_sha256", "ast_grep_sha256", "zg_pin_mode", "drop_failed",
 }
 
