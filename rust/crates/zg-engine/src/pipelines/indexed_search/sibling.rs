@@ -1,0 +1,702 @@
+//! Post-ranking sibling expansion for multi-answer queries (issue #118).
+//!
+//! Structural natural-language queries ("all methods that guard a nil
+//! receiver") have several symmetric correct answers. Fusion is tuned to
+//! surface THE best answer, so one sibling lands at rank 1 while the rest stay
+//! buried below the result cut even though recall already found them — the
+//! cross-tool evaluation measured the structural lane's losses as pure
+//! ordering, never retrieval. Once a strong hit lands (the top-ranked unit,
+//! corroborated by both recall legs), this step expands the emitted set to
+//! structural siblings: recalled candidates sharing the anchor's syntactic
+//! shape (`CodeMetadata::symbol_type`), each itself plausible on both legs.
+//!
+//! The sibling relation is deliberately shape, not declaring type: on the
+//! cross-tool fixtures, 46 of 47 buried graded units shared a symbol type with
+//! a top-ten hit while only 7 shared a declaring type. Declaring-type and
+//! codegraph-adjacency relations were measured or scoped out (see the issue
+//! #118 pull request); shape is the relation that recovers the ranked-low
+//! class.
+//!
+//! Emission stays rank-like where expansion does not apply: identifier-shaped
+//! queries, single-leg plans, and unconfident anchors take the plain fused
+//! cut, byte-for-byte.
+
+use std::collections::HashSet;
+
+use crate::{
+    EngineResult,
+    domain::{EntityId, EntityMetadata, SymbolType},
+    storage::types::{StorageSearchHit, StoredSearchData},
+};
+
+use super::{
+    pipeline::{Candidate, PREFER_SYMBOL_SUFFIX, ResolvedSearchRoute},
+    shape::QueryShape,
+    storage::SearchStorage,
+};
+use crate::api::context::options::ContextRouteMode as SearchRouteMode;
+
+/// Both recall legs must place the fused rank-1 anchor at or above this rank
+/// before expansion fires. A hit corroborated that highly is treated as a
+/// confident answer whose structural family is worth surfacing.
+const ANCHOR_RANK_BAR: usize = 10;
+/// A promoted sibling must itself be plausible on both legs. The vector bar is
+/// tighter than the lexical bar because BM25 ranks wander further for
+/// natural-language queries; both values sit on the measured plateau of the
+/// cross-tool fixtures (vector 10–15, lexical 15–30 all within noise).
+const PROMOTEE_VECTOR_RANK_BAR: usize = 12;
+const PROMOTEE_FTS_RANK_BAR: usize = 20;
+/// At most this many siblings are promoted into the head of the result cut.
+/// Larger caps displace more of the fused head and measured worse on
+/// already-saturated queries; two recovers the ranked-low class without that
+/// cost.
+const PROMOTION_CAP: usize = 2;
+/// Siblings are promoted into the tail of this many leading slots (clamped to
+/// the result limit). The head is the window downstream consumers read — the
+/// default context limit, the CLI default, and the R@10 every evaluation
+/// lane scores — so a multi-answer family belongs inside it, while a large
+/// `--limit` keeps its breadth intact: displaced head hits slide down, they
+/// are not dropped.
+const PROMOTION_HEAD_LIMIT: usize = 10;
+/// Siblings are only searched among the first `limit × this` fused candidates.
+/// The promotee rank bars already bound depth; the window keeps the metadata
+/// load bounded regardless.
+const SCAN_WINDOW_FACTOR: usize = 5;
+
+/// The candidates selected for emission, plus the storage data loaded for the
+/// scan window they came from. The data is reused to build the final hits, so
+/// a promotee cannot vanish between selection and emission.
+pub(super) struct SiblingSelection {
+    pub(super) candidates: Vec<Candidate>,
+    pub(super) promoted: HashSet<EntityId>,
+    pub(super) data: StoredSearchData,
+}
+
+/// Whether sibling expansion may run for this plan at all. Cheap, pre-load,
+/// and conservative: both recall legs must be present (expansion is
+/// corroboration-driven), and identifier-shaped queries keep the plain fused
+/// cut so single-symbol lookups stay rank-like.
+pub(super) fn applicable(
+    limit: usize,
+    routes: &[ResolvedSearchRoute],
+    candidate_count: usize,
+) -> bool {
+    // A cut of one leaves nothing to displace, and the anchor must survive.
+    limit > 1
+        && candidate_count > promotion_head(limit)
+        && routes
+            .iter()
+            .any(|route| route.mode == SearchRouteMode::Vector)
+        && routes
+            .iter()
+            .any(|route| route.mode == SearchRouteMode::Fts)
+        && !routes
+            .iter()
+            .all(|route| QueryShape::classify(route.query.trim()) == QueryShape::Identifier)
+}
+
+fn promotion_head(limit: usize) -> usize {
+    limit.min(PROMOTION_HEAD_LIMIT)
+}
+
+/// Orders the scan window for emission, promoting up to [`PROMOTION_CAP`]
+/// structural siblings of a confident anchor into the tail of the head
+/// window (the first [`PROMOTION_HEAD_LIMIT`] slots, clamped to the limit).
+/// The displaced head hits slide down behind the promotees — never out of a
+/// cut that still has room for them — and the anchor always survives.
+///
+/// When the anchor is not confident, has no code metadata, or no sibling
+/// qualifies, the plain fused cut is returned — still with the window's loaded
+/// data, so the caller performs exactly one storage load either way.
+pub(super) fn expand(
+    fused: Vec<Candidate>,
+    limit: usize,
+    storage: &dyn SearchStorage,
+) -> EngineResult<SiblingSelection> {
+    let mut window = fused;
+    window.truncate(limit.saturating_mul(SCAN_WINDOW_FACTOR));
+    let hits = distinct_evidence_hits(&window);
+    let data = storage.load_search_hits(&hits)?;
+
+    let Some(anchor_type) = window
+        .first()
+        .and_then(|anchor| symbol_type(&data, &anchor.id))
+    else {
+        return Ok(unpromoted(window, limit, data));
+    };
+    let anchor_confident = window.first().is_some_and(|anchor| {
+        best_rank(anchor, SearchRouteMode::Fts).is_some_and(|rank| rank <= ANCHOR_RANK_BAR)
+            && best_rank(anchor, SearchRouteMode::Vector)
+                .is_some_and(|rank| rank <= ANCHOR_RANK_BAR)
+    });
+    if !anchor_confident {
+        return Ok(unpromoted(window, limit, data));
+    }
+
+    // The anchor always survives: at most head-1 slots may be displaced. When
+    // the cut has no room behind the head (limit == head), displaced hits are
+    // dropped outright, so expansion is more conservative there.
+    let head = promotion_head(limit);
+    let cap = if limit > head { PROMOTION_CAP } else { 1 }.min(head.saturating_sub(1));
+    let mut selected = window;
+    let tail = selected.split_off(head);
+    let head_region = selected;
+    let mut promotees = Vec::with_capacity(cap);
+    let mut remaining = Vec::new();
+    for candidate in tail {
+        if promotees.len() < cap && promotes(&candidate, &data, anchor_type) {
+            promotees.push(candidate);
+        } else {
+            remaining.push(candidate);
+        }
+    }
+
+    let promoted_count = promotees.len();
+    let mut promoted = HashSet::with_capacity(promoted_count);
+    promoted.extend(promotees.iter().map(|candidate| candidate.id.clone()));
+    let mut selected = head_region;
+    let displaced = selected.split_off(head - promoted_count);
+    selected.append(&mut promotees);
+    selected.extend(displaced);
+    selected.extend(remaining);
+    selected.truncate(limit);
+    for (index, candidate) in selected.iter_mut().enumerate() {
+        candidate.rank = index + 1;
+    }
+    Ok(SiblingSelection {
+        candidates: selected,
+        promoted,
+        data,
+    })
+}
+
+/// Whether a below-head candidate is a structural sibling worth promoting:
+/// same syntactic shape as the anchor, and itself plausible on both legs.
+fn promotes(candidate: &Candidate, data: &StoredSearchData, anchor_type: SymbolType) -> bool {
+    if symbol_type(data, &candidate.id) != Some(anchor_type) {
+        return false;
+    }
+    let vector_plausible = best_rank(candidate, SearchRouteMode::Vector)
+        .is_some_and(|rank| rank <= PROMOTEE_VECTOR_RANK_BAR);
+    let fts_plausible = best_rank(candidate, SearchRouteMode::Fts)
+        .is_some_and(|rank| rank <= PROMOTEE_FTS_RANK_BAR);
+    vector_plausible && fts_plausible
+}
+
+/// The plain fused cut, with the window data retained for hit construction.
+fn unpromoted(window: Vec<Candidate>, limit: usize, data: StoredSearchData) -> SiblingSelection {
+    let mut selected = window;
+    selected.truncate(limit);
+    SiblingSelection {
+        candidates: selected,
+        promoted: HashSet::new(),
+        data,
+    }
+}
+
+/// The best (smallest) recall rank a candidate achieved on `mode`, ignoring
+/// the synthesized symbol-preference route. That route searches a
+/// symbol-name-filtered subset, so its ranks are not comparable to the main
+/// lexical route and must not satisfy a corroboration bar on their own.
+fn best_rank(candidate: &Candidate, mode: SearchRouteMode) -> Option<usize> {
+    candidate
+        .recall
+        .iter()
+        .filter(|trace| {
+            trace.path == mode && !trace.route_id.ends_with(PREFER_SYMBOL_SUFFIX) && trace.found
+        })
+        .filter_map(|trace| trace.rank)
+        .min()
+}
+
+fn symbol_type(data: &StoredSearchData, id: &EntityId) -> Option<SymbolType> {
+    data.entities.get(id).and_then(|stored| {
+        stored
+            .entity
+            .metadata
+            .as_ref()
+            .and_then(|metadata| match metadata {
+                EntityMetadata::Code(code) => code.symbol_type,
+                EntityMetadata::Markdown(_) => None,
+            })
+    })
+}
+
+/// One hit per distinct evidence document, mirroring the load the plain path
+/// performs, so the expansion path pays a single storage load.
+pub(super) fn distinct_evidence_hits(candidates: &[Candidate]) -> Vec<StorageSearchHit> {
+    let mut seen = HashSet::new();
+    candidates
+        .iter()
+        .flat_map(|candidate| &candidate.evidence)
+        .filter(|evidence| seen.insert(evidence.hit.document_id.clone()))
+        .map(|evidence| evidence.hit.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::{ANCHOR_RANK_BAR, PROMOTEE_FTS_RANK_BAR, PROMOTEE_VECTOR_RANK_BAR, promotion_head};
+    use crate::{
+        EngineResult,
+        api::context::{options::ContextRouteMode as SearchRouteMode, result::SearchRecallTrace},
+        domain::{
+            CodeMetadata, Content, Entity, EntityId, EntityMetadata, FileId, FileRecord,
+            FileSnapshot, SymbolType,
+        },
+        storage::types::{
+            StorageSearchFilter, StorageSearchHit, StorageSearchPath, StoredEntity,
+            StoredFileAttributes, StoredSearchData,
+        },
+    };
+
+    use super::super::pipeline::{Candidate, InternalEvidence, ResolvedSearchRoute};
+    use super::super::storage::SearchStorage;
+    use super::{PROMOTION_HEAD_LIMIT, applicable, best_rank, expand};
+
+    /// Storage double that returns a prebuilt dataset and records how many
+    /// loads the expansion performs.
+    struct WindowStorage {
+        data: StoredSearchData,
+        loads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl WindowStorage {
+        fn count_loads(&self) -> usize {
+            self.loads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl SearchStorage for WindowStorage {
+        fn list_file_paths(&self) -> EngineResult<Vec<(FileId, std::path::PathBuf)>> {
+            Ok(Vec::new())
+        }
+        fn list_file_attributes(&self) -> EngineResult<Vec<StoredFileAttributes>> {
+            Ok(Vec::new())
+        }
+        fn has_non_unicode_file_names(&self) -> EngineResult<bool> {
+            Ok(false)
+        }
+        fn load_search_hits(&self, _hits: &[StorageSearchHit]) -> EngineResult<StoredSearchData> {
+            self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(StoredSearchData {
+                entities: self.data.entities.clone(),
+                fragments: HashMap::new(),
+            })
+        }
+        fn search_fts(
+            &self,
+            _query: &str,
+            _limit: usize,
+            _filter: Option<&StorageSearchFilter>,
+        ) -> EngineResult<Vec<StorageSearchHit>> {
+            Ok(Vec::new())
+        }
+        fn search_vector(
+            &self,
+            _model: &str,
+            _vector: &[f32],
+            _limit: usize,
+            _filter: Option<&StorageSearchFilter>,
+        ) -> EngineResult<Vec<StorageSearchHit>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn file_record(id: u32) -> FileRecord {
+        FileRecord {
+            id: FileId::new(id),
+            relative_path: crate::domain::SourcePath::new("src/lib.rs").expect("source path"),
+            snapshot: FileSnapshot {
+                size_bytes: 10,
+                modified_epoch_ms: None,
+                content_hash: None,
+            },
+            index_status: crate::domain::FileIndexStatus::NotIndexed,
+        }
+    }
+
+    fn stored(name: &str, symbol_type: Option<SymbolType>) -> StoredEntity {
+        let file = file_record(1);
+        let content = Content::Text(format!("{name} contents"));
+        let source_range = crate::domain::Range::Full;
+        let entity = Entity {
+            id: EntityId::new(file.id, &content, source_range).expect("entity id"),
+            file_id: file.id,
+            source_range,
+            content,
+            metadata: symbol_type.map(|symbol_type| {
+                EntityMetadata::Code(CodeMetadata {
+                    symbol_type: Some(symbol_type),
+                    symbol_name: Some(name.to_owned()),
+                    scope: None,
+                    signature: None,
+                    documentation: None,
+                })
+            }),
+            fragments: Vec::new(),
+        };
+        StoredEntity { entity, file }
+    }
+
+    fn candidate(name: &str, rank: usize, fts_rank: usize, vector_rank: usize) -> Candidate {
+        let stored_entity = stored(name, Some(SymbolType::Function));
+        let id = stored_entity.entity.id.clone();
+        let evidence = InternalEvidence {
+            hit: StorageSearchHit {
+                document_id: format!("{name}-doc"),
+                entity_id: id.clone(),
+                file_id: stored_entity.file.id,
+                path: StorageSearchPath::Fts,
+                score: 1.0,
+            },
+            path: SearchRouteMode::Fts,
+            route_id: "fts".to_owned(),
+            rank,
+        };
+        Candidate {
+            id,
+            file_id: stored_entity.file.id,
+            sources: [SearchRouteMode::Fts, SearchRouteMode::Vector]
+                .into_iter()
+                .collect(),
+            recall: vec![
+                recall(SearchRouteMode::Fts, fts_rank, "fts"),
+                recall(SearchRouteMode::Vector, vector_rank, "vector"),
+            ],
+            evidence: vec![evidence],
+            score: 1.0 / f64::from(u32::try_from(rank).unwrap_or(u32::MAX)),
+            rank,
+        }
+    }
+
+    fn class_candidate(name: &str, rank: usize) -> Candidate {
+        candidate(name, rank, rank, rank)
+    }
+
+    fn dataset(entities: &[StoredEntity]) -> StoredSearchData {
+        StoredSearchData {
+            entities: entities
+                .iter()
+                .map(|stored| (stored.entity.id.clone(), stored.clone()))
+                .collect(),
+            fragments: HashMap::new(),
+        }
+    }
+
+    fn recall(path: SearchRouteMode, rank: usize, route_id: &str) -> SearchRecallTrace {
+        SearchRecallTrace {
+            path,
+            route_id: route_id.to_owned(),
+            query: "methods that guard a nil receiver".to_owned(),
+            found: true,
+            rank: Some(rank),
+            score: None,
+            forced: false,
+            reason: None,
+        }
+    }
+
+    /// A fused list where an anchor function leads, classes fill the head, and
+    /// sibling functions wait just beyond it — the multi-answer shape of
+    /// issue #118.
+    fn multi_answer_fused(limit: usize) -> (Vec<Candidate>, WindowStorage) {
+        let head = promotion_head(limit);
+        let mut entities = Vec::new();
+        let mut candidates = Vec::new();
+
+        entities.push(stored("anchor", Some(SymbolType::Function)));
+        candidates.push(candidate("anchor", 1, 1, 1));
+
+        for index in 2..=head {
+            let name = format!("class{index}");
+            entities.push(stored(&name, Some(SymbolType::Class)));
+            candidates.push(class_candidate(&name, index));
+        }
+        for (index, name) in ["sibling_a", "sibling_b", "sibling_c"]
+            .into_iter()
+            .enumerate()
+        {
+            let rank = head + 1 + index;
+            entities.push(stored(name, Some(SymbolType::Function)));
+            // The third sibling sits deep enough to stay beyond the cap but
+            // still inside the promotee bars, so removal of an earlier sibling
+            // lets it qualify.
+            let leg_rank = rank.min(PROMOTEE_VECTOR_RANK_BAR);
+            candidates.push(candidate(name, rank, leg_rank, leg_rank));
+        }
+        // Fill the rest of the cut with classes so the fused list reaches the
+        // limit the caller asks for.
+        while candidates.len() < limit {
+            let index = candidates.len() + 1;
+            let name = format!("filler{index}");
+            entities.push(stored(&name, Some(SymbolType::Class)));
+            candidates.push(class_candidate(&name, index));
+        }
+        (
+            candidates,
+            WindowStorage {
+                data: dataset(&entities),
+                loads: std::sync::atomic::AtomicUsize::new(0),
+            },
+        )
+    }
+
+    fn routes(query: &str) -> Vec<ResolvedSearchRoute> {
+        vec![
+            ResolvedSearchRoute {
+                id: "fts".to_owned(),
+                mode: SearchRouteMode::Fts,
+                query: query.to_owned(),
+            },
+            ResolvedSearchRoute {
+                id: "vector".to_owned(),
+                mode: SearchRouteMode::Vector,
+                query: query.to_owned(),
+            },
+        ]
+    }
+
+    const QUERY: &str = "methods that guard a nil receiver";
+
+    #[test]
+    fn multi_answer_queries_promote_siblings_into_the_head() {
+        let limit = 15;
+        let (fused, storage) = multi_answer_fused(limit);
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        // One storage load for the scan window, reused for emission.
+        assert_eq!(storage.count_loads(), 1, "exactly one load_search_hits");
+        let names: Vec<&str> = selection
+            .candidates
+            .iter()
+            .map(|candidate| selection_promoted_name(&storage.data, candidate))
+            .collect::<Vec<_>>();
+        // The anchor leads, the two qualifying siblings join the head, and the
+        // displaced head hits slide behind them instead of being dropped.
+        assert_eq!(names[0], "anchor");
+        let head = promotion_head(limit);
+        assert_eq!(
+            &names[head - 2..head],
+            &["sibling_a", "sibling_b"],
+            "siblings fill the head tail in fused order"
+        );
+        assert_eq!(names[head], "class9", "displaced head hits slide down");
+        assert_eq!(names[head + 1], "class10");
+        assert_eq!(selection.promoted.len(), 2);
+        assert_eq!(selection.candidates.len(), limit);
+        // Ranks are reassigned in emission order.
+        for (index, candidate) in selection.candidates.iter().enumerate() {
+            assert_eq!(candidate.rank, index + 1);
+        }
+    }
+
+    fn selection_promoted_name<'a>(data: &'a StoredSearchData, candidate: &Candidate) -> &'a str {
+        data.entities
+            .get(&candidate.id)
+            .and_then(|stored| stored.entity.metadata.as_ref())
+            .and_then(|metadata| match metadata {
+                EntityMetadata::Code(code) => code.symbol_name.as_deref(),
+                EntityMetadata::Markdown(_) => None,
+            })
+            .expect("code metadata name")
+    }
+
+    #[test]
+    fn expansion_is_capped_when_the_cut_has_no_room_behind_the_head() {
+        // limit == head: displaced hits would be dropped outright, so only one
+        // sibling is promoted and the anchor always survives.
+        let limit = PROMOTION_HEAD_LIMIT;
+        let (fused, storage) = multi_answer_fused(limit);
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        assert_eq!(selection.promoted.len(), 1);
+        let names: Vec<&str> = selection
+            .candidates
+            .iter()
+            .map(|candidate| selection_promoted_name(&storage.data, candidate))
+            .collect();
+        assert_eq!(names[0], "anchor");
+        assert_eq!(names.last(), Some(&"sibling_a"));
+        assert_eq!(selection.candidates.len(), limit);
+    }
+
+    #[test]
+    fn tiny_cuts_keep_the_anchor() {
+        for limit in [2, 3] {
+            let (fused, storage) = multi_answer_fused(limit);
+            let selection = expand(fused, limit, &storage).expect("expansion");
+            let names: Vec<&str> = selection
+                .candidates
+                .iter()
+                .map(|candidate| selection_promoted_name(&storage.data, candidate))
+                .collect();
+            assert_eq!(names.first(), Some(&"anchor"), "anchor survives at {limit}");
+            assert!(selection.candidates.len() <= limit);
+            assert!(selection.promoted.len() < limit);
+        }
+    }
+
+    #[test]
+    fn unconfident_anchors_do_not_expand() {
+        let limit = 15;
+        let (mut fused, storage) = multi_answer_fused(limit);
+        // Push the anchor's lexical rank beyond the confidence bar.
+        fused[0].recall[0] = recall(SearchRouteMode::Fts, ANCHOR_RANK_BAR + 5, "fts");
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        assert!(selection.promoted.is_empty());
+        assert_eq!(selection.candidates.len(), limit);
+        assert_eq!(selection.candidates[0].rank, 1);
+    }
+
+    #[test]
+    fn siblings_beyond_the_promotee_bars_are_not_promoted() {
+        let limit = 15;
+        let (mut fused, storage) = multi_answer_fused(limit);
+        let head = promotion_head(limit);
+        // Deep vector rank on the first sibling, deep lexical rank on the
+        // second, and a deep vector rank on the third.
+        fused[head].recall[1] = recall(
+            SearchRouteMode::Vector,
+            PROMOTEE_VECTOR_RANK_BAR + 1,
+            "vector",
+        );
+        fused[head + 1].recall[0] = recall(SearchRouteMode::Fts, PROMOTEE_FTS_RANK_BAR + 1, "fts");
+        fused[head + 2].recall[1] = recall(
+            SearchRouteMode::Vector,
+            PROMOTEE_VECTOR_RANK_BAR + 1,
+            "vector",
+        );
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        assert!(
+            selection.promoted.is_empty(),
+            "bar violations block promotion"
+        );
+    }
+
+    #[test]
+    fn siblings_with_other_symbol_types_are_not_promoted() {
+        let limit = 15;
+        let (fused, mut storage) = multi_answer_fused(limit);
+        let head = promotion_head(limit);
+        let id = fused[head].id.clone();
+        storage
+            .data
+            .entities
+            .insert(id.clone(), stored("sibling_a", Some(SymbolType::Class)));
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        assert!(
+            !selection.promoted.contains(&id),
+            "a class is not a sibling of a function anchor"
+        );
+    }
+
+    #[test]
+    fn anchors_without_code_metadata_do_not_expand() {
+        let limit = 15;
+        let (fused, mut storage) = multi_answer_fused(limit);
+        let id = fused[0].id.clone();
+        storage.data.entities.insert(id, stored("anchor", None));
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        assert!(selection.promoted.is_empty());
+    }
+
+    #[test]
+    fn recalled_but_unloadable_siblings_are_skipped() {
+        let limit = 15;
+        let (fused, mut storage) = multi_answer_fused(limit);
+        let head = promotion_head(limit);
+        let missing = fused[head].id.clone();
+        storage.data.entities.remove(&missing);
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        assert!(!selection.promoted.contains(&missing));
+        // The next qualifying sibling still promotes.
+        assert_eq!(selection.promoted.len(), 2);
+    }
+
+    #[test]
+    fn siblings_beyond_the_scan_window_are_ignored() {
+        let limit = 15;
+        let (mut fused, storage) = multi_answer_fused(limit);
+        let window = limit * super::SCAN_WINDOW_FACTOR;
+        let far_sibling = candidate("far_sibling", window + 1, window + 1, window + 1);
+        let far_id = far_sibling.id.clone();
+        let mut far_entities = vec![stored("far_sibling", Some(SymbolType::Function))];
+        let mut far_data = dataset(&far_entities);
+        far_entities.clear();
+        for (id, entity) in storage.data.entities {
+            far_data.entities.insert(id, entity);
+        }
+        let far_storage = WindowStorage {
+            data: far_data,
+            loads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        fused.push(far_sibling);
+        let selection = expand(fused, limit, &far_storage).expect("expansion");
+        assert!(!selection.promoted.contains(&far_id));
+    }
+
+    #[test]
+    fn promotion_targets_the_head_window_not_the_cut_tail() {
+        // With a large limit, siblings must land inside the head (the window
+        // every consumer reads), not at the cut's tail.
+        let limit = 40;
+        let (fused, storage) = multi_answer_fused(limit);
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        let names: Vec<&str> = selection
+            .candidates
+            .iter()
+            .map(|candidate| selection_promoted_name(&storage.data, candidate))
+            .collect();
+        let head = promotion_head(limit);
+        assert_eq!(&names[head - 2..head], &["sibling_a", "sibling_b"]);
+        assert_eq!(selection.candidates.len(), limit);
+    }
+
+    #[test]
+    fn best_rank_ignores_the_synthesized_symbol_route() {
+        let candidate = candidate("anchor", 1, 40, 2);
+        let mut traces = candidate.recall.clone();
+        traces.push(recall(SearchRouteMode::Fts, 1, "fts.prefer-symbol"));
+        let mut with_symbol_route = candidate.clone();
+        with_symbol_route.recall = traces;
+        // The symbol-filtered route must not satisfy the lexical bar alone.
+        assert_eq!(
+            best_rank(&with_symbol_route, SearchRouteMode::Fts),
+            Some(40),
+            "the synthesized prefer-symbol route is excluded"
+        );
+        assert_eq!(
+            best_rank(&with_symbol_route, SearchRouteMode::Vector),
+            Some(2)
+        );
+        assert_eq!(
+            best_rank(&candidate, SearchRouteMode::Fts),
+            Some(40),
+            "the plain lexical route keeps its own rank"
+        );
+    }
+
+    #[test]
+    fn applicable_gates_on_legs_shape_and_head_room() {
+        let natural = routes(QUERY);
+        assert!(applicable(10, &natural, 30));
+        // Single-leg plans cannot corroborate.
+        assert!(!applicable(10, &natural[0..1], 30));
+        // Identifier queries keep the plain cut.
+        let identifier = routes("validateParameters");
+        assert!(!applicable(10, &identifier, 30));
+        // Nothing beyond the head to promote.
+        assert!(!applicable(10, &natural, 10));
+        assert!(!applicable(40, &natural, 10));
+        // A cut of one leaves the anchor no room.
+        assert!(!applicable(1, &natural, 30));
+    }
+
+    #[test]
+    fn head_window_clamps_to_the_limit() {
+        assert_eq!(promotion_head(40), PROMOTION_HEAD_LIMIT);
+        assert_eq!(promotion_head(7), 7);
+        assert_eq!(promotion_head(2), 2);
+    }
+}

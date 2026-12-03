@@ -30,12 +30,13 @@ use super::{
     format_filter::{compile_format_filter, matches_file_name},
     path_filter::{all, compile_path_filter},
     shape::QueryShape,
+    sibling,
 };
 
 const DEFAULT_LIMIT: usize = 7;
 /// Suffix of the synthesized symbol-preference recall route, derived from a
 /// plan route and therefore sharing its fusion weights.
-const PREFER_SYMBOL_SUFFIX: &str = ".prefer-symbol";
+pub(super) const PREFER_SYMBOL_SUFFIX: &str = ".prefer-symbol";
 const RRF_K: f64 = 60.0;
 // Discordant routes and candidates straddling the result budget use a dominant route.
 const DISCORDANT_ROUTE_RRF_WEIGHT: f64 = 0.07;
@@ -161,21 +162,23 @@ struct RecallRoute {
     vector_route_id: Option<String>,
 }
 
-struct Candidate {
-    id: EntityId,
-    file_id: FileId,
-    sources: HashSet<SearchRouteMode>,
-    recall: Vec<SearchRecallTrace>,
-    evidence: Vec<InternalEvidence>,
-    score: f64,
-    rank: usize,
+#[derive(Clone)]
+pub(super) struct Candidate {
+    pub(super) id: EntityId,
+    pub(super) file_id: FileId,
+    pub(super) sources: HashSet<SearchRouteMode>,
+    pub(super) recall: Vec<SearchRecallTrace>,
+    pub(super) evidence: Vec<InternalEvidence>,
+    pub(super) score: f64,
+    pub(super) rank: usize,
 }
 
-struct InternalEvidence {
-    hit: StorageSearchHit,
-    path: SearchRouteMode,
-    route_id: String,
-    rank: usize,
+#[derive(Clone)]
+pub(super) struct InternalEvidence {
+    pub(super) hit: StorageSearchHit,
+    pub(super) path: SearchRouteMode,
+    pub(super) route_id: String,
+    pub(super) rank: usize,
 }
 
 pub(crate) async fn search_workspace_index(
@@ -234,11 +237,25 @@ pub(crate) async fn search_workspace_index(
     let fusion_started = Instant::now();
     let weights = FusionWeights::for_routes(&routes);
     let fused = fuse_candidates(candidates, limit, &weights);
-    let selected = fused.into_iter().take(limit).collect::<Vec<_>>();
     let fusion_duration = fusion_started.elapsed();
 
     let load_started = Instant::now();
-    let hits = load_candidates(selected, limit, plan.trace, storage)?;
+    // Multi-answer expansion reorders the fused cut for structural queries; a
+    // plain plan keeps the rank-like cut unchanged.
+    let hits = if sibling::applicable(limit, &routes, fused.len()) {
+        let selection = sibling::expand(fused, limit, storage)?;
+        let mut data = selection.data;
+        build_hits(
+            selection.candidates,
+            limit,
+            plan.trace,
+            &mut data,
+            &selection.promoted,
+        )?
+    } else {
+        let selected = fused.into_iter().take(limit).collect::<Vec<_>>();
+        load_candidates(selected, limit, plan.trace, storage)?
+    };
     let load_duration = load_started.elapsed();
 
     Ok(SearchPlanResult {
@@ -657,17 +674,25 @@ fn load_candidates(
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    let mut seen = HashSet::new();
-    let hits = candidates
-        .iter()
-        .flat_map(|candidate| &candidate.evidence)
-        .filter(|evidence| seen.insert(evidence.hit.document_id.clone()))
-        .map(|evidence| evidence.hit.clone())
-        .collect::<Vec<_>>();
+    let hits = sibling::distinct_evidence_hits(&candidates);
     let mut data = storage.load_search_hits(&hits)?;
+    build_hits(candidates, limit, trace, &mut data, &HashSet::new())
+}
+
+/// Builds the final hits from candidates, optionally reusing storage data the
+/// sibling-expansion path already loaded for its scan window. `promoted` marks
+/// candidates that expansion moved into the result cut; their fusion trace
+/// records the promotion.
+fn build_hits(
+    candidates: Vec<Candidate>,
+    limit: usize,
+    trace: bool,
+    data: &mut StoredSearchData,
+    promoted: &HashSet<EntityId>,
+) -> Result<Vec<SearchHit>, EngineError> {
     let mut loaded = Vec::with_capacity(candidates.len());
     for candidate in candidates {
-        if let Some(hit) = candidate_to_hit(candidate, limit, trace, &mut data)? {
+        if let Some(hit) = candidate_to_hit(candidate, limit, trace, data, promoted)? {
             loaded.push(hit);
         }
     }
@@ -679,7 +704,9 @@ fn candidate_to_hit(
     limit: usize,
     trace: bool,
     data: &mut StoredSearchData,
+    promoted: &HashSet<EntityId>,
 ) -> Result<Option<SearchHit>, EngineError> {
+    let promoted_hit = promoted.contains(&candidate.id);
     let Some(stored) = data.entities.remove(&candidate.id) else {
         // A file replacement may remove owners after recall has completed.
         return Ok(None);
@@ -736,7 +763,9 @@ fn candidate_to_hit(
             fusion: SearchFusionTrace {
                 rank: candidate.rank,
                 score: candidate.score,
-                forced: false,
+                // Marks hits sibling expansion promoted into the cut; every
+                // other hit keeps the plain fused ordering.
+                forced: promoted_hit,
             },
             final_selection: SearchFinalTrace {
                 returned_by_limit: candidate.rank <= limit,
@@ -966,7 +995,7 @@ fn timing(name: &str, duration: std::time::Duration) -> TimingEntry {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::HashMap,
+        collections::{HashMap, HashSet},
         path::{Path, PathBuf},
         sync::{Arc, Mutex},
     };
@@ -1731,8 +1760,8 @@ mod tests {
                 score: 1.0,
                 rank: 1,
             };
-            let result =
-                super::candidate_to_hit(candidate, 1, false, &mut data).expect("partial load");
+            let result = super::candidate_to_hit(candidate, 1, false, &mut data, &HashSet::new())
+                .expect("partial load");
             if keep_fragment {
                 let result = result.expect("surviving evidence");
                 assert_eq!(result.evidence.len(), 1);
@@ -2554,6 +2583,203 @@ mod tests {
                 case_insensitive: false,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn multi_answer_queries_surface_buried_structural_siblings() {
+        use crate::domain::SymbolType;
+        // The issue #118 shape: one corroborated answer at rank 1, its
+        // structural siblings recalled but buried behind a head of
+        // differently-shaped hits.
+        let query = "methods that guard a nil receiver";
+        let source = file(1, "src/guards.rs", 100);
+        let mut entities = Vec::new();
+        let mut fts_hits = Vec::new();
+        let mut vector_hits = Vec::new();
+        let mut add = |name: &str, symbol_type: SymbolType, rank: u32| {
+            let stored = code_entity(&source, name, symbol_type);
+            entities.push((stored.entity.id.as_str().to_owned(), stored.clone()));
+            fts_hits.push(hit(&stored, rank, StorageSearchPath::Fts, 1.0));
+            vector_hits.push(hit(&stored, rank, StorageSearchPath::Vector, 1.0));
+        };
+        add("guard_one", SymbolType::Function, 1);
+        for rank in 2u32..=10 {
+            add(&format!("container{rank}"), SymbolType::Class, rank);
+        }
+        add("guard_two", SymbolType::Function, 11);
+        add("guard_three", SymbolType::Function, 12);
+        add("guard_four", SymbolType::Function, 13);
+        add("trailing_a", SymbolType::Class, 14);
+        add("trailing_b", SymbolType::Class, 15);
+
+        let storage = FixtureStorage {
+            paths_only: false,
+            forbid_enumeration: false,
+            files: vec![source],
+            entities: entities.into_iter().collect(),
+            fts: HashMap::from([(query.to_owned(), fts_hits)]),
+            vector: vector_hits,
+            filters: Arc::new(Mutex::new(Vec::new())),
+            load_batches: Mutex::default(),
+        };
+        let model = FixtureModel::new();
+        let mut search = plan(vec![
+            SearchRoute {
+                mode: SearchRouteMode::Fts,
+                query: query.to_owned(),
+            },
+            SearchRoute {
+                mode: SearchRouteMode::Vector,
+                query: query.to_owned(),
+            },
+        ]);
+        search.limit = Some(15);
+
+        let result = search_workspace_index(Path::new("/workspace"), search, &storage, &[&model])
+            .await
+            .expect("hybrid search");
+
+        // Exactly one storage load: the expansion's window load is reused for
+        // emission instead of a second final load.
+        assert_eq!(storage.load_batches.lock().expect("loads").len(), 1);
+        let names = result.hits.iter().map(code_symbol_name).collect::<Vec<_>>();
+        assert_eq!(
+            &names[8..10],
+            &["guard_two", "guard_three"],
+            "the buried siblings join the head in fused order"
+        );
+        assert_eq!(names[0], "guard_one", "the anchor keeps rank 1");
+        assert_eq!(
+            &names[10..12],
+            &["container9", "container10"],
+            "displaced head hits slide behind the siblings"
+        );
+        assert_eq!(result.hits.len(), 15);
+        for (index, hit) in result.hits.iter().enumerate() {
+            assert_eq!(hit.rank, index + 1);
+            assert_eq!(hit.matched_by, MatchedBy::FtsAndVector);
+            let forced = hit.trace.as_ref().expect("trace enabled").fusion.forced;
+            assert_eq!(
+                forced,
+                hit.rank == 9 || hit.rank == 10,
+                "only promoted siblings carry the forced marker"
+            );
+        }
+    }
+
+    fn code_symbol_name(hit: &super::SearchHit) -> &str {
+        match hit.entity.metadata.as_ref().expect("code metadata") {
+            crate::domain::EntityMetadata::Code(code) => code.symbol_name.as_deref().expect("name"),
+            crate::domain::EntityMetadata::Markdown(_) => panic!("code fixture"),
+        }
+    }
+
+    #[tokio::test]
+    async fn identifier_queries_keep_the_plain_fused_cut() {
+        use crate::domain::SymbolType;
+        // Single-symbol lookups stay rank-like: no sibling promotion, and the
+        // fused order is returned untouched.
+        let query = "guard_one";
+        let source = file(1, "src/guards.rs", 100);
+        let mut entities = Vec::new();
+        let mut fts_hits = Vec::new();
+        let mut vector_hits = Vec::new();
+        let mut add = |name: &str, symbol_type: SymbolType, rank: u32| {
+            let stored = code_entity(&source, name, symbol_type);
+            entities.push((stored.entity.id.as_str().to_owned(), stored.clone()));
+            fts_hits.push(hit(&stored, rank, StorageSearchPath::Fts, 1.0));
+            vector_hits.push(hit(&stored, rank, StorageSearchPath::Vector, 1.0));
+        };
+        add("guard_one", SymbolType::Function, 1);
+        for rank in 2u32..=10 {
+            add(&format!("container{rank}"), SymbolType::Class, rank);
+        }
+        add("guard_two", SymbolType::Function, 11);
+        add("guard_three", SymbolType::Function, 12);
+
+        let storage = FixtureStorage {
+            paths_only: false,
+            forbid_enumeration: false,
+            files: vec![source],
+            entities: entities.into_iter().collect(),
+            fts: HashMap::from([(query.to_owned(), fts_hits)]),
+            vector: vector_hits,
+            filters: Arc::new(Mutex::new(Vec::new())),
+            load_batches: Mutex::default(),
+        };
+        let model = FixtureModel::new();
+        let mut search = plan(vec![
+            SearchRoute {
+                mode: SearchRouteMode::Fts,
+                query: query.to_owned(),
+            },
+            SearchRoute {
+                mode: SearchRouteMode::Vector,
+                query: query.to_owned(),
+            },
+        ]);
+        search.limit = Some(12);
+
+        let result = search_workspace_index(Path::new("/workspace"), search, &storage, &[&model])
+            .await
+            .expect("hybrid search");
+
+        let names = result.hits.iter().map(code_symbol_name).collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "guard_one",
+                "container2",
+                "container3",
+                "container4",
+                "container5",
+                "container6",
+                "container7",
+                "container8",
+                "container9",
+                "container10",
+                "guard_two",
+                "guard_three",
+            ],
+            "identifier queries keep the plain fused order"
+        );
+        assert!(
+            result
+                .hits
+                .iter()
+                .all(|hit| !hit.trace.as_ref().expect("trace").fusion.forced)
+        );
+    }
+
+    fn code_entity(
+        file: &FileRecord,
+        name: &str,
+        symbol_type: crate::domain::SymbolType,
+    ) -> StoredEntity {
+        use crate::domain::{CodeMetadata, EntityMetadata};
+        let content = format!("{name} source text");
+        let source_range = Range::Text(
+            TextRange::from_coordinates(0, content.len(), 1, 1, 0, content.len())
+                .expect("source range"),
+        );
+        let content = Content::Text(content);
+        StoredEntity {
+            entity: Entity {
+                id: EntityId::new(file.id, &content, source_range).expect("entity id"),
+                file_id: file.id,
+                source_range,
+                content,
+                metadata: Some(EntityMetadata::Code(CodeMetadata {
+                    symbol_type: Some(symbol_type),
+                    symbol_name: Some(name.to_owned()),
+                    scope: None,
+                    signature: None,
+                    documentation: None,
+                })),
+                fragments: Vec::new(),
+            },
+            file: file.clone(),
+        }
     }
 
     fn plan(routes: Vec<SearchRoute>) -> SearchPlan {
