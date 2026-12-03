@@ -21,6 +21,8 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - "rust/crates/zg-engine/**"
+      - "rust/crates/zg/**"
+      - "rust/crates/zg-cli/**"
       - "rust/crates/zg-codegraph/**"
       - "rust/crates/zg-graph-projection/**"
       - "rust/Cargo.lock"
@@ -29,6 +31,7 @@ on:
       - "src/index.ts"
       - "src/index-progress.ts"
       - "benchmarks/quality-lanes/**"
+      - "benchmarks/cross-tool-eval/**"
       - ".github/workflows/quality-lanes.yml"
   workflow_dispatch:
 
@@ -70,7 +73,7 @@ jobs:
             head="${{ github.event.sha }}"
           fi
           # An unavailable endpoint (new branch, force push, manual
-          # dispatch) runs both lanes.
+          # dispatch) runs all lanes.
           if ! git rev-parse --quiet --verify "$base^{commit}" >/dev/null 2>&1 \
              || ! git rev-parse --quiet --verify "$head^{commit}" >/dev/null 2>&1; then
             echo "retrieval=true" >> "$GITHUB_OUTPUT"
@@ -400,7 +403,7 @@ jobs:
           set -euo pipefail
           curl -fsSL -o /tmp/oras.tar.gz https://github.com/oras-project/oras/releases/download/v1.3.2/oras_1.3.2_linux_amd64.tar.gz
           echo "9229ccc6d17bb282039ad4a69abb16dcb887a5bce567c075d731d9b3c7ad8eaf  /tmp/oras.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/oras.tar.gz -C /usr/local/bin oras
+          sudo tar -xzf /tmp/oras.tar.gz -C /usr/local/bin oras
           oras version
 
       - name: Run the cross-tool lane (rebuild pass)
@@ -417,11 +420,14 @@ jobs:
           python3 benchmarks/cross-tool-eval/tools/run_lane.py --frozen \
             --ast-grep benchmarks/cross-tool-eval/bin/ast-grep \
             --zg rust/target/release/zg \
-            --zg-source-build
+            --zg-source-build \
+            --score-out /tmp/cross-tool-out/frozen-score-report.json
 
       - name: Upload score report
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: cross-tool-score-report
-          path: /tmp/cross-tool-out/score-report.json
+          path: |
+            /tmp/cross-tool-out/score-report.json
+            /tmp/cross-tool-out/frozen-score-report.json
