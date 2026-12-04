@@ -28,7 +28,11 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from build_identity import identity_problems, is_sha256  # noqa: E402
+from build_identity import (  # noqa: E402
+    identity_problems,
+    is_sha256,
+    recorded_model_identity,
+)
 
 FIXTURE = "demo-workflow-discovery-v1"
 SNAPSHOT = "a" * 64
@@ -343,6 +347,60 @@ class IdentityProblemsUnitTest(unittest.TestCase):
             ),
             [],
         )
+
+
+class RecordedModelIdentityTest(unittest.TestCase):
+    def write_manifest(self, model: object) -> pathlib.Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        manifest = pathlib.Path(tmp.name) / "manifest.json"
+        manifest.write_text(
+            json.dumps({"embeddings": [{"model": model}]}), encoding="utf-8"
+        )
+        return manifest
+
+    def test_full_identity_is_recorded(self) -> None:
+        manifest = self.write_manifest(
+            {
+                "provider": "local",
+                "name": "gte-modernbert-base",
+                "backend": "onnx-cpu/ort-1.22.0",
+                "dtype": "q8",
+            }
+        )
+        self.assertEqual(
+            recorded_model_identity(manifest),
+            {
+                "resolved_model": "local/gte-modernbert-base",
+                "model_backend": "onnx-cpu/ort-1.22.0",
+                "model_dtype": "q8",
+            },
+        )
+
+    def test_name_without_provider(self) -> None:
+        manifest = self.write_manifest({"name": "solo"})
+        self.assertEqual(
+            recorded_model_identity(manifest), {"resolved_model": "solo"}
+        )
+
+    def test_missing_manifest_returns_empty(self) -> None:
+        missing = pathlib.Path("/nonexistent/manifest.json")
+        self.assertEqual(recorded_model_identity(missing), {})
+
+    def test_malformed_embeddings_do_not_crash(self) -> None:
+        for model in (None, "a-string", 42):
+            self.assertEqual(
+                recorded_model_identity(self.write_manifest(model)), {}
+            )
+
+    def test_enforced_keys_are_what_runners_record(self) -> None:
+        # The gates enforce ENFORCED_KEYS against the provenance the runners
+        # write; a key the runners never record could never match a pin.
+        from build_identity import ENFORCED_KEYS
+
+        recorded = {"model", "resolved_model", "model_backend", "model_dtype",
+                    "device"}
+        self.assertTrue(set(ENFORCED_KEYS) <= recorded)
 
 
 class CompareRankedSetsTest(GateCase):

@@ -51,34 +51,6 @@ def recorded_model_name(root: Path) -> str | None:
     return model.get("name")
 
 
-def recorded_model_identity(root: Path) -> dict:
-    """The model identity recorded in the workspace index manifest.
-
-    Issue #127: the run's provenance must name the artifact closure that
-    produced the metrics — the resolved model (the engine auto-selects when
-    ``--model`` is absent) plus the backend identity (e.g.
-    ``onnx-cpu/ort-1.22.0``) and dtype the engine recorded for the built
-    index. Absent fields stay absent; the gates only enforce what a pin
-    provides.
-    """
-    manifest = root / ".zvec-grep" / "manifest.json"
-    try:
-        payload = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    embeddings = payload.get("embeddings") or []
-    model = embeddings[0].get("model", {}) if embeddings else {}
-    identity = {}
-    name = model.get("name")
-    provider = model.get("provider")
-    if name:
-        identity["resolved_model"] = f"{provider}/{name}" if provider else name
-    for key in ("backend", "dtype"):
-        if model.get(key) is not None:
-            identity[f"model_{key}"] = model[key]
-    return identity
-
-
 def run_queries(
     binary: Path, root: Path, queries: list[dict], refresh: str, model_cache: Path,
     device: str = "cpu",
@@ -231,7 +203,7 @@ def main() -> None:
         "checkout_commit": _git(checkout, "rev-parse", "HEAD"),
         "checkout_branch": _git(checkout, "rev-parse", "--abbrev-ref", "HEAD"),
         "model": args.model,
-        "requested_device": args.device,
+        "device": args.device,
         **recorded_model_identity(root / ".zvec-grep" / "manifest.json"),
     }
     metrics["provenance"] = provenance

@@ -156,7 +156,12 @@ def recorded_model_identity(manifest_path) -> dict:
     except (OSError, ValueError):
         return {}
     embeddings = payload.get("embeddings") or []
-    model = embeddings[0].get("model", {}) if embeddings else {}
+    first = embeddings[0] if embeddings else {}
+    if not isinstance(first, dict):
+        return {}
+    model = first.get("model")
+    if not isinstance(model, dict):
+        return {}
     identity: dict = {}
     name = model.get("name")
     provider = model.get("provider")
