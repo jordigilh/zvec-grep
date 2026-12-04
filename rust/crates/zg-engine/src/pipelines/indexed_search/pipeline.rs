@@ -2722,8 +2722,9 @@ mod tests {
             .await
             .expect("hybrid search");
 
-        // The confidence check runs on recall traces before any window load,
-        // so the plain path performs exactly its usual single final load.
+        // The plain path performs exactly its usual single storage load: the
+        // confidence gate either skips expansion entirely or the window load
+        // is reused for emission — never both.
         assert_eq!(storage.load_batches.lock().expect("loads").len(), 1);
 
         let names = result.hits.iter().map(code_symbol_name).collect::<Vec<_>>();

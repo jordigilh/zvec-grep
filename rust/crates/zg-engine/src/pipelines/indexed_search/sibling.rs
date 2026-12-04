@@ -154,24 +154,63 @@ pub(super) fn expand(
     let cap = if limit > head { PROMOTION_CAP } else { 1 }.min(head.saturating_sub(1));
     let mut selected = window;
     let tail = selected.split_off(head);
-    let head_region = selected;
-    let mut promotees = Vec::with_capacity(cap);
-    let mut remaining = Vec::new();
-    for candidate in tail {
-        if promotees.len() < cap && promotes(&candidate, &data, anchor_type) {
+    // Flag every below-head candidate that qualifies as a sibling.
+    let entries = tail
+        .into_iter()
+        .map(|candidate| {
+            let qualifying = promotes(&candidate, &data, anchor_type);
+            (candidate, qualifying)
+        })
+        .collect::<Vec<_>>();
+    let qualifying_count = entries
+        .iter()
+        .filter(|(_, qualifying)| *qualifying)
+        .take(cap)
+        .count();
+
+    // Displacement: walking the head tail from the bottom (weakest fused
+    // rank), only hits whose own evidence is weaker than the promotee bars
+    // are swapped out — a strongly corroborated head hit, the rank-10 answer
+    // a single-answer query already found, is never displaced — and only as
+    // many as there are siblings to promote.
+    let head_tail = selected.split_off(head - cap);
+    let mut kept_tail = Vec::with_capacity(head_tail.len());
+    let mut to_displace = Vec::new();
+    for candidate in head_tail.into_iter().rev() {
+        if to_displace.len() < qualifying_count && !promotes(&candidate, &data, anchor_type) {
+            to_displace.push(candidate);
+        } else {
+            kept_tail.push(candidate);
+        }
+    }
+    kept_tail.reverse();
+    to_displace.reverse();
+    let promoted_count = to_displace.len();
+
+    // The first promoted_count qualifying siblings join the head in fused
+    // order; qualifying siblings beyond the budget stay in fused order behind
+    // the head instead of vanishing.
+    let mut promotees = Vec::with_capacity(promoted_count);
+    let mut remaining = Vec::with_capacity(entries.len());
+    let mut taken = 0usize;
+    for (candidate, qualifying) in entries {
+        if qualifying && taken < promoted_count {
+            taken += 1;
             promotees.push(candidate);
         } else {
             remaining.push(candidate);
         }
     }
 
-    let promoted_count = promotees.len();
     let mut promoted = HashSet::with_capacity(promoted_count);
     promoted.extend(promotees.iter().map(|candidate| candidate.id.clone()));
-    let mut selected = head_region;
-    let displaced = selected.split_off(head - promoted_count);
     selected.append(&mut promotees);
-    selected.extend(displaced);
+    // The head tail follows in fused order: strongly corroborated hits first
+    // (never displaced), then the displaced weak ones — the sibling family
+    // joins the head, and everything the cut still has room for slides down
+    // behind it rather than being dropped.
+    selected.extend(kept_tail);
+    selected.extend(to_displace);
     selected.extend(remaining);
     selected.truncate(limit);
     for (index, candidate) in selected.iter_mut().enumerate() {
@@ -666,37 +705,67 @@ mod tests {
     #[test]
     fn siblings_beyond_the_scan_window_are_ignored() {
         let limit = 15;
-        let (mut fused, mut storage) = multi_answer_fused(limit);
         let window = limit * super::SCAN_WINDOW_FACTOR;
-        // Pad the fused list past the scan window with hits that qualify by
-        // bars and symbol type, so only the window truncation can exclude the
-        // last one.
-        while fused.len() < window + 3 {
-            let rank = fused.len() + 1;
-            let name = format!("late{rank}");
-            let entity = stored(&name, Some(SymbolType::Function));
-            storage
-                .data
-                .entities
-                .insert(entity.entity.id.clone(), entity);
-            fused.push(candidate(&name, rank, 5, 5));
+        // A fused list of an anchor plus non-qualifying classes, with
+        // bar-qualifying function siblings at the window edge and just past
+        // it, plus one inside the window as a promotion control. Only the
+        // scan-window truncation can keep the edge siblings out: they are the
+        // next qualifying candidates after the control.
+        let anchor = candidate("anchor", 1, 1, 1);
+        let anchor_id = anchor.id.clone();
+        let mut fused = vec![anchor];
+        let mut entities = vec![stored("anchor", Some(SymbolType::Function))];
+        let mut rank = 1;
+        while fused.len() < window - 1 {
+            rank += 1;
+            let name = format!("class{rank}");
+            entities.push(stored(&name, Some(SymbolType::Class)));
+            fused.push(class_candidate(&name, rank));
         }
-        let far_id = fused[window].id.clone();
-        let beyond_id = fused[window + 2].id.clone();
+        // The control sibling, inside the window: it must promote.
+        rank += 1;
+        let control = candidate("control_sibling", rank, 5, 5);
+        let control_id = control.id.clone();
+        entities.push(stored("control_sibling", Some(SymbolType::Function)));
+        fused.push(control);
+        // The edge sibling, exactly at the window boundary: truncated away.
+        rank += 1;
+        let edge = candidate("edge_sibling", rank, 5, 5);
+        let edge_id = edge.id.clone();
+        entities.push(stored("edge_sibling", Some(SymbolType::Function)));
+        fused.push(edge);
+        // One more beyond the edge.
+        rank += 1;
+        let beyond = candidate("beyond_sibling", rank, 5, 5);
+        let beyond_id = beyond.id.clone();
+        entities.push(stored("beyond_sibling", Some(SymbolType::Function)));
+        fused.push(beyond);
+
+        let storage = WindowStorage {
+            data: dataset(&entities),
+            loads: std::sync::atomic::AtomicUsize::new(0),
+        };
         let selection = expand(fused, limit, &storage).expect("expansion");
-        // The candidates at and beyond the window edge are never considered,
-        // even though their leg ranks and symbol type qualify.
+        assert_eq!(selection.candidates.len(), limit);
+        assert_eq!(
+            selection
+                .candidates
+                .first()
+                .map(|candidate| candidate.id.clone()),
+            Some(anchor_id)
+        );
         assert!(
-            !selection.promoted.contains(&far_id),
+            selection.promoted.contains(&control_id),
+            "the in-window control sibling promotes"
+        );
+        assert!(
+            !selection.promoted.contains(&edge_id),
             "a sibling at the window edge is truncated away"
         );
         assert!(
             !selection.promoted.contains(&beyond_id),
             "a sibling beyond the window edge is truncated away"
         );
-        // Siblings inside the window still promote, proving the padding did
-        // not disable expansion itself.
-        assert_eq!(selection.promoted.len(), 2);
     }
 
     #[test]
