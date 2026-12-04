@@ -81,5 +81,10 @@
     "resolved_to_blind": 2,
     "both_wrong": 0,
     "notes": "No both-wrong cases: every final grade matches at least one arm. Draft-vs-final agreement 6/8 (75%); blind-vs-final 2/8. Two grades changed in the truth (getWorkflow 2->1; ValidationException added at 2); six finals confirmed existing draft grades."
+  },
+  "residual_draft_vs_final": {
+    "blind_to_final_exact_grade_deltas": 2,
+    "nature": "2<->3 grade adjustments (within-query uniformity for multi-site queries, per the documented grading policy)",
+    "note": "Final truth grades include sub-threshold uniformity adjustments beyond the itemized disagreement list; threshold agreement — the scored quantity — reconstructs exactly on all 10 fixtures."
   }
 }

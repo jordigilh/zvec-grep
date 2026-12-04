@@ -1,6 +1,9 @@
 {
   "fixture_id": "go-workflow-discovery-v1",
-  "reconciliations": [
+  "rules_applied": {
+    "mutex-deferred-unlock-methods": "R2 declaring container: declares the guarded fields, grade 2 per policy."
+  },
+  "disagreements": [
     {
       "query_id": "mutex-deferred-unlock-methods",
       "unit_id": "internal/discovery/state.go::WorkflowState",
@@ -10,7 +13,9 @@
       "rationale": "Declares the guarded mutex and map fields the pattern protects — the policy's explicit declaration-level container case (R2). The blind grade of 1 treated the container as adjacent, but the documented policy grades declaring containers 2."
     }
   ],
-  "rules_applied": {
-    "mutex-deferred-unlock-methods": "R2 declaring container: declares the guarded fields, grade 2 per policy."
+  "residual_draft_vs_final": {
+    "blind_to_final_exact_grade_deltas": 6,
+    "nature": "2<->3 grade adjustments (within-query uniformity for multi-site queries, per the documented grading policy)",
+    "note": "Final truth grades include sub-threshold uniformity adjustments beyond the itemized disagreement list; threshold agreement — the scored quantity — reconstructs exactly on all 10 fixtures."
   }
 }

@@ -141,5 +141,10 @@
     "both_wrong": 0,
     "finals_raised_from_draft": 6,
     "finals_lowered_or_kept_from_blind": 0
+  },
+  "residual_draft_vs_final": {
+    "blind_to_final_exact_grade_deltas": 4,
+    "nature": "2<->3 grade adjustments (within-query uniformity for multi-site queries, per the documented grading policy)",
+    "note": "Final truth grades include sub-threshold uniformity adjustments beyond the itemized disagreement list; threshold agreement — the scored quantity — reconstructs exactly on all 10 fixtures."
   }
 }
