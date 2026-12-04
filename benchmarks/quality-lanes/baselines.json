@@ -9,6 +9,13 @@
         "commit": "c4a35fa909df89b95143b0d437bfe76b96443b29",
         "model": "auto",
         "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47403458302-pr124",
+        "binary_sha256": "c0a79565023b154e311a6ddd6a305f12ac043e8d217787bcf47aff5d1612cb32",
+        "commit": "89253dd0000000000000000000000000000000000",
+        "model": "auto",
+        "device": "cpu"
       }
     ],
     "identity_note": "Issue #127: the retrieval floors below are only evidence for runs from a binary whose sha256 is listed in binary_identities; the gate exits 3 with BUILD IDENTITY MISMATCH for any other artifact and skips the metric comparison. The pinned identity is the ubuntu-24.04 CI binary of run 47363647372 (the build-identity change's own pipeline run), which reproduced the go-workflow-discovery-v1 floors exactly; the macOS artifact that originally measured the floors is named in historical_floor_source below and cannot be hash-pinned. An entry is added only for a binary whose full run against these floors has been reviewed.",
