@@ -14,17 +14,21 @@ The comparison is on ranked unit-id lists only — elapsed times, unmatched
 hit reports and metric aggregates are deliberately ignored, because parity
 is about the ranking the artifact produces.
 
-Exit codes: 0 when every shared query has an identical ranking; 1 when any
-query reorders, a query is missing from either side, or the fixtures do not
-match; 2 on usage/input errors.
+Exit codes: 0 when every query has an identical ranking; 1 when any query
+reorders, or a query present in both payloads is missing from one side
+(non-empty query sets only); 2 on usage/input errors: mismatched fixture ids,
+missing or malformed payload/query/hit fields, empty query sets on either
+side, duplicate query ids.
 
-Manual invocation (the two linkage modes in the tree):
+Manual invocation (toolchain-environment comparison; both builds currently
+link the crate-static ORT, since the ort crate is pinned to
+`download-binaries` and `load-dynamic`/`ORT_DYLIB_PATH` is not adopted):
 
   # build A: the default cargo build (ort crate download-binaries, static ORT)
   cargo build --manifest-path rust/Cargo.toml --release --locked -p zg
 
-  # build B: the native/CLT macOS build per rust/NATIVE_MACOS.md (or a
-  # system-ORT build via ORT_DYLIB_PATH where provisioned)
+  # build B: the native/CLT macOS build per rust/NATIVE_MACOS.md — a different
+  # toolchain environment, not a different ORT linkage
 
   # run one lane with each binary (unique work-root basenames; zg registers
   # workspaces by folder basename), then:
@@ -38,29 +42,66 @@ import sys
 from pathlib import Path
 from typing import Any
 
+EXIT_INPUT_ERROR = 2
+
+
+class InputError(Exception):
+    """A payload or invocation is unusable (exit 2, never ranking drift)."""
+
 
 def load_payload(path: Path) -> dict[str, Any]:
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise InputError(f"{path}: cannot read JSON payload: {error}") from error
     if not isinstance(payload, dict):
-        raise SystemExit(f"{path}: payload is not a JSON object")
+        raise InputError(f"{path}: payload is not a JSON object")
     return payload
+
+
+def _rankings_from_rows(rows: object, context: str) -> dict[str, list[str]]:
+    if not isinstance(rows, list):
+        raise InputError(f"{context}: queries is not a list")
+    rankings: dict[str, list[str]] = {}
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise InputError(f"{context}: query row [{index}] is not an object")
+        query_id = row.get("id")
+        if not isinstance(query_id, str) or not query_id:
+            raise InputError(f"{context}: query row [{index}] has no id")
+        if query_id in rankings:
+            raise InputError(f"{context}: duplicate query id {query_id!r}")
+        results = row.get("results")
+        if not isinstance(results, list):
+            raise InputError(
+                f"{context}: query {query_id!r} results is not a list"
+            )
+        units: list[str] = []
+        for hit_index, hit in enumerate(results):
+            if not isinstance(hit, dict) or not isinstance(hit.get("unit_id"), str):
+                raise InputError(
+                    f"{context}: query {query_id!r} hit [{hit_index}] has no "
+                    "unit_id"
+                )
+            units.append(hit["unit_id"])
+        rankings[query_id] = units
+    return rankings
 
 
 def query_rankings(payload: dict[str, Any]) -> dict[str, list[str]]:
     """Per-query ranked unit-id lists from a metrics or normalized-runs payload."""
-    per_query = payload.get("per_query")
-    if isinstance(per_query, list):
-        return {
-            row["id"]: [hit["unit_id"] for hit in row["results"]]
-            for row in per_query
-        }
+    if "per_query" in payload:
+        return _rankings_from_rows(payload["per_query"], "per_query")
     runs = payload.get("runs")
-    if isinstance(runs, list) and runs:
-        return {
-            row["id"]: [hit["unit_id"] for hit in row["results"]]
-            for row in runs[0].get("queries", [])
-        }
-    raise SystemExit("payload has neither per_query nor runs[0].queries")
+    if not isinstance(runs, list) or not runs:
+        raise InputError(
+            "payload has neither per_query nor a non-empty runs list"
+        )
+    if not isinstance(runs[0], dict):
+        raise InputError("runs[0] is not an object")
+    if "queries" not in runs[0]:
+        raise InputError("runs[0] has no queries")
+    return _rankings_from_rows(runs[0]["queries"], "runs[0].queries")
 
 
 def swapped_pairs(left: list[str], right: list[str]) -> list[tuple[str, str]]:
@@ -81,17 +122,41 @@ def main() -> int:
     parser.add_argument("right", type=Path, help="metrics.json from build B")
     args = parser.parse_args()
 
-    left_payload = load_payload(args.left)
-    right_payload = load_payload(args.right)
+    try:
+        left_payload = load_payload(args.left)
+        right_payload = load_payload(args.right)
 
-    left_fixture = left_payload.get("fixture_id")
-    right_fixture = right_payload.get("fixture_id")
-    if left_fixture != right_fixture:
+        left_fixture = left_payload.get("fixture_id")
+        right_fixture = right_payload.get("fixture_id")
+        if left_fixture != right_fixture:
+            print(
+                f"fixtures differ: {left_fixture!r} vs {right_fixture!r}",
+                file=sys.stderr,
+            )
+            return EXIT_INPUT_ERROR
+
+        left = query_rankings(left_payload)
+        right = query_rankings(right_payload)
+    except InputError as error:
+        print(f"INPUT ERROR: {error}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+
+    # A zero-query ranking is never a legitimate parity input: both-empty
+    # would otherwise report "identical" without comparing anything, and a
+    # one-sided empty set is a malformed run, not ranking drift.
+    if not left and not right:
         print(
-            f"fixtures differ: {left_fixture!r} vs {right_fixture!r}",
+            "INPUT ERROR: no queries to compare on either side",
             file=sys.stderr,
         )
-        return 2
+        return EXIT_INPUT_ERROR
+    if not left or not right:
+        print(
+            f"INPUT ERROR: one side has no queries (A={len(left)}, "
+            f"B={len(right)})",
+            file=sys.stderr,
+        )
+        return EXIT_INPUT_ERROR
 
     left_provenance = left_payload.get("provenance", {})
     right_provenance = right_payload.get("provenance", {})
@@ -103,8 +168,6 @@ def main() -> int:
                 f"{provenance.get('resolved_model')}"
             )
 
-    left = query_rankings(left_payload)
-    right = query_rankings(right_payload)
     if set(left) != set(right):
         print(
             f"query sets differ: only in A {sorted(set(left) - set(right))}, "

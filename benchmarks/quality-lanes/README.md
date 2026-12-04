@@ -146,8 +146,11 @@ gate), is an identity failure. A pin entry may also pin `model`,
 `model_backend` (the ORT provider/version the engine recorded, e.g.
 `onnx-cpu/ort-1.22.0`), `model_dtype` or `device`; each is enforced only when
 pinned, so a pin names exactly the artifact closure it asserts. On the Go
-lane the recorded `model` is `"auto"` unless `--model` was passed, and the
-multilanguage runner always runs `--model auto`. (The historical
+lane the recorded `model` is `"auto"` unless `--model` was passed; CI passes
+`--model auto` to the multilanguage runner explicitly. Note the runner's
+default when `--model` is omitted is `local/gte-modernbert-base`, which
+records that concrete model and would fail a `model: "auto"` pin — manual
+runs against such a pin must pass `--model auto` themselves. (The historical
 `normalized-runs.json` / `raw-runs.json` payloads keep their old
 `requested_device` key; only the metrics-payload provenance uses `device`.)
 A fixture entry may pin `resolved_model` to catch a lane that silently
@@ -177,16 +180,20 @@ corroborates the current pins.
 ## Rebuild parity (manual, issue #127 item 2)
 
 The experiment that quantifies same-commit rebuild drift: build the same
-checkout with the two ORT linkage modes in the tree, run one lane with each
-binary, and compare the ranked sets.
+checkout in two toolchain environments and compare the ranked sets. Both
+builds currently link the same crate-static ORT (the `ort` crate is pinned to
+`download-binaries`; `load-dynamic`/`ORT_DYLIB_PATH` is **not** adopted in
+this tree), so this is a toolchain-environment comparison, not a
+two-ORT-linkage comparison. The true two-linkage-mode measurement belongs to
+the follow-up CI parity job.
 
 ```bash
 # Build A: default cargo build (ort crate download-binaries, static ORT)
 cargo build --manifest-path rust/Cargo.toml --release --locked -p zg
 cp rust/target/release/zg /tmp/zg-a
 
-# Build B: the native/CLT macOS build per rust/NATIVE_MACOS.md (or a
-# system-ORT build via ORT_DYLIB_PATH where provisioned); copy to /tmp/zg-b
+# Build B: the native/CLT macOS build per rust/NATIVE_MACOS.md (a different
+# toolchain environment; copy to /tmp/zg-b)
 
 LANES=benchmarks/quality-lanes
 TMP=$(mktemp -d)

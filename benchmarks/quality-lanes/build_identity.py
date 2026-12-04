@@ -126,6 +126,21 @@ def identity_problems(
         )
         return problems
 
+    # Allowlist semantics: each entry names its own artifact closure, so a run
+    # passes when ONE same-hash entry has every field it pins matching. A
+    # sibling entry's different device/model pin must not reject the run.
+    # ``problems`` already holds malformed-pin findings (reported above), so
+    # this is a pass only when that list is empty — a broken baselines file
+    # still fails closed.
+    def complete_match(entry: dict) -> bool:
+        return all(
+            entry.get(key) is None or recorded.get(key) == entry.get(key)
+            for key in ENFORCED_KEYS
+        )
+
+    if any(complete_match(entry) for entry in matched):
+        return problems
+
     for entry in matched:
         label = entry.get("label", "unlabelled")
         for key in ENFORCED_KEYS:

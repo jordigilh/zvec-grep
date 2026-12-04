@@ -348,6 +348,51 @@ class IdentityProblemsUnitTest(unittest.TestCase):
             [],
         )
 
+    def test_same_hash_sibling_entries_do_not_require_both_devices(self) -> None:
+        # Allowlist semantics: one entry fully matching is enough. A cpu run
+        # must not be rejected by a metal sibling pin for the same binary.
+        pinned = {
+            "binary_identities": [
+                {"label": "cpu", "binary_sha256": PINNED_SHA, "device": "cpu"},
+                {"label": "metal", "binary_sha256": PINNED_SHA, "device": "metal"},
+            ]
+        }
+        self.assertEqual(
+            identity_problems(
+                pinned, {"binary_sha256": PINNED_SHA, "device": "cpu"}, "ctx"
+            ),
+            [],
+        )
+
+    def test_no_same_hash_entry_fully_matches_reports_every_entry(self) -> None:
+        pinned = {
+            "binary_identities": [
+                {"label": "cpu", "binary_sha256": PINNED_SHA, "device": "cpu"},
+                {"label": "metal", "binary_sha256": PINNED_SHA, "device": "metal"},
+            ]
+        }
+        problems = identity_problems(
+            pinned, {"binary_sha256": PINNED_SHA, "device": "webgpu"}, "ctx"
+        )
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(any("'cpu'" in p for p in problems))
+        self.assertTrue(any("'metal'" in p for p in problems))
+
+    def test_malformed_sibling_pin_still_fails_closed(self) -> None:
+        # A fully matching entry does not excuse a malformed pin in the same
+        # file: a broken baselines file stays an identity failure (exit 3).
+        pinned = {
+            "binary_identities": [
+                {"label": "broken"},
+                {"label": "ok", "binary_sha256": PINNED_SHA, "device": "cpu"},
+            ]
+        }
+        problems = identity_problems(
+            pinned, {"binary_sha256": PINNED_SHA, "device": "cpu"}, "ctx"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("binary_sha256", problems[0])
+
 
 class RecordedModelIdentityTest(unittest.TestCase):
     def write_manifest(self, model: object) -> pathlib.Path:
@@ -463,6 +508,65 @@ class CompareRankedSetsTest(GateCase):
         other["fixture_id"] = "other-fixture"
         completed = self.compare(self.payload({"q1": ["a.py::A"]}), other)
         self.assertEqual(completed.returncode, 2)
+
+    def test_unreadable_or_non_object_payload_exits_2(self) -> None:
+        invalid = self.root / "invalid.json"
+        invalid.write_text("{not json", encoding="utf-8")
+        completed = self.run_gate(
+            "compare_ranked_sets.py",
+            str(invalid),
+            str(self.write("right.json", self.payload({"q1": ["a.py::A"]}))),
+        )
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn("INPUT ERROR", completed.stderr)
+
+        not_object = self.write("array.json", [])
+        completed = self.run_gate(
+            "compare_ranked_sets.py",
+            str(not_object),
+            str(self.write("right.json", self.payload({"q1": ["a.py::A"]}))),
+        )
+        self.assertEqual(completed.returncode, 2)
+
+    def test_malformed_payload_shapes_exit_2(self) -> None:
+        good = self.payload({"q1": ["a.py::A"]})
+        shapes = {
+            "missing queries": {"fixture_id": FIXTURE, "runs": [{}]},
+            "empty runs": {"fixture_id": FIXTURE, "runs": []},
+            "non-object run": {"fixture_id": FIXTURE, "runs": [42]},
+            "per_query not a list": {"fixture_id": FIXTURE, "per_query": "x"},
+            "row not an object": {"fixture_id": FIXTURE, "per_query": [42]},
+            "duplicate query id": {
+                "fixture_id": FIXTURE,
+                "per_query": [
+                    {"id": "q1", "results": []},
+                    {"id": "q1", "results": []},
+                ],
+            },
+            "malformed hit": {
+                "fixture_id": FIXTURE,
+                "per_query": [{"id": "q1", "results": ["a.py::A"]}],
+            },
+            "hit without unit_id": {
+                "fixture_id": FIXTURE,
+                "per_query": [{"id": "q1", "results": [{"rank": 1}]}],
+            },
+        }
+        for name, bad in shapes.items():
+            with self.subTest(name=name):
+                completed = self.compare(bad, good)
+                self.assertEqual(completed.returncode, 2, completed.stderr)
+                self.assertIn("INPUT ERROR", completed.stderr)
+
+    def test_empty_query_sets_exit_2(self) -> None:
+        empty = self.payload({})
+        both_empty = self.compare(empty, self.payload({}, "e" * 64))
+        self.assertEqual(both_empty.returncode, 2)
+        self.assertIn("no queries to compare", both_empty.stderr)
+
+        one_side = self.compare(empty, self.payload({"q1": ["a.py::A"]}))
+        self.assertEqual(one_side.returncode, 2)
+        self.assertIn("one side has no queries", one_side.stderr)
 
 
 if __name__ == "__main__":
