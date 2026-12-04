@@ -18,7 +18,10 @@
             "ast_grep": {
               "set_precision": 0.6,
               "set_recall": 1.0,
-              "candidates": 10
+              "candidates": 10,
+              "match_count": 12,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -60,7 +63,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -102,7 +108,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -144,7 +153,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 3
+              "candidates": 3,
+              "match_count": 3,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -188,7 +200,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.6666666666666666,
-              "candidates": 2
+              "candidates": 2,
+              "match_count": 2,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -230,7 +245,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.6666666666666666,
-              "candidates": 2
+              "candidates": 2,
+              "match_count": 2,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -272,7 +290,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 4
+              "candidates": 4,
+              "match_count": 4,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -314,7 +335,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -356,7 +380,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -401,6 +428,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -444,6 +474,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -487,6 +520,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -530,6 +566,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -573,6 +612,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -616,6 +658,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -659,6 +704,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -702,6 +750,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -928,7 +979,10 @@
             "ast_grep": {
               "set_precision": 0.3333333333333333,
               "set_recall": 1.0,
-              "candidates": 6
+              "candidates": 6,
+              "match_count": 10,
+              "unmatched_count": 2,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -970,7 +1024,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 2,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -1012,7 +1069,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -1054,7 +1114,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -1098,7 +1161,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 4
+              "candidates": 4,
+              "match_count": 4,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -1140,7 +1206,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.5,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -1182,7 +1251,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.8,
-              "candidates": 4
+              "candidates": 4,
+              "match_count": 5,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -1224,7 +1296,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -1266,7 +1341,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.5,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -1311,6 +1389,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -1354,6 +1435,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -1397,6 +1481,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -1440,6 +1527,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -1483,6 +1573,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -1526,6 +1619,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -1569,6 +1665,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -1612,6 +1711,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -1838,7 +1940,10 @@
             "ast_grep": {
               "set_precision": 0.3333333333333333,
               "set_recall": 1.0,
-              "candidates": 6
+              "candidates": 6,
+              "match_count": 10,
+              "unmatched_count": 2,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -1880,7 +1985,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -1922,7 +2030,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -1964,7 +2075,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -2008,7 +2122,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 5
+              "candidates": 5,
+              "match_count": 7,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -2050,7 +2167,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 3
+              "candidates": 3,
+              "match_count": 4,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -2092,7 +2212,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.8,
-              "candidates": 4
+              "candidates": 4,
+              "match_count": 4,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -2134,7 +2257,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 6
+              "candidates": 6,
+              "match_count": 6,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -2176,7 +2302,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 2
+              "candidates": 2,
+              "match_count": 3,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -2221,6 +2350,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -2264,6 +2396,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -2307,6 +2442,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -2350,6 +2488,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -2393,6 +2534,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -2436,6 +2580,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -2479,6 +2626,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -2522,6 +2672,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -2748,7 +2901,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 6
+              "candidates": 6,
+              "match_count": 8,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -2790,7 +2946,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -2832,7 +2991,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -2874,7 +3036,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 5
+              "candidates": 5,
+              "match_count": 5,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -2918,7 +3083,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.5,
-              "candidates": 2
+              "candidates": 2,
+              "match_count": 2,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -2960,7 +3128,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.5,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -3002,7 +3173,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.8,
-              "candidates": 4
+              "candidates": 4,
+              "match_count": 4,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -3044,7 +3218,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 4
+              "candidates": 4,
+              "match_count": 6,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -3086,7 +3263,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 2
+              "candidates": 2,
+              "match_count": 2,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -3131,6 +3311,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -3174,6 +3357,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -3217,6 +3403,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -3260,6 +3449,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -3303,6 +3495,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -3346,6 +3541,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -3389,6 +3587,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -3432,6 +3633,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -3658,7 +3862,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 6
+              "candidates": 6,
+              "match_count": 10,
+              "unmatched_count": 2,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -3700,7 +3907,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -3742,7 +3952,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -3784,7 +3997,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -3828,7 +4044,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 5
+              "candidates": 5,
+              "match_count": 5,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -3870,7 +4089,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.5,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -3912,7 +4134,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 4
+              "candidates": 4,
+              "match_count": 4,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -3954,7 +4179,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 3
+              "candidates": 3,
+              "match_count": 5,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -3996,7 +4224,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.5,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -4041,6 +4272,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -4084,6 +4318,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -4127,6 +4364,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -4170,6 +4410,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -4213,6 +4456,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -4256,6 +4502,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -4299,6 +4548,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -4342,6 +4594,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -4568,7 +4823,10 @@
             "ast_grep": {
               "set_precision": 0.75,
               "set_recall": 1.0,
-              "candidates": 8
+              "candidates": 8,
+              "match_count": 10,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -4610,7 +4868,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -4652,7 +4913,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -4694,7 +4958,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 3
+              "candidates": 3,
+              "match_count": 3,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -4738,7 +5005,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.6666666666666666,
-              "candidates": 2
+              "candidates": 2,
+              "match_count": 2,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -4780,7 +5050,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.6666666666666666,
-              "candidates": 2
+              "candidates": 2,
+              "match_count": 2,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -4822,7 +5095,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 3
+              "candidates": 3,
+              "match_count": 4,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -4864,7 +5140,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -4906,7 +5185,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 5
+              "candidates": 5,
+              "match_count": 8,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -4951,6 +5233,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -4994,6 +5279,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -5037,6 +5325,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -5080,6 +5371,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -5123,6 +5417,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -5166,6 +5463,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -5209,6 +5509,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -5252,6 +5555,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -5478,7 +5784,10 @@
             "ast_grep": {
               "set_precision": 0.4,
               "set_recall": 1.0,
-              "candidates": 5
+              "candidates": 5,
+              "match_count": 10,
+              "unmatched_count": 2,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -5520,7 +5829,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -5562,7 +5874,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -5604,7 +5919,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -5648,7 +5966,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.5,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -5690,7 +6011,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.5,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -5732,7 +6056,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.75,
-              "candidates": 3
+              "candidates": 3,
+              "match_count": 4,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -5774,7 +6101,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 3
+              "candidates": 3,
+              "match_count": 3,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -5816,7 +6146,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.3333333333333333,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -5861,6 +6194,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -5904,6 +6240,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -5947,6 +6286,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -5990,6 +6332,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -6033,6 +6378,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -6076,6 +6424,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -6119,6 +6470,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -6162,6 +6516,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -6388,7 +6745,10 @@
             "ast_grep": {
               "set_precision": 0.6,
               "set_recall": 1.0,
-              "candidates": 5
+              "candidates": 5,
+              "match_count": 9,
+              "unmatched_count": 2,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -6430,7 +6790,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -6472,7 +6835,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -6514,7 +6880,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 2
+              "candidates": 2,
+              "match_count": 3,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -6558,7 +6927,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 9
+              "candidates": 9,
+              "match_count": 9,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -6600,7 +6972,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 4
+              "candidates": 4,
+              "match_count": 4,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -6642,7 +7017,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.75,
-              "candidates": 3
+              "candidates": 3,
+              "match_count": 4,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -6684,7 +7062,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 4
+              "candidates": 4,
+              "match_count": 4,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -6726,7 +7107,10 @@
             "ast_grep": {
               "set_precision": 0.5,
               "set_recall": 1.0,
-              "candidates": 2
+              "candidates": 2,
+              "match_count": 2,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -6771,6 +7155,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -6814,6 +7201,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -6857,6 +7247,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -6900,6 +7293,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -6943,6 +7339,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -6986,6 +7385,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -7029,6 +7431,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -7072,6 +7477,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -7298,7 +7706,10 @@
             "ast_grep": {
               "set_precision": 0.3333333333333333,
               "set_recall": 1.0,
-              "candidates": 6
+              "candidates": 6,
+              "match_count": 8,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -7340,7 +7751,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 2
+              "candidates": 2,
+              "match_count": 2,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -7382,7 +7796,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -7424,7 +7841,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -7468,7 +7888,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.5,
-              "candidates": 3
+              "candidates": 3,
+              "match_count": 3,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -7510,7 +7933,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.5,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -7552,7 +7978,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 3
+              "candidates": 3,
+              "match_count": 4,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -7594,7 +8023,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 4
+              "candidates": 4,
+              "match_count": 6,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -7636,7 +8068,10 @@
             "ast_grep": {
               "set_precision": 0.8333333333333334,
               "set_recall": 1.0,
-              "candidates": 6
+              "candidates": 6,
+              "match_count": 6,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -7681,6 +8116,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -7724,6 +8162,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -7767,6 +8208,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -7810,6 +8254,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -7853,6 +8300,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -7896,6 +8346,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -7939,6 +8392,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -7982,6 +8438,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -8208,7 +8667,10 @@
             "ast_grep": {
               "set_precision": 0.5,
               "set_recall": 1.0,
-              "candidates": 4
+              "candidates": 4,
+              "match_count": 7,
+              "unmatched_count": 1,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -8250,7 +8712,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.5,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -8292,7 +8757,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -8334,7 +8802,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 2
+              "candidates": 2,
+              "match_count": 3,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -8378,7 +8849,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.3333333333333333,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 1,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -8420,7 +8894,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.3333333333333333,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 2,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -8462,7 +8939,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.25,
-              "candidates": 1
+              "candidates": 1,
+              "match_count": 6,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -8504,7 +8984,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 0.5,
-              "candidates": 3
+              "candidates": 3,
+              "match_count": 3,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -8546,7 +9029,10 @@
             "ast_grep": {
               "set_precision": 1.0,
               "set_recall": 1.0,
-              "candidates": 3
+              "candidates": 3,
+              "match_count": 5,
+              "unmatched_count": 0,
+              "raw_match_count": null
             },
             "zvec": {
               "default": {
@@ -8591,6 +9077,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -8634,6 +9123,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -8677,6 +9169,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -8720,6 +9215,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -8763,6 +9261,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -8806,6 +9307,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -8849,6 +9353,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
@@ -8892,6 +9399,9 @@
               "set_precision": null,
               "set_recall": null,
               "candidates": null,
+              "match_count": null,
+              "unmatched_count": null,
+              "raw_match_count": null,
               "lane_gap": true
             },
             "zvec": {
