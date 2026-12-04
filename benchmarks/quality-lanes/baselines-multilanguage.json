@@ -133,7 +133,10 @@
         "recall@10": 0.7229166666666667,
         "precision@10": 0.275
       },
-      "fixture_snapshot_sha256": "94183663d9e5f81b753dde7c460428c2414c46867b936b5cc42f9827dab0827f"
+      "fixture_snapshot_sha256": "94183663d9e5f81b753dde7c460428c2414c46867b936b5cc42f9827dab0827f",
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q4",
+      "model_artifacts_sha256": "dc1987ef464a7833b539b99d4973e526d05d8c5463c58127e578ab1051a83304"
     },
     "python-workflow-discovery-v1": {
       "role": "tuning",
@@ -144,7 +147,10 @@
         "recall@10": 0.7672619047619047,
         "precision@10": 0.3125
       },
-      "fixture_snapshot_sha256": "0b77b06131e0a0e8ffbafa258c54e8900b7c32c2ea6f156ea75e8c6a181e076b"
+      "fixture_snapshot_sha256": "0b77b06131e0a0e8ffbafa258c54e8900b7c32c2ea6f156ea75e8c6a181e076b",
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q8",
+      "model_artifacts_sha256": "3ac7e28384cb6cdda3fc63a50ef94f79a52f01bf0d9f47882809d929a6b61323"
     },
     "rust-workflow-discovery-v1": {
       "role": "tuning",
@@ -155,7 +161,10 @@
         "recall@10": 0.7851190476190476,
         "precision@10": 0.325
       },
-      "fixture_snapshot_sha256": "eb8b41c271aa13160a1ba7ce63af7c8ea35461f3f1bfa8248a3845d19d44c98a"
+      "fixture_snapshot_sha256": "eb8b41c271aa13160a1ba7ce63af7c8ea35461f3f1bfa8248a3845d19d44c98a",
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q8",
+      "model_artifacts_sha256": "dc2265070374896bf53e767e4970c7acf0d2e1bd1d9d12791d6ec189f03ecde7"
     },
     "typescript-workflow-discovery-v1": {
       "role": "tuning",
@@ -166,7 +175,10 @@
         "recall@10": 0.7516369047619047,
         "precision@10": 0.3
       },
-      "fixture_snapshot_sha256": "152a5562e1fbc0a44f8e7143fa29b9559c6a1ad4a5b85c309a092bb9814b1057"
+      "fixture_snapshot_sha256": "152a5562e1fbc0a44f8e7143fa29b9559c6a1ad4a5b85c309a092bb9814b1057",
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q4",
+      "model_artifacts_sha256": "dc1987ef464a7833b539b99d4973e526d05d8c5463c58127e578ab1051a83304"
     },
     "java-workflow-discovery-v1": {
       "role": "tuning",
@@ -177,7 +189,10 @@
         "recall@10": 0.6422619047619047,
         "precision@10": 0.25
       },
-      "fixture_snapshot_sha256": "77ac5f8c10eeebeb3097158a166eeb729ddee0d6e5d8e880b59c151363f52c38"
+      "fixture_snapshot_sha256": "77ac5f8c10eeebeb3097158a166eeb729ddee0d6e5d8e880b59c151363f52c38",
+      "model_backend": "llama-cpp-cpu",
+      "model_dtype": "q8_0",
+      "model_artifacts_sha256": "7e970216f86b7663f918ac20fc50f9a673913fbcddfb982718c843612f0e17ae"
     },
     "python-inventory-audit-v1": {
       "role": "holdout",
@@ -205,7 +220,10 @@
           "precision@10": 0.225,
           "note": "minimum of the observed ubuntu runs; ndcg/precision from run 45443430349 (0.425967/0.225) and 45447304395 (0.429173). The mrr@10 of run 45447304395 was displayed as 0.479167 (6 decimals) but the measured quantum is 23/48 = 0.4791666666666667; the earlier pin stored the rounded-up display value, which sat 3.3e-7 above the quantum and failed any run landing exactly on it."
         }
-      }
+      },
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q8",
+      "model_artifacts_sha256": "3ac7e28384cb6cdda3fc63a50ef94f79a52f01bf0d9f47882809d929a6b61323"
     },
     "rust-inventory-audit-v1": {
       "role": "holdout",
@@ -232,7 +250,10 @@
           "recall@10": 0.664583,
           "precision@10": 0.25
         }
-      }
+      },
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q8",
+      "model_artifacts_sha256": "dc2265070374896bf53e767e4970c7acf0d2e1bd1d9d12791d6ec189f03ecde7"
     },
     "typescript-inventory-audit-v1": {
       "role": "holdout",
@@ -243,7 +264,10 @@
         "recall@10": 0.5854166666666667,
         "precision@10": 0.225
       },
-      "fixture_snapshot_sha256": "b61cb54625bc1a63ebcc557b9f41c3d895fa020021f562d57a741e1057da8887"
+      "fixture_snapshot_sha256": "b61cb54625bc1a63ebcc557b9f41c3d895fa020021f562d57a741e1057da8887",
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q4",
+      "model_artifacts_sha256": "dc1987ef464a7833b539b99d4973e526d05d8c5463c58127e578ab1051a83304"
     },
     "java-inventory-audit-v1": {
       "role": "holdout",
@@ -270,7 +294,10 @@
           "recall@10": 0.570833,
           "precision@10": 0.2125
         }
-      }
+      },
+      "model_backend": "llama-cpp-cpu",
+      "model_dtype": "q8_0",
+      "model_artifacts_sha256": "7e970216f86b7663f918ac20fc50f9a673913fbcddfb982718c843612f0e17ae"
     }
   }
 }

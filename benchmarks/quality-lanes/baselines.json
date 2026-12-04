@@ -182,7 +182,10 @@
             "fmt.Errorf"
           ]
         ]
-      }
+      },
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q4",
+      "model_artifacts_sha256": "dc1987ef464a7833b539b99d4973e526d05d8c5463c58127e578ab1051a83304"
     },
     "go-inventory-audit-v1": {
       "role": "holdout",
@@ -347,7 +350,10 @@
           ],
           [["internal/tools/select_asset.go", "authorizeAccess"], "errors.New"]
         ]
-      }
+      },
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q4",
+      "model_artifacts_sha256": "dc1987ef464a7833b539b99d4973e526d05d8c5463c58127e578ab1051a83304"
     }
   },
   "files": {
@@ -356,7 +362,7 @@
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "f46ecf347698435d27cd076f8e48f3da9e846ebb712c1363f8f9c82c4ffe0393",
+    "baselines-multilanguage.json": "5dd92ca2085c60f9a1d15472037543e36b66a66c1f3b22ff048dd5cf3db4dbda",
     "build_identity.py": "80743275b4331e3b8673068f9af3f7ad3beabceb37a80781f00a295453c3df1a",
     "check_baselines.py": "8de0f88f23f06bdd9f8206e61d9dd39dc92dd83daf2a3fb63608455582365916",
     "check_baselines_multilanguage.py": "1d0e407bca3baced31303a107ae4740b5fb9657193e55466d320999f5a852f03",
