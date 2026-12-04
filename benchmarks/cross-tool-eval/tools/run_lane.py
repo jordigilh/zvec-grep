@@ -54,9 +54,9 @@ def strip_volatile(obj):
     value so drift coverage is never silently narrowed.
     """
     if isinstance(obj, dict):
-        is_provenance = "provenance" in obj and isinstance(obj["provenance"], dict)
-        return {k: ({vk: "<<excluded>>" for vk in obj[k]}
-                    if (k == "provenance" and is_provenance)
+        return {k: ({vk: ("<<excluded>>" if vk in VOLATILE_PROVENANCE_KEYS else vv)
+                     for vk, vv in v.items()}
+                    if (k == "provenance" and isinstance(v, dict))
                     else strip_volatile(v))
                 for k, v in obj.items()}
     if isinstance(obj, list):
