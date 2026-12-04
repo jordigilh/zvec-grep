@@ -34,7 +34,11 @@ import json
 import sys
 from pathlib import Path
 
-from build_identity import identity_problems, print_identity_failure
+from build_identity import (
+    fixture_pin_problems,
+    identity_problems,
+    print_identity_failure,
+)
 
 RETRIEVAL_KEYS = ["ndcg@10", "mrr@10", "recall@10", "precision@10"]
 # Cross-platform inference drift, not a quality allowance. Only nDCG drifted
@@ -108,27 +112,19 @@ def main() -> int:
         # Build identity (issue #127): metric values are only evidence when
         # the binary that produced them is a pinned artifact. Checked before
         # the metric diff so the nDCG tolerance can never absorb an artifact
-        # swap; exits 3 with a distinct report. The graph lane is
-        # byte-reproducible and carries no binary pin, so it is unchanged.
+        # swap; exits 3 with a distinct report. Per-fixture pins
+        # (resolved_model, model_backend, model_dtype,
+        # model_artifacts_sha256) extend the closure to the resolved model
+        # and its files. The graph lane is byte-reproducible and carries no
+        # binary pin, so it is unchanged.
         problems = identity_problems(
             baselines.get("provenance"),
             results.get("provenance"),
             args.fixture,
         )
-        pinned_resolved_model = fixture.get("resolved_model")
-        if pinned_resolved_model is not None:
-            recorded = results.get("provenance")
-            recorded_resolved_model = (
-                recorded.get("resolved_model")
-                if isinstance(recorded, dict)
-                else None
-            )
-            if recorded_resolved_model != pinned_resolved_model:
-                problems.append(
-                    f"{args.fixture}: pinned resolved_model "
-                    f"{pinned_resolved_model!r}, but the run resolved "
-                    f"{recorded_resolved_model!r}"
-                )
+        problems += fixture_pin_problems(
+            fixture, results.get("provenance"), args.fixture
+        )
         if problems:
             print_identity_failure(problems, args.fixture)
             return IDENTITY_EXIT_CODE

@@ -51,7 +51,10 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build_identity import recorded_model_identity  # noqa: E402
+from build_identity import (  # noqa: E402
+    model_cache_identity,
+    recorded_model_identity,
+)
 from evaluate_semantic_search import evaluate  # noqa: E402
 from replay_normalization import ReplayError, copy_fixture_sources  # noqa: E402
 
@@ -466,6 +469,12 @@ def main() -> None:
         root / ".zvec-grep" / "manifest.json"
     )
     model_identity.pop("resolved_model", None)
+    # Item 3: the model files' digest from the run's model cache — the last
+    # piece of the closure (binary hash + ORT backend/version + dtype +
+    # model file hashes).
+    cache_identity = model_cache_identity(
+        model_cache, resolved_model(root)
+    )
 
     payload = {
         "schema": "quality-lane-multilanguage-metrics-v1",
@@ -479,6 +488,7 @@ def main() -> None:
             "model": args.model,
             "resolved_model": resolved_model(root),
             **model_identity,
+            **cache_identity,
             "device": "cpu",
             "result_limit": RESULT_LIMIT,
             "refresh_measured": "off",

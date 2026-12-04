@@ -31,7 +31,11 @@ import json
 import sys
 from pathlib import Path
 
-from build_identity import identity_problems, print_identity_failure
+from build_identity import (
+    fixture_pin_problems,
+    identity_problems,
+    print_identity_failure,
+)
 
 METRICS = ("ndcg@10", "mrr@10", "recall@10", "precision@10")
 # Cross-platform inference drift, not a quality allowance.
@@ -83,25 +87,16 @@ def main() -> int:
 
     # Build identity (issue #127): the floors are only evidence for runs from
     # a pinned artifact, so this check runs before any metric is compared and
-    # a mismatch is never absorbed by the nDCG tolerance. A per-fixture
-    # ``resolved_model`` pin (optional) also catches a lane that silently
-    # resolved a different embedding model than the one the floors measured.
+    # a mismatch is never absorbed by the nDCG tolerance. Per-fixture pins
+    # (resolved_model, model_backend, model_dtype, model_artifacts_sha256)
+    # also catch a lane that silently resolved a different embedding model,
+    # backend or model file set than the one the floors measured.
     problems = identity_problems(
         baselines.get("provenance"), payload.get("provenance"), args.fixture
     )
-    pinned_resolved_model = entry.get("resolved_model")
-    if pinned_resolved_model is not None:
-        recorded_resolved_model = (
-            payload.get("provenance", {}).get("resolved_model")
-            if isinstance(payload.get("provenance"), dict)
-            else None
-        )
-        if recorded_resolved_model != pinned_resolved_model:
-            problems.append(
-                f"{args.fixture}: pinned resolved_model "
-                f"{pinned_resolved_model!r}, but the run resolved "
-                f"{recorded_resolved_model!r}"
-            )
+    problems += fixture_pin_problems(
+        entry, payload.get("provenance"), args.fixture
+    )
     if problems:
         print_identity_failure(problems, args.fixture)
         return IDENTITY_EXIT_CODE

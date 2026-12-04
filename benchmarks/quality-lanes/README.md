@@ -156,13 +156,54 @@ runs against such a pin must pass `--model auto` themselves. (The historical
 A fixture entry may pin `resolved_model` to catch a lane that silently
 resolved a different embedding model than the one the floors measured.
 
+### Build fingerprint: the full artifact closure (issue #127 item 3)
+
+The runners record the complete closure a pin can name, in the metrics
+payload's `provenance`:
+
+- `binary_sha256` — the zg binary;
+- `model_backend` / `model_dtype` — the embedding runtime identity the
+  engine wrote into the index manifest (e.g. `onnx-cpu/ort-1.28.0`, which
+  embeds the ONNX Runtime version reported through the `zg-ort-version`
+  FFI path, or `llama-cpp-cpu`). These are read from `embeddings[0]` in the
+  manifest, where the engine serializes them; an earlier version of the
+  reader looked inside the `model` sub-dict and always recorded `None`;
+- `model_artifacts_sha256` and `model_artifacts` — the model **files**: a
+  digest over every non-hidden file of the run's model artifacts, computed
+  from the runner's `--model-cache` (`model_cache_identity`).
+
+`model_backend`, `model_dtype` and `model_artifacts_sha256` are **per-fixture
+pins**: they live in each fixture's baselines entry (beside `resolved_model`)
+and never in the shared `binary_identities` list, because one binary serves
+fixtures whose backends differ (`onnx-cpu` vs `llama-cpp-cpu`), whose dtypes
+differ (`q4` vs `q8`), and whose model files differ. A re-pin must therefore
+never copy these keys into a shared identity entry.
+
+The model-artifacts matcher identifies the run's model by the bare name
+split from `resolved_model`, matched case-insensitively as a substring of a
+cache directory's basename (at any depth — transformers models sit at
+`<owner>/<repo>/<revision>`) or of a flat cache-root file (the llama_cpp
+layout, `hf_Qwen_Qwen3-Embedding-0.6B-Q8_0.gguf`). Exactly one candidate
+yields the digest; zero or multiple candidates (a dev cache holding both
+MiniLM repos, or HuggingFace plus ModelScope fallback directories for one
+model) leave the key absent and record `model_artifacts_candidates` instead,
+so the miss is visible. Coverage is honest: transformers, mlx, model2vec and
+llama_cpp caches match; **bekko does not** (`bekko-256-int8` is not a
+substring of its `hotchpotch/bekko-static-embedding-v1` cache path) and no
+CI lane resolves it. A pinned `model_artifacts_sha256` whose recorded value
+is absent fails the pin — absence is a mismatch, not a pass.
+
 **Re-baselining a new artifact.** Cargo release builds are not byte-reproducible
 across environments, so any new binary — including a rebuilt one at the same
 commit — requires a reviewed change that adds its measured `binary_sha256` to
 `binary_identities` and re-measures any drifted floor. Run the lane, take the
 `binary_sha256` (and `resolved_model`) from the uploaded metrics artifact or
 the runner's summary line, and record them in the baselines file next to the
-re-measured numbers.
+re-measured numbers. The per-fixture closure keys (`model_backend`,
+`model_dtype`, `model_artifacts_sha256`) are re-pinned into each fixture's
+entry from the same artifacts — **never** into a shared `binary_identities`
+entry, where they would reject every fixture whose model differs from the
+one the entry pinned.
 
 ### Historical floor sources
 
@@ -177,15 +218,35 @@ release binary of the #75 re-pin (`57568fb9…`, commit `5eb89ade`);
 the pre-re-pin PR #67 ubuntu run (binary `07d02ece…`) and no longer
 corroborates the current pins.
 
-## Rebuild parity (manual, issue #127 item 2)
+## Rebuild parity (issue #127 item 2)
 
 The experiment that quantifies same-commit rebuild drift: build the same
-checkout in two toolchain environments and compare the ranked sets. Both
-builds currently link the same crate-static ORT (the `ort` crate is pinned to
-`download-binaries`; `load-dynamic`/`ORT_DYLIB_PATH` is **not** adopted in
-this tree), so this is a toolchain-environment comparison, not a
-two-ORT-linkage comparison. The true two-linkage-mode measurement belongs to
-the follow-up CI parity job.
+checkout with **two ONNX Runtime linkage modes** and compare the ranked
+sets. The `ort` crate stays pinned to `download-binaries` — `load-dynamic` /
+`ORT_DYLIB_PATH` is **not** adopted. The second linkage comes from ort-sys's
+system-library path: building with `ORT_LIB_PATH` (a directory containing
+`libonnxruntime`) and `ORT_PREFER_DYNAMIC_LINK=1` makes the same pinned
+crate link `-lonnxruntime` dynamically instead of the downloaded static
+archive. The dynamic library comes from the `onnxruntime==1.28.0` PyPI wheel
+— the same version number as the pyke static dist, from a different
+distribution channel.
+
+CI runs this on every retrieval-relevant change (the `rebuild parity
+(static vs dynamic ORT)` job in `.github/workflows/quality-lanes.yml`):
+it builds both modes, verifies with `verify_ort_linkage.py` that exactly one
+build dynamically links onnxruntime (so the job can never report a
+two-linkage comparison that measured one mode twice), checks both runs
+record the same ORT version (a version confound would conflate version
+drift with linkage drift), then compares the ranked sets of the
+`go-workflow-discovery-v1` lane with `compare_ranked_sets.py` and fails on
+any reorder.
+
+`compare_ranked_sets.py` exits 0 when every query ranks identically and 1
+when any query reorders (naming the swapped units and top-1 flips), so the
+parity number is bounded and machine-checkable. A manual toolchain-
+environment comparison (two builds that both link the crate-static ORT) is
+still possible and useful; it is a toolchain comparison, not a linkage
+comparison:
 
 ```bash
 # Build A: default cargo build (ort crate download-binaries, static ORT)
@@ -207,11 +268,34 @@ done
 python3 $LANES/compare_ranked_sets.py "$TMP/out-a/metrics.json" "$TMP/out-b/metrics.json"
 ```
 
-`compare_ranked_sets.py` exits 0 when every query ranks identically and 1
-when any query reorders (naming the swapped units and top-1 flips), so the
-parity number is bounded and machine-checkable. A CI job running both linkage
-modes on every change is tracked as follow-up work: the ubuntu-24.04 runners
-currently build only the crate-static ORT path.
+A manual two-linkage run mirrors the CI job:
+
+```bash
+# Build A (crate-static ORT)
+cargo build --manifest-path rust/Cargo.toml --release --locked -p zg
+
+# Build B (dynamic ORT): stage the wheel's library under a plain name
+python3 -m venv /tmp/ortvenv && /tmp/ortvenv/bin/pip install onnxruntime==1.28.0
+mkdir /tmp/ortlib
+ln -sf /tmp/ortvenv/lib/python3.12/site-packages/onnxruntime/capi/libonnxruntime.* /tmp/ortlib/
+ORT_LIB_PATH=/tmp/ortlib ORT_PREFER_DYNAMIC_LINK=1 \
+  CARGO_TARGET_DIR=../target-parity-dynamic \
+  cargo build --manifest-path rust/Cargo.toml --release --locked -p zg
+
+python3 $LANES/verify_ort_linkage.py rust/target/release/zg \
+  target-parity-dynamic/release/zg
+# then run one lane with each binary (unique work-root basenames; the
+# dynamic run needs the library directory on its loader path, e.g.
+# LD_LIBRARY_PATH=/tmp/ortlib on Linux) and compare the ranked sets.
+```
+
+On macOS the wheel's dylib has the versioned install name
+(`libonnxruntime.1.28.0.dylib`); the staging directory needs a
+`libonnxruntime.dylib` symlink for `-lonnxruntime` at build time and a
+`libonnxruntime.1.dylib` symlink resolvable at run time (the binary's
+rpath includes `@executable_path`). On Linux, stage `libonnxruntime.so`
+and `libonnxruntime.so.1` and export `LD_LIBRARY_PATH` for the dynamic
+run — no rpath is emitted.
 
 ## Running locally
 

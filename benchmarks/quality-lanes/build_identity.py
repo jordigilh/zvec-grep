@@ -28,12 +28,25 @@ without a recorded binary_sha256, is an identity failure — never a silent
 pass. Failures are reported distinctly from metric regressions (the caller
 prints a BUILD IDENTITY MISMATCH header and exits 3) so an artifact swap can
 never be absorbed by a metric tolerance.
+
+Per-fixture pins (``FIXTURE_PIN_KEYS``: ``resolved_model``,
+``model_backend``, ``model_dtype``, ``model_artifacts_sha256``) live in
+each fixture's own baselines entry, not in the shared identity list: one
+binary serves fixtures whose backends, dtypes and model files all differ,
+so those keys can never be pinned per binary. ``model_backend`` embeds
+the ONNX Runtime version/linkage via the engine's ``zg-ort-version``
+path; ``model_artifacts_sha256`` is the model file digest from
+``model_cache_identity`` — together with ``binary_sha256`` they name the
+full artifact closure a pin asserts.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import string
 import sys
+from pathlib import Path
 
 _HEX_DIGITS = frozenset(string.hexdigits.lower())
 
@@ -162,9 +175,14 @@ def recorded_model_identity(manifest_path) -> dict:
     Issue #127: a run's provenance must name the artifact closure that
     produced the metrics — the resolved model (the engine auto-selects when
     no explicit model is requested) plus the backend identity (e.g.
-    ``onnx-cpu/ort-1.22.0``) and dtype the engine recorded for the built
-    index. Absent fields stay absent; the gates only enforce what a pin
-    provides. ``manifest_path`` is the ``.zvec-grep/manifest.json`` file.
+    ``onnx-cpu/ort-1.22.0``, which embeds the ONNX Runtime version reported
+    via the ``zg-ort-version`` FFI path) and dtype the engine recorded for
+    the built index. The engine serializes ``backend``/``dtype`` as siblings
+    of ``model`` in ``embeddings[0]`` (workspace/manifest.rs round-trip
+    test); reading them from the ``model`` sub-dict is why earlier runs
+    recorded ``model_backend: None``. Absent fields stay absent; the gates
+    only enforce what a pin provides. ``manifest_path`` is the
+    ``.zvec-grep/manifest.json`` file.
     """
     try:
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -174,18 +192,154 @@ def recorded_model_identity(manifest_path) -> dict:
     first = embeddings[0] if isinstance(embeddings, list) and embeddings else {}
     if not isinstance(first, dict):
         return {}
-    model = first.get("model")
-    if not isinstance(model, dict):
-        return {}
     identity: dict = {}
-    name = model.get("name")
-    provider = model.get("provider")
-    if name:
-        identity["resolved_model"] = f"{provider}/{name}" if provider else name
+    model = first.get("model")
+    if isinstance(model, dict):
+        name = model.get("name")
+        provider = model.get("provider")
+        if name:
+            identity["resolved_model"] = f"{provider}/{name}" if provider else name
     for key in ("backend", "dtype"):
-        if model.get(key) is not None:
-            identity[f"model_{key}"] = model[key]
+        if first.get(key) is not None:
+            identity[f"model_{key}"] = first[key]
     return identity
+
+
+def _sha256_file(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def model_cache_identity(cache_dir, resolved_model: str | None) -> dict:
+    """The model artifact closure of a run, from its model cache.
+
+    Issue #127 item 3: a pin must name the model *files*, not only the model
+    name. The runner knows the model cache directory and the resolved model
+    (``provider/name``); the engine's cache layout is
+    ``<cache>/<owner>/<repo>/<revision>/`` for the download-based backends
+    (transformers, mlx, model2vec with dashed repos) and a flat
+    cache-root file for llama_cpp (``hf_Qwen_...gguf``). A **model-root
+    candidate** is any descendant directory at any depth whose own basename
+    contains the bare model name case-insensitively, plus any non-hidden
+    regular file whose filename contains it; a candidate's digest is the
+    union of all non-hidden files beneath it (the transformers ``onnx/``
+    subdirectory folds into its model root). Auxiliary state (completion
+    markers, lock directories, owner files) is dot-prefixed and never
+    hashed.
+
+    Exactly one candidate → ``model_artifacts_sha256`` (its digest) plus the
+    per-file ``model_artifacts`` list. Zero or multiple candidates (a dev
+    cache holding two MiniLM repos, or HF plus ModelScope fallback dirs for
+    one model) → the key stays absent and ``model_artifacts_candidates``
+    records what was found, so the miss is visible instead of guessed. The
+    gates only enforce what a pin provides.
+
+    Not covered: backends whose cache path does not contain the bare model
+    name (bekko's ``hotchpotch/bekko-static-embedding-v1``); no CI lane
+    resolves them.
+    """
+    identity: dict = {}
+    cache = Path(cache_dir)
+    if not resolved_model or not cache.is_dir():
+        return identity
+    bare_name = resolved_model.split("/", 1)[-1].lower()
+    if not bare_name:
+        return identity
+
+    candidate_dirs: list[Path] = []
+    candidate_files: list[Path] = []
+    for directory, dirnames, filenames in os.walk(cache):
+        dirnames[:] = [name for name in dirnames if not name.startswith(".")]
+        for name in dirnames:
+            if bare_name in name.lower():
+                candidate_dirs.append(Path(directory) / name)
+        for name in filenames:
+            if name.startswith("."):
+                continue
+            if bare_name in name.lower():
+                candidate_files.append(Path(directory) / name)
+
+    # A directory candidate subsumes any file candidate beneath it (the
+    # transformers layout: the repo directory contains every artifact).
+    file_candidates = [
+        path for path in candidate_files
+        if not any(directory == path or directory in path.parents
+                   for directory in candidate_dirs)
+    ]
+    candidates = sorted(
+        [(str(path.relative_to(cache)), "dir") for path in candidate_dirs]
+        + [(str(path.relative_to(cache)), "file") for path in file_candidates]
+    )
+    identity["model_artifacts_candidates"] = [
+        {"path": path, "kind": kind} for path, kind in candidates
+    ]
+    if len(candidates) != 1:
+        return identity
+
+    root = cache / candidates[0][0]
+    if candidates[0][1] == "dir":
+        files = sorted(
+            path for path in root.rglob("*")
+            if path.is_file() and not path.name.startswith(".")
+        )
+        artifacts = [
+            {
+                "path": str(path.relative_to(root)),
+                "sha256": _sha256_file(path),
+                "bytes": path.stat().st_size,
+            }
+            for path in files
+        ]
+    else:
+        # A flat cache-root file (llama_cpp layout): it is its own artifact.
+        artifacts = [
+            {
+                "path": root.name,
+                "sha256": _sha256_file(root),
+                "bytes": root.stat().st_size,
+            }
+        ]
+    combined = hashlib.sha256(
+        json.dumps(artifacts, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    identity["model_artifacts_sha256"] = combined
+    identity["model_artifacts"] = artifacts
+    return identity
+
+
+# Per-fixture provenance keys a fixture entry may pin. Each is enforced only
+# when the fixture entry provides it, mirroring the historical
+# ``resolved_model`` pin: these keys vary per fixture under one binary (the
+# multilanguage lane resolves onnx-cpu and llama-cpp backends, q4 and q8
+# dtypes, four different model file sets from one ubuntu binary), so they
+# cannot live in the shared per-binary ``binary_identities`` allowlist.
+FIXTURE_PIN_KEYS = ("resolved_model", "model_backend", "model_dtype",
+                    "model_artifacts_sha256")
+
+
+def fixture_pin_problems(entry: object, recorded: object, context: str) -> list[str]:
+    """Identity problems for the per-fixture pins of one lane result.
+
+    ``entry`` is the fixture's block in the baselines file; ``recorded`` is
+    the results payload's ``provenance`` object. Every key the entry pins
+    must match the run's recorded value; a mismatch is an identity failure
+    (the caller exits 3), never a metric regression. Keys the entry does not
+    pin are provenance only.
+    """
+    problems: list[str] = []
+    if not isinstance(entry, dict):
+        return problems
+    for key in FIXTURE_PIN_KEYS:
+        expected = entry.get(key)
+        if expected is None:
+            continue
+        actual = recorded.get(key) if isinstance(recorded, dict) else None
+        if actual != expected:
+            problems.append(
+                f"{context}: pinned {key} {expected!r}, but the run "
+                f"recorded {actual!r}"
+            )
+    return problems
 
 
 def print_identity_failure(problems: list[str], fixture: str) -> None:
