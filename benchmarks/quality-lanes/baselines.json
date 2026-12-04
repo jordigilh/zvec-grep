@@ -11,9 +11,9 @@
         "device": "cpu"
       },
       {
-        "label": "ubuntu-24.04-ci-47403458302-pr124",
-        "binary_sha256": "c0a79565023b154e311a6ddd6a305f12ac043e8d217787bcf47aff5d1612cb32",
-        "commit": "89253dd0000000000000000000000000000000000",
+        "label": "ubuntu-24.04-ci-47441764320-pr124",
+        "binary_sha256": "6bb6f5fb633e9e4fb268a87053fafc1ca97b47f8334de12c1800623c849f9496",
+        "commit": "59a47b36be272b8362b450731998a693b0e1af64",
         "model": "auto",
         "device": "cpu"
       }
@@ -369,7 +369,7 @@
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "5dd92ca2085c60f9a1d15472037543e36b66a66c1f3b22ff048dd5cf3db4dbda",
+    "baselines-multilanguage.json": "ec5abb12186454c26c97ac50c2f62b33dea74348a856a2f5d1b9267474e9eeea",
     "build_identity.py": "ee0e7ec6ff4de1b1b13e6571dde4be336536bcc54f36e2854f6c913c125498c9",
     "check_baselines.py": "8de0f88f23f06bdd9f8206e61d9dd39dc92dd83daf2a3fb63608455582365916",
     "check_baselines_multilanguage.py": "1d0e407bca3baced31303a107ae4740b5fb9657193e55466d320999f5a852f03",
