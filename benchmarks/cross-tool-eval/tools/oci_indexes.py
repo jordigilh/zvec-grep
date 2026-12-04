@@ -197,6 +197,11 @@ def main():
                         if m.name.startswith(("/", "..")) or "/../" in m.name:
                             sys.exit(f"frozen-index tar for {fx}-{cfg_name} has "
                                      f"unsafe member {m.name!r}")
+                        if (m.issym() or m.islnk()) and (
+                                m.linkname.startswith(("/", ".."))
+                                or "/../" in m.linkname):
+                            sys.exit(f"frozen-index tar for {fx}-{cfg_name} has "
+                                     f"unsafe link member {m.name!r} -> {m.linkname!r}")
                 run(["tar", "-xf", str(tar), "-C", str(target)])
                 tar.unlink()
                 idx = target / ".zvec-grep"
