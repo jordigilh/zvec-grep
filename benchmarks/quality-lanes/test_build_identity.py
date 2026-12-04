@@ -393,14 +393,27 @@ class RecordedModelIdentityTest(unittest.TestCase):
                 recorded_model_identity(self.write_manifest(model)), {}
             )
 
-    def test_enforced_keys_are_what_runners_record(self) -> None:
-        # The gates enforce ENFORCED_KEYS against the provenance the runners
-        # write; a key the runners never record could never match a pin.
-        from build_identity import ENFORCED_KEYS
+    def test_runners_record_the_keys_pins_can_enforce(self) -> None:
+        # Parse the provenance dicts the two runners actually assemble from
+        # their sources, so a runner regression (e.g. recording
+        # requested_device again, or dropping the manifest identity spread)
+        # fails here instead of first failing a pinned CI lane.
+        import re
 
-        recorded = {"model", "resolved_model", "model_backend", "model_dtype",
-                    "device"}
-        self.assertTrue(set(ENFORCED_KEYS) <= recorded)
+        go = (HERE / "run_qeval.py").read_text(encoding="utf-8")
+        go_block = re.search(r"provenance = \{(.*?)\n    \}", go, re.DOTALL)
+        self.assertIsNotNone(go_block)
+        self.assertIn('"model": args.model or "auto"', go_block.group(1))
+        self.assertIn('"device": args.device', go_block.group(1))
+        self.assertIn("**recorded_model_identity(", go_block.group(1))
+
+        multi = (HERE / "run_qeval_multilanguage.py").read_text(encoding="utf-8")
+        multi_block = re.search(r'"provenance": \{(.*?)\n        \}', multi, re.DOTALL)
+        self.assertIsNotNone(multi_block)
+        self.assertIn('"model": args.model', multi_block.group(1))
+        self.assertIn('"resolved_model": resolved_model(root)', multi_block.group(1))
+        self.assertIn('"device": "cpu"', multi_block.group(1))
+        self.assertIn("**model_identity,", multi_block.group(1))
 
 
 class CompareRankedSetsTest(GateCase):

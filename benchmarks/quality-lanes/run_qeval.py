@@ -202,7 +202,7 @@ def main() -> None:
         "binary_sha256": binary_sha256,
         "checkout_commit": _git(checkout, "rev-parse", "HEAD"),
         "checkout_branch": _git(checkout, "rev-parse", "--abbrev-ref", "HEAD"),
-        "model": args.model,
+        "model": args.model or "auto",
         "device": args.device,
         **recorded_model_identity(root / ".zvec-grep" / "manifest.json"),
     }

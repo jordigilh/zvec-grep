@@ -145,9 +145,13 @@ results payload without a recorded `binary_sha256` (a runner older than this
 gate), is an identity failure. A pin entry may also pin `model`,
 `model_backend` (the ORT provider/version the engine recorded, e.g.
 `onnx-cpu/ort-1.22.0`), `model_dtype` or `device`; each is enforced only when
-pinned, so a pin names exactly the artifact closure it asserts. A fixture
-entry may pin `resolved_model` to catch a lane that silently resolved a
-different embedding model than the one the floors measured.
+pinned, so a pin names exactly the artifact closure it asserts. On the Go
+lane the recorded `model` is `"auto"` unless `--model` was passed, and the
+multilanguage runner always runs `--model auto`. (The historical
+`normalized-runs.json` / `raw-runs.json` payloads keep their old
+`requested_device` key; only the metrics-payload provenance uses `device`.)
+A fixture entry may pin `resolved_model` to catch a lane that silently
+resolved a different embedding model than the one the floors measured.
 
 **Re-baselining a new artifact.** Cargo release builds are not byte-reproducible
 across environments, so any new binary — including a rebuilt one at the same

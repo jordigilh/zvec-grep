@@ -155,8 +155,8 @@ def recorded_model_identity(manifest_path) -> dict:
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    embeddings = payload.get("embeddings") or []
-    first = embeddings[0] if embeddings else {}
+    embeddings = payload.get("embeddings")
+    first = embeddings[0] if isinstance(embeddings, list) and embeddings else {}
     if not isinstance(first, dict):
         return {}
     model = first.get("model")

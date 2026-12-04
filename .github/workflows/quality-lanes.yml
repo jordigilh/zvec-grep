@@ -253,7 +253,12 @@ jobs:
             gate_rc=$?
             set -e
             if [ "$gate_rc" -ne 0 ]; then
-              lane_status=$gate_rc
+              # Identity (3) dominates a metric regression (1): when any
+              # fixture ran from an unpinned artifact, "metrics were not
+              # compared" is the job's result.
+              if [ "$gate_rc" -eq 3 ] || [ "$lane_status" -eq 0 ]; then
+                lane_status=$gate_rc
+              fi
               if [ "$gate_rc" -eq 3 ]; then
                 echo "### BUILD IDENTITY MISMATCH on $fixture (unpinned artifact; metrics not compared)" >> "$GITHUB_STEP_SUMMARY"
               fi
