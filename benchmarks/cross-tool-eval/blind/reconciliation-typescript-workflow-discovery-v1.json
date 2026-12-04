@@ -95,5 +95,12 @@
       "final": 1,
       "rationale": "R3: the query is the quoted literal \"recommended\" (quotes included); the only span containing it is lookupDiscoveredParameters at workflows.ts:62 (grade 3, agreed). workflows.ts:5 declares the field name 'recommended' without quotes — a same-word, different-concept occurrence, incidental like the like-named field occurrences graded 1 under regex-context-key. Final 1; both draft (0) and blind (2) wrong, flagged."
     }
-  ]
+  ],
+  "residual_draft_vs_final": {
+    "reconstruction_exact": 93.9,
+    "committed_exact": 93.6,
+    "reconstruction_kappa": 0.92,
+    "committed_kappa": 0.917,
+    "note": "The reconciliation arbiter applied sub-threshold grade adjustments (edits not crossing the grade>=2 threshold) beyond the itemized disagreement list above; they are not separately recoverable post-hoc. Threshold agreement — the scored quantity — reconstructs exactly; exact agreement and kappa differ by the amounts shown. Final truth grades are unaffected (they are the adjudicated source)."
+  }
 }

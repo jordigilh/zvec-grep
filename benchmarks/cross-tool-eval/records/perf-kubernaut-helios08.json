@@ -71,5 +71,12 @@
     "rss_mb": 1353,
     "files": 5851
   },
-  "freshness_scan_s": 1.62
+  "freshness_scan_s": 1.62,
+  "corpus": {
+    "repo": "kubernaut @ 29d706d",
+    "total_files": 6036,
+    "go_files": 3524,
+    "source_mb": 139,
+    "note": "after removing built binaries (bin/ 258MB)"
+  }
 }

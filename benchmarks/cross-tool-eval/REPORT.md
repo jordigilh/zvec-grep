@@ -126,7 +126,7 @@ same measurements ran against a real mid-size repository (kubernaut:
 
 | Measurement | 10-file fixtures | kubernaut (6k files) |
 |---|---|---|
-| ast-grep per query | 12–20ms | **1.13–1.21s** (3 reps, median 1.15s) |
+| ast-grep per query | 12–20ms | **1.15s median** (3 reps of one representative query: 1.13/1.15/1.21s; per-query spread across the 9 expressions: 0.78–2.03s) |
 | zvec direct-mode query | 1.0–1.1s | 1.19–1.24s (model reload dominates) |
 | zvec server-mode query | — | **0.45–0.56s** after 1.97s first query |
 | zvec index build (potion) | 1.7s | **106.6s**, 1.35GB RSS, 5,851 files |

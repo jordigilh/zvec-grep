@@ -98,5 +98,12 @@
     "final_matches_draft": 5,
     "final_matches_blind": 0,
     "both_wrong": 1
+  },
+  "residual_draft_vs_final": {
+    "reconstruction_exact": 95.5,
+    "committed_exact": 94.7,
+    "reconstruction_kappa": 0.89,
+    "committed_kappa": 0.89,
+    "note": "The reconciliation arbiter applied sub-threshold grade adjustments (edits not crossing the grade>=2 threshold) beyond the itemized disagreement list above; they are not separately recoverable post-hoc. Threshold agreement — the scored quantity — reconstructs exactly; exact agreement and kappa differ by the amounts shown. Final truth grades are unaffected (they are the adjudicated source)."
   }
 }
