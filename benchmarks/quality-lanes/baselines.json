@@ -356,7 +356,7 @@
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "5ec938100d6986b839baaf636712f72be0453a29bec56cd90be30370c093bf9c",
+    "baselines-multilanguage.json": "f46ecf347698435d27cd076f8e48f3da9e846ebb712c1363f8f9c82c4ffe0393",
     "build_identity.py": "36190570e4ba4d6e08353d743316ec50902eeac37cd592fb39dbe924b2a5f062",
     "check_baselines.py": "e8cfe58aaddb28070a3afe2281f0c14509b705dc2dd2170655619fa5f8853eb5",
     "check_baselines_multilanguage.py": "c636243a25ea75724593c0bea172feff123c3cc5e66b5fb4a6ce636561baf3c0",
