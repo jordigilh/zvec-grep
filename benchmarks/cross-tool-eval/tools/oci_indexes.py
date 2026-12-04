@@ -138,41 +138,41 @@ def main():
             existing = {}
         manifest = dict(existing)
         combined = json.loads((EVAL / "arms" / "zvec.json").read_text())
+        pushed_unrecorded = []
         try:
             for fx in args.fixtures:
                 arms = {k: v for k, v in combined.items() if k != "fixtures"}
                 arms.update(combined["fixtures"][fx])
-            pushed_unrecorded = []
-            for cfg_name in args.configs:
-                cfg = arms["model_configs"][cfg_name]
-                with tempfile.TemporaryDirectory(prefix="oci-idx-") as tmp:
-                    work = Path(tmp) / "w"
-                    work.mkdir()
-                    ws_name = f"oci-{fx[:12]}-{cfg_name}-{Path(tmp).name}"
-                    try:
-                        idx = build_index(zg, fx, cfg_name, cfg, model_cache, work,
-                                          ws_name)
-                        tar = Path(tmp) / "index.tar"
-                        run(["tar", "-cf", str(tar), "-C", str(work), ".zvec-grep"])
-                        sha = hashlib.sha256(tar.read_bytes()).hexdigest()
-                        anno = json.dumps({"fixture": fx, "model_config": cfg_name,
-                                           "model": cfg["model"],
-                                           "zg_commit": tag,
-                                           "index_sha256": sha})
-                        repo = repo_for(args.registry, fx, cfg_name)
-                        # oras validates relative layer paths against its cwd
-                        run([args.oras, "push", f"{repo}:{tag}", "index.tar",
-                             "--annotation",
-                             f"org.opencontainers.image.description={anno}"],
-                            cwd=tmp)
-                        manifest[f"{fx}-{cfg_name}"] = {"repo": repo, "tag": tag,
-                                                         "index_sha256": sha}
-                        pushed_unrecorded.append(f"{fx}-{cfg_name}")
-                        print(f"pushed {repo}:{tag} ({sha[:12]})")
-                    finally:
-                        # never leak a workspace registration for a temp root
-                        subprocess.run([zg, "--index", "--drop", "--yes", "--mode", "direct"],
-                                       cwd=work, capture_output=True)
+                for cfg_name in args.configs:
+                    cfg = arms["model_configs"][cfg_name]
+                    with tempfile.TemporaryDirectory(prefix="oci-idx-") as tmp:
+                        work = Path(tmp) / "w"
+                        work.mkdir()
+                        ws_name = f"oci-{fx[:12]}-{cfg_name}-{Path(tmp).name}"
+                        try:
+                            idx = build_index(zg, fx, cfg_name, cfg, model_cache, work,
+                                              ws_name)
+                            tar = Path(tmp) / "index.tar"
+                            run(["tar", "-cf", str(tar), "-C", str(work), ".zvec-grep"])
+                            sha = hashlib.sha256(tar.read_bytes()).hexdigest()
+                            anno = json.dumps({"fixture": fx, "model_config": cfg_name,
+                                               "model": cfg["model"],
+                                               "zg_commit": tag,
+                                               "index_sha256": sha})
+                            repo = repo_for(args.registry, fx, cfg_name)
+                            # oras validates relative layer paths against its cwd
+                            run([args.oras, "push", f"{repo}:{tag}", "index.tar",
+                                 "--annotation",
+                                 f"org.opencontainers.image.description={anno}"],
+                                cwd=tmp)
+                            manifest[f"{fx}-{cfg_name}"] = {"repo": repo, "tag": tag,
+                                                             "index_sha256": sha}
+                            pushed_unrecorded.append(f"{fx}-{cfg_name}")
+                            print(f"pushed {repo}:{tag} ({sha[:12]})")
+                        finally:
+                            # never leak a workspace registration for a temp root
+                            subprocess.run([zg, "--index", "--drop", "--yes", "--mode", "direct"],
+                                           cwd=work, capture_output=True)
             (EVAL / "records" / "oci-index-manifest.json").write_text(
                 json.dumps({"registry": args.registry, "tag": tag,
                             "artifacts": manifest}, indent=2) + "\n")

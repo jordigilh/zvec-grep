@@ -4,7 +4,9 @@ Scope: 10 fixtures × (9 cross-tool queries + 8 semantic queries), adjudicated
 qrels (blind grader + reconciliation; κ 0.788–0.966), pooled candidates,
 grade≥2 threshold, binary-gain nDCG. Metrics are like-for-like and never
 mixed in one cell: ast-grep is an unordered set (SetP/SetR); zvec-grep is a
-ranker (P@10/R@10/MRR/nDCG@10) plus an exhaustive set view (SetP/SetR at
+ranker on hybrid queries (P@10/R@10/MRR/nDCG@10; ranked metrics are null
+for rg-mode — scan order is not a relevance ranking) plus an exhaustive
+set view (SetP/SetR at
 limit = manifest unit count — the set view therefore reflects zvec's
 inability to produce a bounded set, and SetP ≈ graded/universe is an
 artifact of that mode, not a retrieval defect).
@@ -88,7 +90,7 @@ embedding model.
 The tools do not compete head-to-head on most of this corpus: ast-grep is
 the precision instrument for expressible structural and identifier
 queries; zvec-grep is the only option for semantic queries and provides
-ranking everywhere. Where they do compete — exact text and identifier
+ranking on hybrid queries. Where they do compete — exact text and identifier
 lookup — recall is equivalent and the difference is precision shape
 (exact-identifier matching vs substring text). zvec-grep's structural and
 semantic quality is model-dependent enough that any zvec-grep quality

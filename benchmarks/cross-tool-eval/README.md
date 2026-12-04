@@ -50,7 +50,9 @@ Layout:
   (categories `(a)` exact-text/regex and `(b)` structural pattern) with
   draft source-authored judgments. `judgment_status: "draft"` until M2
   adjudication; qrels are produced from these after pooling + blind audit.
-- `arms/` — per-arm idiom expressions, one file per fixture per arm.
+- `arms/` — combined per-arm files (`astgrep.json`, `zvec.json`) with
+  shared pins and per-fixture sections; `expressible: false` entries are
+  lane gaps, per the standard.
   Arm files record, per query id, whether the query is expressible in that
   arm (`expressible: false` entries are lane gaps, per the standard).
 - `tools/` — the ast-grep→unit-ID normalizer and pooled candidate collection.
