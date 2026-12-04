@@ -772,30 +772,31 @@ mod tests {
     #[test]
     fn displacement_follows_the_qualifying_sibling_count() {
         // One qualifying sibling (cap 2): exactly one head-tail slot is
-        // displaced, and a sibling-material head hit stays inside the head.
+        // displaced, and the sibling-material hit at the bottom of the head
+        // keeps the last head slot.
         let limit = 15;
         let head = promotion_head(limit);
         let anchor = candidate("anchor", 1, 1, 1);
         let mut fused = vec![anchor];
         let mut entities = vec![stored("anchor", Some(SymbolType::Function))];
         let mut rank = 1;
-        // Ranks 2..=8: droppable classes.
-        while fused.len() < 8 {
+        // Ranks 2..=9: droppable classes.
+        while fused.len() < 9 {
             rank += 1;
             let name = format!("class{rank}");
             entities.push(stored(&name, Some(SymbolType::Class)));
             fused.push(class_candidate(&name, rank));
         }
-        // Rank 9: a sibling-material function — must stay inside the head.
-        let strong = candidate("strong_head_tail", 9, 9, 9);
+        // Rank 10: a sibling-material function at the bottom of the head —
+        // the displacement walk reaches it first, so only the
+        // sibling-material guard can keep it in place.
+        let strong = candidate("strong_head_tail", 10, 10, 10);
         let strong_id = strong.id.clone();
         entities.push(stored("strong_head_tail", Some(SymbolType::Function)));
         fused.push(strong);
-        // Rank 10: a droppable class.
-        entities.push(stored("class10", Some(SymbolType::Class)));
-        fused.push(class_candidate("class10", 10));
         // Rank 11: the single qualifying sibling.
         let sibling = candidate("lone_sibling", 11, 11, 11);
+        let sibling_id = sibling.id.clone();
         entities.push(stored("lone_sibling", Some(SymbolType::Function)));
         fused.push(sibling);
         // Fill the rest of the cut with classes.
@@ -810,19 +811,42 @@ mod tests {
             loads: std::sync::atomic::AtomicUsize::new(0),
         };
         let selection = expand(fused, limit, &storage).expect("expansion");
-        let positions = selection
+        // Exact head-tail layout under one qualifying sibling: the sibling
+        // takes the first displaced slot, the sibling-material head hit keeps
+        // the last head slot, and the droppable class slides behind the head.
+        let ids = selection
             .candidates
             .iter()
             .map(|candidate| candidate.id.clone())
             .collect::<Vec<_>>();
-        let strong_position = positions
-            .iter()
-            .position(|id| id == &strong_id)
-            .expect("strong head-tail hit emitted");
-        assert!(
-            strong_position < head,
-            "a sibling-material head hit stays inside the head (position {})",
-            strong_position + 1
+        let position = |id: &crate::domain::EntityId| {
+            ids.iter()
+                .position(|candidate| candidate == id)
+                .expect("emitted")
+        };
+        assert_eq!(
+            position(&strong_id),
+            head - 1,
+            "the sibling-material head hit keeps the last head slot"
+        );
+        assert_eq!(
+            position(&sibling_id),
+            head - 2,
+            "the lone sibling takes the first displaced slot"
+        );
+        let slid = storage
+            .data
+            .entities
+            .get(&ids[head])
+            .and_then(|stored| stored.entity.metadata.as_ref())
+            .and_then(|metadata| match metadata {
+                EntityMetadata::Code(code) => code.symbol_name.as_deref(),
+                EntityMetadata::Markdown(_) => None,
+            });
+        assert_eq!(
+            slid,
+            Some("class9"),
+            "the droppable class slides behind the head"
         );
         assert_eq!(selection.promoted.len(), 1);
         assert_eq!(selection.candidates.len(), limit);
