@@ -684,9 +684,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "internal/inventory/filters.go::FiltersFromSignal"
-            ],
+            "units": ["internal/inventory/filters.go::FiltersFromSignal"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -1208,27 +1206,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "internal/permissions/enforcer.go::AccessDenied.Error"
-            ],
+            "units": ["internal/permissions/enforcer.go::AccessDenied.Error"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "internal/permissions/enforcer.go::AccessDenied.Error"
-            ],
+            "units": ["internal/permissions/enforcer.go::AccessDenied.Error"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "internal/permissions/enforcer.go::AccessDenied.Error"
-            ],
+            "units": ["internal/permissions/enforcer.go::AccessDenied.Error"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "internal/permissions/enforcer.go::AccessDenied.Error"
-            ],
+            "units": ["internal/permissions/enforcer.go::AccessDenied.Error"],
             "lane_gap": false
           }
         }
@@ -1285,27 +1275,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "internal/audit/ledger.go::AuditLedger.Record"
-            ],
+            "units": ["internal/audit/ledger.go::AuditLedger.Record"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "internal/audit/ledger.go::AuditLedger.Record"
-            ],
+            "units": ["internal/audit/ledger.go::AuditLedger.Record"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "internal/audit/ledger.go::AuditLedger.Record"
-            ],
+            "units": ["internal/audit/ledger.go::AuditLedger.Record"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "internal/audit/ledger.go::AuditLedger.Record"
-            ],
+            "units": ["internal/audit/ledger.go::AuditLedger.Record"],
             "lane_gap": false
           }
         }
@@ -2001,9 +1983,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "internal/discovery/filters.go::ApplyLabelFilters"
-            ],
+            "units": ["internal/discovery/filters.go::ApplyLabelFilters"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -2182,9 +2162,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "internal/discovery/state.go::WorkflowState.Add"
-            ],
+            "units": ["internal/discovery/state.go::WorkflowState.Add"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -2709,9 +2687,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "inventory/ScanState.java::ScanState.add"
-            ],
+            "units": ["inventory/ScanState.java::ScanState.add"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -2894,9 +2870,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "inventory/ScanState.java::ScanState.stateFromContext"
-            ],
+            "units": ["inventory/ScanState.java::ScanState.stateFromContext"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -3461,9 +3435,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "tools/Assets.java::Assets.recordScanned"
-            ],
+            "units": ["tools/Assets.java::Assets.recordScanned"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -3743,27 +3715,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "permissions/Enforcer.java::Enforcer.AccessDenied"
-            ],
+            "units": ["permissions/Enforcer.java::Enforcer.AccessDenied"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "permissions/Enforcer.java::Enforcer.AccessDenied"
-            ],
+            "units": ["permissions/Enforcer.java::Enforcer.AccessDenied"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "permissions/Enforcer.java::Enforcer.AccessDenied"
-            ],
+            "units": ["permissions/Enforcer.java::Enforcer.AccessDenied"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "permissions/Enforcer.java::Enforcer.AccessDenied"
-            ],
+            "units": ["permissions/Enforcer.java::Enforcer.AccessDenied"],
             "lane_gap": false
           }
         }
@@ -3819,27 +3783,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "audit/AuditLedger.java::AuditLedger.append"
-            ],
+            "units": ["audit/AuditLedger.java::AuditLedger.append"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "audit/AuditLedger.java::AuditLedger.append"
-            ],
+            "units": ["audit/AuditLedger.java::AuditLedger.append"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "audit/AuditLedger.java::AuditLedger.append"
-            ],
+            "units": ["audit/AuditLedger.java::AuditLedger.append"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "audit/AuditLedger.java::AuditLedger.append"
-            ],
+            "units": ["audit/AuditLedger.java::AuditLedger.append"],
             "lane_gap": false
           }
         }
@@ -3895,27 +3851,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "inventory/ScanState.java::ScanState.stateFromContext"
-            ],
+            "units": ["inventory/ScanState.java::ScanState.stateFromContext"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "inventory/ScanState.java::ScanState.stateFromContext"
-            ],
+            "units": ["inventory/ScanState.java::ScanState.stateFromContext"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "inventory/ScanState.java::ScanState.stateFromContext"
-            ],
+            "units": ["inventory/ScanState.java::ScanState.stateFromContext"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "inventory/ScanState.java::ScanState.stateFromContext"
-            ],
+            "units": ["inventory/ScanState.java::ScanState.stateFromContext"],
             "lane_gap": false
           }
         }
@@ -4694,9 +4642,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "discovery/WorkflowState.java::WorkflowState.add"
-            ],
+            "units": ["discovery/WorkflowState.java::WorkflowState.add"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -5035,27 +4981,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "tools/Workflows.java::Workflows.handleSelectWorkflow"
-            ],
+            "units": ["tools/Workflows.java::Workflows.handleSelectWorkflow"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "tools/Workflows.java::Workflows.handleSelectWorkflow"
-            ],
+            "units": ["tools/Workflows.java::Workflows.handleSelectWorkflow"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "tools/Workflows.java::Workflows.handleSelectWorkflow"
-            ],
+            "units": ["tools/Workflows.java::Workflows.handleSelectWorkflow"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "tools/Workflows.java::Workflows.handleSelectWorkflow"
-            ],
+            "units": ["tools/Workflows.java::Workflows.handleSelectWorkflow"],
             "lane_gap": false
           }
         }
@@ -6331,27 +6269,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "permissions/enforcer.py::AccessDenied.__str__"
-            ],
+            "units": ["permissions/enforcer.py::AccessDenied.__str__"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "permissions/enforcer.py::AccessDenied.__str__"
-            ],
+            "units": ["permissions/enforcer.py::AccessDenied.__str__"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "permissions/enforcer.py::AccessDenied.__str__"
-            ],
+            "units": ["permissions/enforcer.py::AccessDenied.__str__"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "permissions/enforcer.py::AccessDenied.__str__"
-            ],
+            "units": ["permissions/enforcer.py::AccessDenied.__str__"],
             "lane_gap": false
           }
         }
@@ -6408,27 +6338,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "audit/ledger.py::AuditLedger.record"
-            ],
+            "units": ["audit/ledger.py::AuditLedger.record"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "audit/ledger.py::AuditLedger.record"
-            ],
+            "units": ["audit/ledger.py::AuditLedger.record"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "audit/ledger.py::AuditLedger.record"
-            ],
+            "units": ["audit/ledger.py::AuditLedger.record"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "audit/ledger.py::AuditLedger.record"
-            ],
+            "units": ["audit/ledger.py::AuditLedger.record"],
             "lane_gap": false
           }
         }
@@ -7472,27 +7394,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "execution/runner.py::validate_workflow_parameters"
-            ],
+            "units": ["execution/runner.py::validate_workflow_parameters"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "execution/runner.py::validate_workflow_parameters"
-            ],
+            "units": ["execution/runner.py::validate_workflow_parameters"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "execution/runner.py::validate_workflow_parameters"
-            ],
+            "units": ["execution/runner.py::validate_workflow_parameters"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "execution/runner.py::validate_workflow_parameters"
-            ],
+            "units": ["execution/runner.py::validate_workflow_parameters"],
             "lane_gap": false
           }
         }
@@ -7537,27 +7451,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "tools/workflows.py::lookup_discovered_parameters"
-            ],
+            "units": ["tools/workflows.py::lookup_discovered_parameters"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "tools/workflows.py::lookup_discovered_parameters"
-            ],
+            "units": ["tools/workflows.py::lookup_discovered_parameters"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "tools/workflows.py::lookup_discovered_parameters"
-            ],
+            "units": ["tools/workflows.py::lookup_discovered_parameters"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "tools/workflows.py::lookup_discovered_parameters"
-            ],
+            "units": ["tools/workflows.py::lookup_discovered_parameters"],
             "lane_gap": false
           }
         }
@@ -7602,9 +7508,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "discovery/state.py::state_from_context"
-            ],
+            "units": ["discovery/state.py::state_from_context"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -7885,9 +7789,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "src/inventory/state.rs::scan_state_from_context"
-            ],
+            "units": ["src/inventory/state.rs::scan_state_from_context"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -8820,27 +8722,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "src/audit/ledger.rs::AuditLedger.record"
-            ],
+            "units": ["src/audit/ledger.rs::AuditLedger.record"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "src/audit/ledger.rs::AuditLedger.record"
-            ],
+            "units": ["src/audit/ledger.rs::AuditLedger.record"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "src/audit/ledger.rs::AuditLedger.record"
-            ],
+            "units": ["src/audit/ledger.rs::AuditLedger.record"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "src/audit/ledger.rs::AuditLedger.record"
-            ],
+            "units": ["src/audit/ledger.rs::AuditLedger.record"],
             "lane_gap": false
           }
         }
@@ -8897,9 +8791,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "src/inventory/state.rs::scan_state_from_context"
-            ],
+            "units": ["src/inventory/state.rs::scan_state_from_context"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -9152,9 +9044,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "src/discovery/state.rs::state_from_context"
-            ],
+            "units": ["src/discovery/state.rs::state_from_context"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -9928,27 +9818,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "src/execution/runner.rs::validate_workflow_parameters"
-            ],
+            "units": ["src/execution/runner.rs::validate_workflow_parameters"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "src/execution/runner.rs::validate_workflow_parameters"
-            ],
+            "units": ["src/execution/runner.rs::validate_workflow_parameters"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "src/execution/runner.rs::validate_workflow_parameters"
-            ],
+            "units": ["src/execution/runner.rs::validate_workflow_parameters"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "src/execution/runner.rs::validate_workflow_parameters"
-            ],
+            "units": ["src/execution/runner.rs::validate_workflow_parameters"],
             "lane_gap": false
           }
         }
@@ -9999,27 +9881,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "src/tools/workflows.rs::lookup_discovered_parameters"
-            ],
+            "units": ["src/tools/workflows.rs::lookup_discovered_parameters"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "src/tools/workflows.rs::lookup_discovered_parameters"
-            ],
+            "units": ["src/tools/workflows.rs::lookup_discovered_parameters"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "src/tools/workflows.rs::lookup_discovered_parameters"
-            ],
+            "units": ["src/tools/workflows.rs::lookup_discovered_parameters"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "src/tools/workflows.rs::lookup_discovered_parameters"
-            ],
+            "units": ["src/tools/workflows.rs::lookup_discovered_parameters"],
             "lane_gap": false
           }
         }
@@ -10174,9 +10048,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "inventory/state.ts::AssetState.add"
-            ],
+            "units": ["inventory/state.ts::AssetState.add"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -10349,9 +10221,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "inventory/state.ts::stateFromContext"
-            ],
+            "units": ["inventory/state.ts::stateFromContext"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -10512,9 +10382,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "tools/select_asset.ts::handleSelectAsset"
-            ],
+            "units": ["tools/select_asset.ts::handleSelectAsset"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -11104,27 +10972,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "permissions/enforcer.ts::AccessDenied.constructor"
-            ],
+            "units": ["permissions/enforcer.ts::AccessDenied.constructor"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "permissions/enforcer.ts::AccessDenied.constructor"
-            ],
+            "units": ["permissions/enforcer.ts::AccessDenied.constructor"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "permissions/enforcer.ts::AccessDenied.constructor"
-            ],
+            "units": ["permissions/enforcer.ts::AccessDenied.constructor"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "permissions/enforcer.ts::AccessDenied.constructor"
-            ],
+            "units": ["permissions/enforcer.ts::AccessDenied.constructor"],
             "lane_gap": false
           }
         }
@@ -11179,27 +11039,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "audit/ledger.ts::AuditLedger.record"
-            ],
+            "units": ["audit/ledger.ts::AuditLedger.record"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "audit/ledger.ts::AuditLedger.record"
-            ],
+            "units": ["audit/ledger.ts::AuditLedger.record"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "audit/ledger.ts::AuditLedger.record"
-            ],
+            "units": ["audit/ledger.ts::AuditLedger.record"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "audit/ledger.ts::AuditLedger.record"
-            ],
+            "units": ["audit/ledger.ts::AuditLedger.record"],
             "lane_gap": false
           }
         }
@@ -11466,9 +11318,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "discovery/state.ts::stateFromContext"
-            ],
+            "units": ["discovery/state.ts::stateFromContext"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -11874,9 +11724,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "discovery/state.ts::WorkflowState.add"
-            ],
+            "units": ["discovery/state.ts::WorkflowState.add"],
             "lane_gap": false
           },
           "zvec/default": {
@@ -12095,27 +11943,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "execution/runner.ts::validateWorkflowParameters"
-            ],
+            "units": ["execution/runner.ts::validateWorkflowParameters"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "execution/runner.ts::validateWorkflowParameters"
-            ],
+            "units": ["execution/runner.ts::validateWorkflowParameters"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "execution/runner.ts::validateWorkflowParameters"
-            ],
+            "units": ["execution/runner.ts::validateWorkflowParameters"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "execution/runner.ts::validateWorkflowParameters"
-            ],
+            "units": ["execution/runner.ts::validateWorkflowParameters"],
             "lane_gap": false
           }
         }
@@ -12160,27 +12000,19 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "tools/workflows.ts::lookupDiscoveredParameters"
-            ],
+            "units": ["tools/workflows.ts::lookupDiscoveredParameters"],
             "lane_gap": false
           },
           "zvec/default": {
-            "units": [
-              "tools/workflows.ts::lookupDiscoveredParameters"
-            ],
+            "units": ["tools/workflows.ts::lookupDiscoveredParameters"],
             "lane_gap": false
           },
           "zvec/model2vec": {
-            "units": [
-              "tools/workflows.ts::lookupDiscoveredParameters"
-            ],
+            "units": ["tools/workflows.ts::lookupDiscoveredParameters"],
             "lane_gap": false
           },
           "zvec/best-per-language": {
-            "units": [
-              "tools/workflows.ts::lookupDiscoveredParameters"
-            ],
+            "units": ["tools/workflows.ts::lookupDiscoveredParameters"],
             "lane_gap": false
           }
         }
@@ -12225,9 +12057,7 @@
         "candidate_pool_complete": true,
         "arms": {
           "ast-grep": {
-            "units": [
-              "discovery/state.ts::stateFromContext"
-            ],
+            "units": ["discovery/state.ts::stateFromContext"],
             "lane_gap": false
           },
           "zvec/default": {

@@ -571,9 +571,7 @@
         "blind": 2,
         "final": 1,
         "both_wrong": true,
-        "rules_applied": [
-          "R3"
-        ],
+        "rules_applied": ["R3"],
         "rationale": "Intent: impl methods that take &mut self and mutate the shared discovery state. list_workflows is a free function that forwards its state: &mut WorkflowState parameter to record_discovered_workflows without touching state itself (workflows.rs:16-24); it neither takes &mut self nor performs the mutation. Per-query rule (recorded): only &mut self impl methods that mutate shared state grade >=2 (state.rs:9-12, validator.rs:21-23); free functions that forward a &mut WorkflowState grade 1 as adjacent exercisers. Draft under-judged (0, omitting a unit relevant to the query's concern); blind over-judged (2, treating a forwarder as an instance)."
       },
       {
@@ -583,9 +581,7 @@
         "blind": 2,
         "final": 1,
         "both_wrong": true,
-        "rules_applied": [
-          "R3"
-        ],
+        "rules_applied": ["R3"],
         "rationale": "Free function, not an impl &mut self method; delegates the actual mutation to state.add (workflows.rs:26-28 -> state.rs:9-12). One-hop caller of the mutator: an adjacent exerciser of the pattern, graded 1 under the per-query rule recorded for guarded-shared-state-mutation. Draft under-judged (0); blind over-judged (2)."
       },
       {
@@ -594,9 +590,7 @@
         "draft": 2,
         "blind": 1,
         "final": 2,
-        "rules_applied": [
-          "R2"
-        ],
+        "rules_applied": ["R2"],
         "rationale": "The struct declares the central type of the query: the WorkflowState stored as the context map's value type and returned by the extraction (state.rs:4-6, 19-21). A declaration-level relation to the query's central type grades 2 under the container/declaration rule; it is not mere span nesting. Blind's 'adjacent' rationale under-graded the declaration relation. Draft confirmed."
       },
       {
@@ -605,9 +599,7 @@
         "draft": 2,
         "blind": 1,
         "final": 1,
-        "rules_applied": [
-          "R3"
-        ],
+        "rules_applied": ["R3"],
         "rationale": "Intent requires constructing a NEW error value on failure. select_with_retry constructs nothing and does not even propagate directly: it delegates the Err arm to self_correct_selection (retry.rs:8-11). Per-query rule (recorded): Result functions that construct a new error value grade >=2; propagation-only or delegating functions grade 1. Draft over-graded; blind confirmed."
       },
       {
@@ -616,9 +608,7 @@
         "draft": 2,
         "blind": 1,
         "final": 1,
-        "rules_applied": [
-          "R3"
-        ],
+        "rules_applied": ["R3"],
         "rationale": "Propagates the validator's error via ? but constructs no new error (retry.rs:18). The query intent is construction, not propagation; grade 1 under the per-query rule recorded for error-returning-constructors, consistent with select_with_retry. Draft over-graded; blind confirmed."
       },
       {
@@ -627,9 +617,7 @@
         "draft": 0,
         "blind": 2,
         "final": 2,
-        "rules_applied": [
-          "R2"
-        ],
+        "rules_applied": ["R2"],
         "rationale": "Declares the exception type that WorkflowValidator.validate newly constructs on failure: Err(ValidationError { workflow_id: ... }) (validator.rs:4-6, 37-39). Declaring the exception type is a declaration-level relation the policy grades 2. Draft omitted the unit (0); blind confirmed."
       },
       {
@@ -638,9 +626,7 @@
         "draft": 1,
         "blind": 2,
         "final": 2,
-        "rules_applied": [
-          "R1-considered-not-triggered"
-        ],
+        "rules_applied": ["R1-considered-not-triggered"],
         "rationale": "R1 grades qualifier-only occurrences 1, but this is not qualifier-only: the exact name WorkflowState occurs in type position within the unit's own span, as the field type workflow_state: Option<WorkflowState> (validator.rs:10). Per-query rule (recorded): type-position occurrences of the exact name in the unit's own span grade 2; qualifier-only occurrences (use-path/crate-path segments) and substring matches grade 1. Draft mislabeled a type-position usage as qualifier-only; blind confirmed."
       },
       {
@@ -649,9 +635,7 @@
         "draft": 1,
         "blind": 2,
         "final": 2,
-        "rules_applied": [
-          "R1-considered-not-triggered"
-        ],
+        "rules_applied": ["R1-considered-not-triggered"],
         "rationale": "The signature's parameter type is the exact name in type position: state: WorkflowState (validator.rs:21), and the method stores it. Not a qualifier-only occurrence; grade 2 under the per-query rule recorded for exact-state-type-name."
       },
       {
@@ -660,9 +644,7 @@
         "draft": 1,
         "blind": 2,
         "final": 2,
-        "rules_applied": [
-          "R1-considered-not-triggered"
-        ],
+        "rules_applied": ["R1-considered-not-triggered"],
         "rationale": "The parameter type state: &mut WorkflowState places the exact name in type position within the unit's own span (workflows.rs:16). Type-position usage, not qualifier-only; grade 2 under the per-query rule."
       },
       {
@@ -671,9 +653,7 @@
         "draft": 1,
         "blind": 2,
         "final": 2,
-        "rules_applied": [
-          "R1-considered-not-triggered"
-        ],
+        "rules_applied": ["R1-considered-not-triggered"],
         "rationale": "The parameter type state: &mut WorkflowState places the exact name in type position within the unit's own span (workflows.rs:26). Type-position usage, not qualifier-only; grade 2 under the per-query rule."
       },
       {
@@ -682,9 +662,7 @@
         "draft": 2,
         "blind": 1,
         "final": 2,
-        "rules_applied": [
-          "intent-consistency"
-        ],
+        "rules_applied": ["intent-consistency"],
         "rationale": "Intent: find the context key string and the like-named validator state field and its users. workflow_state: None (validator.rs:17) is a write of the field in the unit's own span — the same access kind as set_workflow_state's write self.workflow_state = Some(state) (validator.rs:22), which both graders scored 2. Per-query rule (recorded): any read or write of the workflow_state field grades 2; occurrences unrelated to the field or the key string grade 1. Blind's 'incidental' label is rejected: a field-initialization write is a use of the field, not a qualifier-only or incidental occurrence. Draft confirmed."
       }
     ],
@@ -696,10 +674,7 @@
         "blind": 2,
         "final": 2,
         "flagged_by": "grader blind-1 (filter->extend, not collect)",
-        "rules_applied": [
-          "R3-intent",
-          "R4"
-        ],
+        "rules_applied": ["R3-intent", "R4"],
         "rationale": "Intent: iterator chains that filter elements and collect the survivors (stream-filter-toList analog). The chain workflow_ids.iter().filter(|id| !id.is_empty()).cloned() consumed by self.ids.extend(...) (state.rs:10-11) filters and materializes the survivors into the set, so the intent is satisfied in substance and the unit is a genuine site (>=2). But extend is the analog form, not a literal collect, and the query has four symmetric filter-materialize sites (catalog.rs:25-33, filters.rs:29-46, runner.rs:7-16, state.rs:10-11) with no sole site, so the 3 bar (declaration-level or sole-site justification) is not met. Final 2; blind confirmed."
       },
       {
@@ -709,9 +684,7 @@
         "blind": 2,
         "final": 2,
         "flagged_by": "grader blind-1 (slice-recorder 3/2 split)",
-        "rules_applied": [
-          "R4"
-        ],
+        "rules_applied": ["R4"],
         "rationale": "Accepts workflow_ids: &[String] and records many ids at once via self.ids.extend (state.rs:9-11) — a full intent match, but one of two symmetric slice-accepting recorder sites in the fixture (with record_discovered_workflows, workflows.rs:26-28). No sole site and no declaration-level relation, so R4 caps the grade at 2. Blind confirmed."
       },
       {
@@ -722,9 +695,7 @@
         "final": 2,
         "both_wrong": true,
         "flagged_by": "grader blind-1 (slice-recorder 3/2 split)",
-        "rules_applied": [
-          "R4"
-        ],
+        "rules_applied": ["R4"],
         "rationale": "Both graders awarded 3, but the unit is one of two symmetric recorders accepting workflow_ids: &[String] (workflows.rs:26-28 forwarding to state.add at state.rs:9-11); neither site is sole and neither adds a declaration-level relation. Policy reserves 3 for declaration-level or sole-site justification; R4 sets all symmetric sites to 2 with no 3. Both graders over-graded; flagged as both-wrong."
       }
     ],

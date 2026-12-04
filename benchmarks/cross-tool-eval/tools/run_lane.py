@@ -109,8 +109,10 @@ def main():
                          "artifacts (default: tempdir, discarded after the "
                          "drift check). Used to refresh the committed out/ "
                          "baselines in a reviewed change: run with --out-dir, "
-                         "copy pools.json + score-report.json into out/, then "
-                         "re-run without it to confirm the lane is green")
+                         "copy pools.json + score-report.json into out/, run "
+                         "prettier --write on them (the quality job's "
+                         "format:check covers them), then re-run without it "
+                         "to confirm the lane is green")
     ap.add_argument("--skip-drift", action="store_true",
                     help="skip the drift comparison; regenerated artifacts "
                          "are still discarded (outputs go to a tempdir)")

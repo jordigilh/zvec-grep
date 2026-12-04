@@ -12,11 +12,11 @@
     "fixtures/rust-workflow-discovery-v1/truth-cross-tool-v1.json": "7f61d7231a43d8fc864ab4f0bfa0169229ee9b47c63019ea68e250d27b408fdd",
     "fixtures/typescript-inventory-audit-v1/truth-cross-tool-v1.json": "5efb5ee8b711a06c71429f6e3c7aa61a6eec40bfd580786a6ed78d409a967e23",
     "fixtures/typescript-workflow-discovery-v1/truth-cross-tool-v1.json": "c1b9b9a0a40c419e34408e86c4fd6657041c751aae539f9f0560c24ab6f5cd58",
-    "arms/astgrep.json": "0b3f3b0dcdae7d8f9441b1a4d59666da5f9c94cc863cca1d0e981e3556d2991e",
+    "arms/astgrep.json": "2ae6d76f26ce9e57f2b0ffad3a15f9e54f8befff17ca9f20a21d9f0ead5aa2d8",
     "arms/zvec.json": "584b961b4d8ae777dc0338a49296bb30fc99ce2e494ec0a86c89ed6330c4b1f0",
     "blind/grades.json": "d1ce3cd392b08701d581efbc93f718d7ad2228a73ea8ebd8833f32629918f53b",
     "blind/reports.json": "0511bd4510b93b7801b2f257c6d742a717c3253003c07a8b0ea4ff964dce3416",
-    "blind/reconciliations.json": "79f6cd48ad3b7392b9a46af56d87c433d14787bad7854133d5fb5a5647c5f3a2",
+    "blind/reconciliations.json": "577bc8f2a584fba22686d651ed48ccc2ab52a1e9d19fce559e34341a912ea893",
     "REPORT.md": "880c21d8860dc70631f973de991fca66053308e08b74d1720cf834e3ab1ef01b"
   }
 }

@@ -5,13 +5,7 @@
     "rss_mb": 48.0,
     "err": "rror[ZG.ENGINE.INVALID_ARGUMENT]: embedding model set changed; rebuild the index\nerror location: crates/zg-engine/src/storage/store/mod.rs:558:25\nreporting location: crates/zg-engine/src/lib.rs:80:36\n"
   },
-  "query_direct_gte": [
-    2.28,
-    1.37,
-    1.25,
-    1.12,
-    1.2
-  ],
+  "query_direct_gte": [2.28, 1.37, 1.25, 1.12, 1.2],
   "astgrep_queries": [
     {
       "qid": "mutex-deferred-unlock-methods",
@@ -50,22 +44,10 @@
       "wall": 1.42
     }
   ],
-  "server_mode_reps_s": [
-    0.557,
-    0.446,
-    0.452
-  ],
+  "server_mode_reps_s": [0.557, 0.446, 0.452],
   "server_mode_first_query_s": 1.971,
-  "astgrep_per_query_reps_s": [
-    1.132,
-    1.152,
-    1.206
-  ],
-  "zvec_direct_reps_s": [
-    1.243,
-    1.187,
-    1.233
-  ],
+  "astgrep_per_query_reps_s": [1.132, 1.152, 1.206],
+  "zvec_direct_reps_s": [1.243, 1.187, 1.233],
   "index_potion": {
     "wall": 106.59,
     "rss_mb": 1353,
