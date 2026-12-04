@@ -469,7 +469,8 @@ pub mod result {
     }
 
     /// A value member merged into a declaration hit: the member's own symbol
-    /// metadata and source span.
+    /// metadata and source span, so structured consumers can resolve the
+    /// merged member to its own unit.
     #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
     pub struct ContextMergedSymbol {
         pub metadata: EntityMetadata,

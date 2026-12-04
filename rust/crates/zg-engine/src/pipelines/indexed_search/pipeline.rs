@@ -184,8 +184,8 @@ struct Candidate {
 }
 
 /// A value member folded into its declaration's candidate: the member's
-/// symbol metadata and source span, kept so the merged result stays
-/// resolvable to the member's own unit.
+/// symbol metadata and source span, kept so structured consumers can still
+/// resolve the merged member to its own unit.
 #[derive(Clone, Debug)]
 pub(crate) struct MergedMember {
     pub metadata: CodeMetadata,
@@ -648,34 +648,16 @@ fn merge_member_candidates(
         let Some(scope) = member_scope(entity) else {
             continue;
         };
-        let mut best_container: Option<(usize, u64)> = None;
-        for &candidate_index in containers
-            .get(&(candidate.file_id, scope.clone()))
-            .into_iter()
-            .flatten()
-        {
-            if candidate_index == index {
-                continue;
-            }
-            let Some(candidate_range) = entities
-                .get(&fused[candidate_index].id)
-                .and_then(container_source_range)
-            else {
-                continue;
-            };
-            // `contains` errors on mixed range kinds; a member without a
-            // containing container stays standalone.
-            if !candidate_range.contains(member_range).unwrap_or(false) {
-                continue;
-            }
-            // The smallest containing span is the direct parent; container
-            // indices arrive in rank order, so ties keep the better rank.
-            let candidate_span = span_size(candidate_range);
-            if best_container.is_none_or(|(_, current_span)| candidate_span < current_span) {
-                best_container = Some((candidate_index, candidate_span));
-            }
-        }
-        if let Some(container_index) = best_container.map(|(index, _)| index) {
+        if let Some(container_index) = find_container_index(
+            &fused,
+            &entities,
+            containers
+                .get(&(candidate.file_id, scope))
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            index,
+            member_range,
+        ) {
             merges.push((index, container_index));
         }
     }
@@ -730,6 +712,41 @@ fn merge_member_candidates(
         candidate.rank = index + 1;
     }
     Ok(survivors)
+}
+
+/// Finds the container candidate for a member: the smallest containing span
+/// among the same-file candidates whose breadcrumb path equals the member's
+/// scope. Container indices arrive in rank order, so equal spans keep the
+/// better rank; `None` leaves the member standalone.
+fn find_container_index(
+    fused: &[Candidate],
+    entities: &HashMap<EntityId, Entity>,
+    candidates: &[usize],
+    member_index: usize,
+    member_range: &Range,
+) -> Option<usize> {
+    let mut best_container: Option<(usize, u64)> = None;
+    for &candidate_index in candidates {
+        if candidate_index == member_index {
+            continue;
+        }
+        let Some(candidate_range) = entities
+            .get(&fused[candidate_index].id)
+            .and_then(container_source_range)
+        else {
+            continue;
+        };
+        // `contains` errors on mixed range kinds; a member without a
+        // containing container stays standalone.
+        if !candidate_range.contains(member_range).unwrap_or(false) {
+            continue;
+        }
+        let candidate_span = span_size(candidate_range);
+        if best_container.is_none_or(|(_, current_span)| candidate_span < current_span) {
+            best_container = Some((candidate_index, candidate_span));
+        }
+    }
+    best_container.map(|(index, _)| index)
 }
 
 fn compare_candidates(left: &Candidate, right: &Candidate) -> std::cmp::Ordering {
@@ -1695,11 +1712,13 @@ mod tests {
         // The container keeps its own evidence and reports the member's route.
         assert_eq!(result.hits[0].matched_by, MatchedBy::Fts);
         assert_eq!(result.hits[0].evidence.len(), 1);
-        // The merged members stay resolvable through their symbol metadata.
-        let merged_names = result.hits[0]
+        // The merged members stay resolvable through the structured symbol
+        // metadata on the hit.
+        let merged = &result.hits[0];
+        let merged_names = merged
             .merged_symbols
             .iter()
-            .filter_map(|member| member.metadata.symbol_name.as_deref())
+            .map(|member| member.metadata.symbol_name.as_deref().unwrap_or_default())
             .collect::<Vec<_>>();
         assert_eq!(merged_names, ["records", "entries"]);
     }
@@ -2085,9 +2104,10 @@ mod tests {
             let mut suffix = 0;
             loop {
                 suffix += 1;
-                if suffix > 10_000 {
-                    panic!("no content ordering produced the required entity id order");
-                }
+                assert!(
+                    suffix <= 10_000,
+                    "no content ordering produced the required entity id order"
+                );
                 let container_text = format!("class Ledger {{}} {suffix}");
                 let member_text = format!("records {suffix}");
                 let declaration_text = format!("process {suffix}");

@@ -108,7 +108,6 @@ pub fn write_context_with_options(
         };
         writeln!(writer, "{}", heading(label))?;
         write_item_preview(&mut writer, item, options)?;
-        write_merged_members(&mut writer, item, options, color)?;
         if options.trace {
             if let Some(score) = item.score {
                 writeln!(writer, "score: {score:.4}")?;
@@ -197,51 +196,6 @@ fn write_item_preview(
     }
     if options.preview == PreviewMode::Short && lines.len() > from + max_lines {
         writeln!(writer, "  …")?;
-    }
-    Ok(())
-}
-
-/// Renders value members merged into a declaration hit as sub-hits.
-///
-/// Each sub-hit carries the member's own source span and the group's rank:
-/// a consumer mapping hits to declaration units resolves the member from its
-/// own span, never from the whole declaration. Sub-hit headers are emitted in
-/// every preview mode, including none — they are resolvability markers, not
-/// preview content.
-fn write_merged_members(
-    mut writer: impl Write,
-    item: &ContextItem,
-    options: crate::OutputOptions,
-    color: bool,
-) -> io::Result<()> {
-    let matched_by = serde_json::to_value(item.matched_by).map_err(io::Error::other)?;
-    for member in &item.merged_symbols {
-        let (Some(start), Some(end)) = (member.range.start_line(), member.range.last_line()) else {
-            continue;
-        };
-        let range = format!("{start}-{end}");
-        let label = if options.human {
-            format!("{}. {}:{}", item.rank, item.relative_path.display(), range)
-        } else {
-            format!(
-                "#{} matchedBy={} {}:{}",
-                item.rank,
-                matched_by.as_str().unwrap_or_default(),
-                item.relative_path.display(),
-                range
-            )
-        };
-        let heading = |value: String| {
-            if color {
-                format!("\x1b[1;36m{value}\x1b[0m")
-            } else {
-                value
-            }
-        };
-        writeln!(writer, "{}", heading(label))?;
-        if let EntityMetadata::Code(code) = &member.metadata {
-            write_code_symbol_line(&mut writer, code)?;
-        }
     }
     Ok(())
 }
@@ -1090,9 +1044,10 @@ mod output_tests {
     }
 
     #[test]
-    fn merged_member_symbols_keep_their_own_symbol_lines() {
-        // A value member merged into its declaration must stay resolvable:
-        // it renders as a sub-hit with its own span and the group's rank.
+    fn merged_member_symbols_do_not_render_as_text_sub_hits() {
+        // Merged value members stay in the structured result only: rendering
+        // them as text sub-hits inserts extra unit credits into consumers'
+        // line-ordered mappings (the java-inventory lane regression shape).
         let mut item = indexed_item();
         item.metadata = Some(EntityMetadata::Code(CodeMetadata {
             symbol_type: Some(zg_engine::api::context::options::SymbolType::Class),
@@ -1134,22 +1089,22 @@ mod output_tests {
         write_context_with_options(&mut buffer, &result, OutputOptions::default(), false)
             .expect("render merged member");
         let rendered = String::from_utf8(buffer).expect("render merged member");
-        let lines = rendered.lines().collect::<Vec<_>>();
-        assert!(lines.contains(&"symbol: class Ledger"));
-        assert!(lines.contains(&"#1 matchedBy=fts sample.rs:12-12"));
-        assert!(lines.contains(&"symbol: value REVIEW_BUDGET scope: Ledger"));
-        // The member sub-hit follows the declaration's own preview.
-        assert!(
-            lines
-                .iter()
-                .position(|l| *l == "symbol: class Ledger")
-                .zip(
-                    lines
-                        .iter()
-                        .position(|l| *l == "#1 matchedBy=fts sample.rs:12-12")
-                )
-                .is_some_and(|(own, member)| own < member)
+        // Exactly one header and one symbol line: the declaration's own.
+        assert_eq!(
+            rendered
+                .lines()
+                .filter(|line| line.starts_with('#'))
+                .count(),
+            1
         );
+        assert_eq!(
+            rendered
+                .lines()
+                .filter(|line| line.starts_with("symbol:"))
+                .count(),
+            1
+        );
+        assert!(rendered.contains("symbol: class Ledger"));
     }
 
     #[test]

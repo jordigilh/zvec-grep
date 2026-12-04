@@ -84,9 +84,10 @@ fn source_range_cases() -> Vec<McpSearchPresentationCase> {
 }
 
 #[test]
-fn merged_member_sub_hits_keep_their_own_spans() {
-    // A value member merged into its declaration renders as a sub-hit with
-    // its own span and the group's rank, in the MCP presentation too.
+fn merged_member_symbols_do_not_render_as_text_sub_hits() {
+    // Merged value members stay in the structured result only: rendering
+    // them as text sub-hits inserts extra unit credits into consumers'
+    // line-ordered mappings (the java-inventory lane regression shape).
     let mut result: ContextResult =
         serde_json::from_value(fixtures().remove(0).result).expect("context fixture");
     result.items.truncate(1);
@@ -116,8 +117,15 @@ fn merged_member_sub_hits_keep_their_own_spans() {
 
     let rendered = format_search_result(&result, SearchPreview::Full);
 
-    assert!(rendered.contains("#1 matchedBy=fts+vector ledger.java:12-12"));
-    assert!(rendered.contains("symbol: value REVIEW_BUDGET scope: Ledger"));
+    // Exactly one header line and no member symbol line.
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.starts_with('#'))
+            .count(),
+        1
+    );
+    assert!(!rendered.contains("REVIEW_BUDGET"));
 }
 
 #[test]
