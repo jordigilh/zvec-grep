@@ -272,10 +272,7 @@
         {
           "query_id": "dict-get-default-lookup",
           "expressible": true,
-          "patterns": [
-            "$O.get($K, $D)",
-            "$O.get($K)"
-          ],
+          "patterns": ["$O.get($K, $D)", "$O.get($K)"],
           "note": "Two arities: the one-arg form catches the None-fallback lookups (context.get, self.assets.get), the two-arg form the explicit-default lookups (counts.get(..., 0), parameters.get(..., {}))."
         },
         {
@@ -326,10 +323,7 @@
         {
           "query_id": "dict-get-default-lookup",
           "expressible": true,
-          "patterns": [
-            "$O.get($K, $D)",
-            "$O.get($K)"
-          ]
+          "patterns": ["$O.get($K, $D)", "$O.get($K)"]
         },
         {
           "query_id": "comprehension-with-condition",
@@ -396,10 +390,7 @@
         {
           "query_id": "error-returning-constructors",
           "expressible": true,
-          "patterns": [
-            "Err($E)",
-            "$X.ok_or($M)?"
-          ],
+          "patterns": ["Err($E)", "$X.ok_or($M)?"],
           "note": "Err($E) matches the three direct constructors (AccessDenied struct literal in require_permission, str literals in authorize_access and handle_select_asset); the ok_or-then-? pattern covers handle_select_asset's propagated constructor. The map_err arms reword an existing error rather than matching Err($E); the ?-only propagator in AuditLedger.record constructs no error node and is not ast-grep-expressible as construction; both are covered by the zvec arm."
         },
         {
@@ -462,10 +453,7 @@
         {
           "query_id": "error-returning-constructors",
           "expressible": true,
-          "patterns": [
-            "Err($E)",
-            "$X.ok_or($M)?"
-          ],
+          "patterns": ["Err($E)", "$X.ok_or($M)?"],
           "note": "Err($E) matches the three direct constructors (ValidationError literal, format! call, str literal); the ok_or-then-? pattern covers handle_select_workflow's propagated constructor. The `?`-only propagators in retry.rs construct no error node and are not ast-grep-expressible as construction; they are covered by the zvec arm."
         },
         {
@@ -530,10 +518,7 @@
         {
           "query_id": "throw-on-policy-failure",
           "expressible": true,
-          "patterns": [
-            "throw new Error($MSG);",
-            "throw $E;"
-          ],
+          "patterns": ["throw new Error($MSG);", "throw $E;"],
           "note": "throw new Error($MSG) matches the two constructed-error throws in handleSelectAsset; throw $E additionally matches the rethrows (throw denied / throw recorded), all within the same unit."
         },
         {
