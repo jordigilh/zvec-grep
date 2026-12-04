@@ -574,7 +574,7 @@ class CompareRankedSetsTest(GateCase):
                 "fixture_id": FIXTURE,
                 "per_query": [{"id": "q1"}],
             },
-            "missing fixture_id": {"per_query": []},
+            "missing fixture_id on one side": {"per_query": []},
             "duplicate query id": {
                 "fixture_id": FIXTURE,
                 "per_query": [
@@ -596,6 +596,16 @@ class CompareRankedSetsTest(GateCase):
                 completed = self.compare(bad, good)
                 self.assertEqual(completed.returncode, 2, completed.stderr)
                 self.assertIn("INPUT ERROR", completed.stderr)
+
+    def test_both_payloads_missing_fixture_id_exit_2(self) -> None:
+        # The bug this guards: two payloads that BOTH omit fixture_id used to
+        # compare as parity (None == None) and could report identical.
+        no_fixture = {
+            "per_query": [{"id": "q1", "results": [{"unit_id": "a.py::A"}]}]
+        }
+        completed = self.compare(no_fixture, no_fixture)
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn("fixture_id", completed.stderr)
 
     def test_empty_query_sets_exit_2(self) -> None:
         empty = self.payload({})
