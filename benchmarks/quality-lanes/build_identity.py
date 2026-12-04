@@ -292,6 +292,10 @@ def model_cache_identity(cache_dir, resolved_model: str | None) -> dict:
         ]
     else:
         # A flat cache-root file (llama_cpp layout): it is its own artifact.
+        # A broken symlink whose name matches must not crash the runner —
+        # it is a provenance miss, not a lane failure.
+        if not root.is_file():
+            return identity
         artifacts = [
             {
                 "path": root.name,

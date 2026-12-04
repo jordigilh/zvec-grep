@@ -279,7 +279,7 @@ python3 -m venv /tmp/ortvenv && /tmp/ortvenv/bin/pip install onnxruntime==1.28.0
 mkdir /tmp/ortlib
 ln -sf /tmp/ortvenv/lib/python3.12/site-packages/onnxruntime/capi/libonnxruntime.* /tmp/ortlib/
 ORT_LIB_PATH=/tmp/ortlib ORT_PREFER_DYNAMIC_LINK=1 \
-  CARGO_TARGET_DIR=../target-parity-dynamic \
+  CARGO_TARGET_DIR=target-parity-dynamic \
   cargo build --manifest-path rust/Cargo.toml --release --locked -p zg
 
 python3 $LANES/verify_ort_linkage.py rust/target/release/zg \

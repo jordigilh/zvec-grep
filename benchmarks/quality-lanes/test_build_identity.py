@@ -982,4 +982,5 @@ class VerifyOrtLinkageTest(GateCase):
         self.assertTrue(links_onnxruntime(["\tlibONNXRuntime.so.1 => /lib (0x0)"]))
 
 
-
+if __name__ == "__main__":
+    unittest.main()
