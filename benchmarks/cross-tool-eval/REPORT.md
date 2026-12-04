@@ -21,17 +21,17 @@ below 1.0 by convention.
 |---|---|---|---|---|---|---|---|
 | (a) exact-text/regex | 40 | 0.896 | 0.988 | 0.195 | 0.988 | 0.950 | 0.961 |
 | (b) structural | 50 | **0.987** | 0.786 | 0.246 | 0.737 | 0.850 | 0.660 |
-| (c) semantic | 80 | lane gap | lane gap | 0.245 | 0.629 | 0.708 | 0.543 |
+| (c) semantic | 80 | lane gap | lane gap | 0.244 | 0.626 | 0.708 | 0.541 |
 
 Per-config zvec detail (macro-averages):
 
 | Category | Config | P@10 | R@10 | MRR | nDCG@10 |
 |---|---|---|---|---|---|
 | (a) | all three | 0.195 | 0.988 | 0.950 | 0.961 |
-| (b) | default (gte-modernbert) | 0.180 | 0.526 | 0.589 | 0.464 |
+| (b) | default (gte-modernbert) | 0.18 | 0.526 | 0.593 | 0.466 |
 | (b) | model2vec (potion-code) | **0.246** | **0.737** | **0.850** | **0.660** |
 | (b) | best-per-language (per-lang transformers) | 0.202 | 0.587 | 0.658 | 0.517 |
-| (c) | default | 0.245 | 0.629 | **0.708** | **0.543** |
+| (c) | default | 0.244 | 0.626 | **0.708** | **0.541** |
 | (c) | model2vec | 0.231 | 0.581 | 0.589 | 0.484 |
 | (c) | best-per-language (per-lang transformers) | 0.241 | **0.629** | 0.685 | 0.541 |
 
@@ -67,15 +67,15 @@ embedding model.
    unit universe, so SetP ≈ graded/universe (~0.10). The meaningful zvec
    set numbers are R@10 (top-10 recall) and SetR. Caveat: the default
    config shows a real set-recall deficit on some structural queries
-   (cat-b SetR 0.972 macro; as low as 0.817 on typescript-inventory,
+   (cat-b SetR 0.977 macro; as low as 0.817 on typescript-inventory,
    where hybrid queries returned 28 of 43 units and missed graded units)
    — unmatched-hit normalization losses, not an artifact. Only
-   model2vec reaches cat-b SetR 1.0 macro; best-per-language reaches
-   0.977 and shares the default's dropped-unit losses on the typescript
+   model2vec reaches cat-b SetR 1.0 macro; best-per-language and the
+   rebuilt default both reach 0.977 and share the default's dropped-unit losses on the typescript
    fixtures — see finding 5.
 5. **Dropped-units normalization loss is config-dependent.** The
    gte-modernbert default returned fewer resolvable units on several
-   fixtures (cat-b SetR 0.972); model2vec reaches 1.0 macro, while
+   fixtures (cat-b SetR 0.977); model2vec reaches 1.0 macro, while
    best-per-language (0.977) drops the same units as the default on the
    typescript fixtures — see #123.
 6. **Lane gaps (recorded, not scored):** ast-grep — 80 semantic queries
@@ -156,9 +156,11 @@ Findings:
 
 
 - Arms: ast-grep 0.51.3 (official 0.51.3 release binary, per-platform
-  shas in every arm file), zvec-grep @ 493f0fd (rust/ identical to upstream main at merge-base
-  0ed2da9; fork main has since advanced via #115 — see the rebase note on
-  the PR), models gte-modernbert-base / potion-code-16m-v2
+  shas in every arm file), zvec-grep built from origin/main at rebase (6952818, sha dd3bfdad…);
+  artifacts regenerated post-rebase — default-config rollups shifted
+  within the engine's accepted 2e-3 cross-build drift (nDCG deltas
+  0.0016/0.0022; category a and the model2vec/best-per-language configs
+  byte-identical), models gte-modernbert-base / potion-code-16m-v2
   / per-language transformers, all device=cpu. Quality numbers were
   collected on macOS/arm64 with the reference binary sha; M4 performance
   on helios08 (linux/amd64) with zg @ 321b86b6… built from the same

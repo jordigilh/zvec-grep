@@ -423,10 +423,10 @@
         },
         "zvec/default": {
           "units": [
-            "catalog/Workflow.java::Workflow",
             "catalog/WorkflowCatalog.java::Normalize",
             "catalog/WorkflowCatalog.java::Normalize.labelValue",
             "catalog/WorkflowCatalog.java::WorkflowCatalog",
+            "catalog/WorkflowCatalog.java::WorkflowCatalog.constructor",
             "catalog/WorkflowCatalog.java::WorkflowCatalog.listActions",
             "discovery/DiscoveryFilters.java::DiscoveryFilters",
             "discovery/DiscoveryFilters.java::DiscoveryFilters.applyLabelFilters",
