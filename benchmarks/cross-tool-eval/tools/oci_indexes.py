@@ -44,12 +44,15 @@ DEFAULT_REGISTRY = "ghcr.io/jordigilh/zvec-eval"
 
 
 def repo_for(registry, fx, cfg):
-    return f"{registry}/indexes/{fx}-{cfg}"
+    # completely flat name (no slashes anywhere): the GitHub packages
+    # REST API cannot address names containing slashes for visibility
+    # changes, so the registry prefix is baked into the repo name
+    return f"{registry}-{fx}-{cfg}"
 
 
 def tag_for():
-    arm = json.loads((EVAL / "arms" / "zvec-go-workflow-v1.json").read_text())
-    return arm["zg_commit"].split()[0][:12]
+    combined = json.loads((EVAL / "arms" / "zvec.json").read_text())
+    return combined["zg_commit"].split()[0][:12]
 
 
 def run(cmd, **kw):
