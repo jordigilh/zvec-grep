@@ -263,6 +263,6 @@
     "exact_agreement": 90.3,
     "quadratic_weighted_kappa": 0.884,
     "reconciled_disagreements": 11,
-    "reconciliation_file": "blind/reconciliation-rust-workflow-discovery-v1.json"
+    "reconciliation_file": "blind/reconciliations.json"
   }
 }

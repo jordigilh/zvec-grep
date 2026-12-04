@@ -116,10 +116,10 @@ def main():
 
     if args.action == "push":
         manifest = {}
+        combined = json.loads((EVAL / "arms" / "zvec.json").read_text())
         for fx in args.fixtures:
-            lang = fx.split("-")[0]
-            dom = "inventory" if "inventory" in fx else "workflow"
-            arms = json.loads((EVAL / f"arms/zvec-{lang}-{dom}-v1.json").read_text())
+            arms = {k: v for k, v in combined.items() if k != "fixtures"}
+            arms.update(combined["fixtures"][fx])
             for cfg_name in args.configs:
                 cfg = arms["model_configs"][cfg_name]
                 with tempfile.TemporaryDirectory(prefix="oci-idx-") as tmp:

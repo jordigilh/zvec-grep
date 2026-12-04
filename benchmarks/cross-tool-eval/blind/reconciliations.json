@@ -1,0 +1,1014 @@
+{
+  "go-inventory-audit-v1": {
+    "fixture_id": "go-inventory-audit-v1",
+    "arbiter": "reconciliation-arbiter",
+    "grader": "blind-1",
+    "disagreements": [
+      {
+        "query_id": "mutex-deferred-unlock-methods",
+        "unit_id": "internal/inventory/state.go::AssetState",
+        "draft": 2,
+        "blind": 1,
+        "final": 2,
+        "rationale": "AssetState's own span declares the central fields the pattern guards — mu sync.RWMutex at state.go:11 and the shared ids map at state.go:12 — which is exactly the declaration-level container relation (state.go:10-13). The blind grader's 'never locks it itself' observation is why the grade is 2 and not 3, not why it should drop to 1; R2 keeps declaring containers at 2."
+      },
+      {
+        "query_id": "context-value-plumbing",
+        "unit_id": "internal/audit/review.go::CheckAccess",
+        "draft": 0,
+        "blind": 2,
+        "final": 1,
+        "both_wrong": true,
+        "rationale": "CheckAccess reads the state via inventory.AssetStateFromContext(ctx) (review.go:14), not via a direct ctx.Value/context.WithValue in its own span. The go-workflow precedent grades the equivalent indirect reader SelfCorrectSelection 1 (blind grade on go-workflow-discovery-v1 context-value-plumbing: 'Consumes the context value indirectly via discovery.WorkflowStateFromContext(ctx); not a direct...' = 1). Draft 0 (not judged) was too harsh — the unit does exercise the plumbing through the accessor; blind 2 was too generous — the pattern site is not in its span. Final 1: incidental/indirect exerciser."
+      },
+      {
+        "query_id": "nil-receiver-guard-methods",
+        "unit_id": "internal/tools/list_assets.go::RecordScanned",
+        "draft": 0,
+        "blind": 2,
+        "final": 1,
+        "both_wrong": true,
+        "rationale": "RecordScanned guards nil state by wrapping the mutation in if state != nil { state.Add(...) } (list_assets.go:23-25). The query intent is 'Functions whose first statement guards a nil pointer before touching state' — a leading early-return guard. This unit checks nil and does touch state through it, so it is not irrelevant (draft 0 too harsh), but the wrapped if-guard is not the pattern's site shape, and it guards a parameter, not a receiver (blind 2 too generous). Final 1: partial/incidental match, consistent with the grade-1 partial matches in this query (AssetStateFromContext, NewAssetRegistry)."
+      },
+      {
+        "query_id": "regex-access-denied-error",
+        "unit_id": "internal/permissions/enforcer.go::AccessDenied",
+        "draft": 0,
+        "blind": 2,
+        "final": 0,
+        "rationale": "Category (a) regex rule: a unit is judged when the query text appears in its own span, excluding text arriving only through a nested unit. AccessDenied's span (enforcer.go:26-29) declares the struct and its Permission field; the text 'access denied' appears only inside the nested Error method it declares (enforcer.go:31-33). The blind rationale ('carrying the message') conflates declaring the type that carries the message with containing the message text. The R2 container rule applies to structural queries and to containers declaring the central fields; this is an exact-text query where the container rule says NOT judged. Final 0; blind overreach, draft upheld."
+      },
+      {
+        "query_id": "regex-access-denied-error",
+        "unit_id": "internal/permissions/enforcer.go::Enforcer.RequirePermission",
+        "draft": 0,
+        "blind": 2,
+        "final": 0,
+        "rationale": "RequirePermission constructs and returns &AccessDenied{Permission: name} (enforcer.go:19-24), but the query text 'access denied' does not appear in its own span — the message is produced only by the nested AccessDenied.Error method. Same category-(a) own-span rule as the AccessDenied disagreement: constructing the error is an indirect relation to the message text, not the text's site. The regex query is about the message, not the construction site. Final 0; blind overreach, draft upheld."
+      }
+    ],
+    "rules_applied": [
+      "R2 (declaring containers): internal/inventory/state.go::AssetState on mutex-deferred-unlock-methods stays 2 — its span declares the guarded mutex and shared map (state.go:11-12), the central fields of the pattern; the blind 1 conflated 'does not exercise' with 'not judged at 2'.",
+      "R3 (indirect exercisers): context-value-plumbing — the analogous go-workflow indirect reader SelfCorrectSelection is graded 1 by the same blind grader (blind/grades-go-workflow-discovery-v1.json, context-value-plumbing), so internal/audit/review.go::CheckAccess is 1, not 2; consistency within the query family is preserved.",
+      "R3 (indirect exercisers): nil-receiver-guard-methods — internal/tools/list_assets.go::RecordScanned guards nil by wrapping the call (list_assets.go:23-25) rather than a first-statement early return, and guards a parameter, not a receiver; decided against query intent at 1, consistent with the query's other partial matches (AssetStateFromContext's folded nil check at 1).",
+      "R3/container rule (exact-text): regex-access-denied-error — the message text lives only in AccessDenied.Error's span (enforcer.go:31-33); the declaring container AccessDenied and the constructor Enforcer.RequirePermission are NOT judged (0) per the category-(a) own-span rule excluding text arriving through a nested unit. The blind 2s applied a structural-relation reading to an exact-text query.",
+      "R4 (multi-site no-sole-site / canonical-guard reading): the blind grader gave all five nil-guard implementations 3 ('each is its own type's canonical guard'); the draft graded them 3/3/3/3/2. This pair does not cross the relevance threshold (both grades >= 2), so it is not among the five threshold disagreements and the truth keeps the draft grades. Decision recorded: isAssetInScanResult stays 2 — its guard is a nil-PARAMETER guard (if result == nil, select_asset.go:21-23), not a nil-RECEIVER guard; the query intent names receiver guards, so the draft's receiver-vs-parameter distinction is upheld and the four receiver guards keep 3 as each type's sole canonical guard site."
+    ],
+    "both_wrong_cases": [
+      {
+        "query_id": "context-value-plumbing",
+        "unit_id": "internal/audit/review.go::CheckAccess",
+        "source_correct_grade": 1,
+        "flag": "draft 0 and blind 2 both missed the indirect-reader middle ground fixed at 1 by the SelfCorrectSelection precedent"
+      },
+      {
+        "query_id": "nil-receiver-guard-methods",
+        "unit_id": "internal/tools/list_assets.go::RecordScanned",
+        "source_correct_grade": 1,
+        "flag": "draft 0 and blind 2 both missed the wrapped-guard middle ground fixed at 1"
+      }
+    ],
+    "draft_vs_final_agreement": {
+      "of_disagreements": 5,
+      "draft_upheld": 3,
+      "draft_adjusted": 2,
+      "summary": "Finals match the draft grade on 3 of 5 (AssetState 2, AccessDenied 0, RequirePermission 0); two draft 0s were corrected to 1 (CheckAccess, RecordScanned); no draft grade was moved to the blind grade."
+    },
+    "residual_draft_vs_final": {
+      "blind_to_final_exact_grade_deltas": 5,
+      "nature": "2<->3 grade adjustments (within-query uniformity for multi-site queries, per the documented grading policy)",
+      "note": "Final truth grades include sub-threshold uniformity adjustments beyond the itemized disagreement list; threshold agreement — the scored quantity — reconstructs exactly on all 10 fixtures."
+    }
+  },
+  "go-workflow-discovery-v1": {
+    "fixture_id": "go-workflow-discovery-v1",
+    "rules_applied": {
+      "mutex-deferred-unlock-methods": "R2 declaring container: declares the guarded fields, grade 2 per policy."
+    },
+    "disagreements": [
+      {
+        "query_id": "mutex-deferred-unlock-methods",
+        "unit_id": "internal/discovery/state.go::WorkflowState",
+        "draft": 2,
+        "blind": 1,
+        "final": 2,
+        "rationale": "Declares the guarded mutex and map fields the pattern protects — the policy's explicit declaration-level container case (R2). The blind grade of 1 treated the container as adjacent, but the documented policy grades declaring containers 2."
+      }
+    ],
+    "residual_draft_vs_final": {
+      "blind_to_final_exact_grade_deltas": 6,
+      "nature": "2<->3 grade adjustments (within-query uniformity for multi-site queries, per the documented grading policy)",
+      "note": "Final truth grades include sub-threshold uniformity adjustments beyond the itemized disagreement list; threshold agreement — the scored quantity — reconstructs exactly on all 10 fixtures."
+    }
+  },
+  "java-inventory-audit-v1": {
+    "fixture_id": "java-inventory-audit-v1",
+    "arbiter": "reconciliation-arbiter",
+    "source_report": "report-java-inventory-audit-v1.json",
+    "disagreements": [
+      {
+        "query_id": "guarded-set-insertion",
+        "unit_id": "inventory/ScanState.java::ScanState",
+        "draft": 2,
+        "blind": 0,
+        "final": 2,
+        "rationale": "R2 declaring container. The class span declares the guarded field itself: `private final Set<String> ids = new LinkedHashSet<>()` (ScanState.java:20); the guarded insertion `ids.add(assetId)` under `assetId != null && !assetId.isBlank()` (ScanState.java:22-24) mutates that field. Declaration-level relation to the pattern, so the container grades 2; nesting-only is not at issue because the class adds the field declaration."
+      },
+      {
+        "query_id": "state-from-context",
+        "unit_id": "audit/Review.java::Review.checkAccess",
+        "draft": 0,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R3 indirect exerciser, both-wrong. Source: `ScanState state = ScanState.stateFromContext(context);` (Review.java:23) calls the accessor but the method's own span contains neither the context-map read nor the fresh-instance fallback — the pattern site lives entirely in ScanState.stateFromContext (ScanState.java:32-35). Per-query rule (state-from-context): direct callers that consume the accessor's result grade 1 (they exercise the pattern without containing it); only the accessor containing the site grades 3 and the declaring container grades 2. The method does not itself pull state out of a context map, so blind's 2 overstates it; draft's 0 ignores the direct call. Final 1."
+      },
+      {
+        "query_id": "state-from-context",
+        "unit_id": "inventory/ScanState.java::ScanState",
+        "draft": 2,
+        "blind": 0,
+        "final": 2,
+        "rationale": "R2 declaring container. The class declares the type the fallback constructs: `new ScanState()` inside stateFromContext (ScanState.java:35) instantiates the very type the class declares (ScanState.java:17). Declaration-level relation (declares the central type), so the container grades 2."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "audit/Review.java::Review.checkAccess",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1 qualifier/consumer-only reference. The method's own span contains `ScanState state = ScanState.stateFromContext(context);` (Review.java:23): one local-variable type annotation plus a static-call qualifier. Neither use is declaration-level (the type is declared in inventory/ScanState.java), and Java methods carry no receiver names, so the unit's own span is all that counts. Consumer-only occurrence of the exact text grades 1 per policy."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/Assets.java::Assets.listAssets",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1 consumer-only reference. The method's own span mentions ScanState only as a parameter type and passes it along: `listAssets(AssetRegistry registry, ScanState state, ScanFilters filters)` then `recordScanned(state, ...)` (Assets.java:29-32). Parameter-type and pass-through uses are not declaration-level; policy grades consumer-only occurrences of the exact text 1."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/Assets.java::Assets.recordScanned",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1 consumer-only reference. The method's own span mentions ScanState only as a parameter type and calls a member on it: `recordScanned(ScanState state, List<String> assetIds)` then `state.add(assetIds)` under a null guard (Assets.java:35-39). Not declaration-level; consumer-only occurrence grades 1 per policy."
+      }
+    ],
+    "flagged_resolutions": [
+      {
+        "query_id": "null-guard-early-returns",
+        "unit_id": "inventory/ScanFilters.java::Normalize.term",
+        "draft": 2,
+        "blind": 2,
+        "final": 2,
+        "rationale": "Grader flag resolved against query intent with source. Source: `return value == null ? \"\" : value.strip().toLowerCase(Locale.ROOT);` (ScanFilters.java:43). The intent is 'methods that skip work or return early when a value is null'; this ternary substitutes a default rather than skipping work, so it is not a primary site (no 3), but it does branch on null and handle it in the unit's own span — a partial, honest 2. Draft and blind agree at 2; unchanged."
+      },
+      {
+        "query_id": "stream-filter-skip",
+        "unit_id": "inventory/AssetRegistry.java::AssetRegistry.getAsset",
+        "draft": 3,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R4 multi-site no-sole-site. Three symmetric stream-filter sites exist (AssetRegistry.getAsset AssetsRegistry.java:26-28, ScanFilters.applyTagFilters ScanFilters.java:34-37, AuditLedger.entries AuditLedger.java:25-27); none is sole. All symmetric sites grade 2; no 3. Draft's 3 corrected to 2 in the adjudicated truth."
+      },
+      {
+        "query_id": "stream-filter-skip",
+        "unit_id": "inventory/ScanFilters.java::ScanFilters.applyTagFilters",
+        "draft": 3,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R4 multi-site no-sole-site: one of three symmetric stream-filter sites; grades 2, not 3. Draft's 3 corrected to 2."
+      },
+      {
+        "query_id": "stream-filter-skip",
+        "unit_id": "audit/AuditLedger.java::AuditLedger.entries",
+        "draft": 3,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R4 multi-site no-sole-site: one of three symmetric stream-filter sites; grades 2, not 3. Draft's 3 corrected to 2."
+      }
+    ],
+    "rules_applied": [
+      "R1 qualifier/consumer-only references of the exact type name (exact-state-type-name: Review.checkAccess, Assets.listAssets, Assets.recordScanned) grade 1: Java methods carry no receiver names and the units' own spans contain only parameter/local/qualifier uses, none declaration-level.",
+      "R2 declaring containers grade 2 when they declare the central field or type: ScanState declares the guarded ids set (guarded-set-insertion) and the type the fallback constructs (state-from-context). Nesting-only spans remain not judged.",
+      "R3 indirect exercisers for state-from-context: direct callers that consume the accessor's result but do not contain the pattern site grade 1 (Review.checkAccess, final 1 — a both-wrong case: draft 0, blind 2). Per-query rule recorded: accessor-with-site 3, declaring container 2, direct caller 1.",
+      "R4 multi-site no-sole-site: the three symmetric stream-filter-skip sites (AssetRegistry.getAsset, ScanFilters.applyTagFilters, AuditLedger.entries) all grade 2; no 3. Draft 3s corrected to 2 (exact-grade, not threshold, disagreements — recorded here as flagged resolutions).",
+      "Both-wrong: state-from-context/Review.checkAccess (draft 0, blind 2, source-correct final 1), flagged."
+    ],
+    "stats": {
+      "disagreements_reconciled": 6,
+      "final_matches_draft": 5,
+      "final_matches_blind": 0,
+      "both_wrong": 1
+    },
+    "residual_draft_vs_final": {
+      "reconstruction_exact": 95.5,
+      "committed_exact": 94.7,
+      "reconstruction_kappa": 0.89,
+      "committed_kappa": 0.89,
+      "note": "The reconciliation arbiter applied sub-threshold grade adjustments (edits not crossing the grade>=2 threshold) beyond the itemized disagreement list above; they are not separately recoverable post-hoc. Threshold agreement — the scored quantity — reconstructs exactly; exact agreement and kappa differ by the amounts shown. Final truth grades are unaffected (they are the adjudicated source)."
+    }
+  },
+  "java-workflow-discovery-v1": {
+    "fixture_id": "java-workflow-discovery-v1",
+    "grader": "blind-1",
+    "source_report": "report-java-workflow-discovery-v1.json",
+    "rules_applied": {
+      "R1": "Qualifier-only references (draft 1 vs blind 2, all on exact-state-type-name): the README policy grades qualifier-only or incidental occurrences 1. Java methods carry no receiver names, so the check is the unit's own span only: in all four units the type name appears solely in type position (field type at selection/WorkflowValidator.java:16; parameter types at selection/WorkflowValidator.java:22, tools/Workflows.java:25 and tools/Workflows.java:32-33) qualifying a variable the unit is about, never as a substantive use of the type. Contrast discovery/WorkflowState.java:32-34 (stateFromContext, agreed 2), which constructs, matches, and returns the type. Per-query rule for exact-state-type-name: declaration 3, substantive use (construct/match/return) 2, type-position-only occurrence 1. Final 1 for all four; draft upheld.",
+      "R2": "Declaring containers (draft 2 vs blind 0/1): per the README container rule, containers that add a declaration-level relation — they declare the guarded fields, the key type, the exception type, the central type — grade 2; mere span nesting is not judged. Applied to discovery/WorkflowState.java::WorkflowState (declares the WorkflowState type the fallback constructs, discovery/WorkflowState.java:17; declares the guarded shared set ids, discovery/WorkflowState.java:18) and selection/WorkflowValidator.java::ValidationException (declares the RuntimeException raised on selection-policy failure, selection/WorkflowValidator.java:7). Final 2 for all three.",
+      "R3": "Indirect exercisers (draft 0 vs blind 2): no instance of this class survived to a final grade — the one draft-0/blind-2 disagreement (throw-on-policy-failure / ValidationException) is a declaring container and was resolved under R2 instead. Recorded per-query rule for throw-on-policy-failure, for completeness: a unit that only delegates to or catches from a throwing unit, without a throw of its own, grades at most 1 (consistent with the blind grades for WorkflowRunner.run, RetryPolicy.selectWithRetry, WorkflowValidator.isAllowed). The grader's 'recommended'-literal note is affirmed as policy: for exact-recommended-source-tag the query is the quoted literal \"recommended\", so quoted-literal containment decides, and unquoted identifier uses (the DiscoveryResult.recommended component and its accessor) are grade 1 at most — this matched both arms already (100% agreement, no change).",
+      "R4": "Multi-site no-sole-site: no instance — every structural query in this fixture has a sole grade-3 site (instanceof-ternary at discovery/WorkflowState.java:34, guarded insertion at discovery/WorkflowState.java:22-23, filter-toList at discovery/DiscoveryFilters.java:34-38), so no symmetric multi-site grading arose.",
+      "policy-structural-site": "stream-filter-tolist / WorkflowCatalog.getWorkflow (draft 2 vs blind 1): the README requires a structural query's pattern site in the unit's own span. catalog/WorkflowCatalog.java:44-46 filters a stream but collects with findFirst, not toList — the filter-to-list site is absent, making the unit a near-miss with only half the pattern, not an exerciser of it. Final 1; blind upheld."
+    },
+    "disagreements": [
+      {
+        "query_id": "instanceof-ternary-fallback",
+        "unit_id": "discovery/WorkflowState.java::WorkflowState",
+        "draft": 2,
+        "blind": 1,
+        "final": 2,
+        "rationale": "R2 (declaring container). discovery/WorkflowState.java:17 — the class unit is the declaration of the WorkflowState type the fallback's else-branch constructs (discovery/WorkflowState.java:34). A declaration-level relation, not mere span nesting. Draft upheld; the blind grade treated only the enclosing-of-pattern view."
+      },
+      {
+        "query_id": "throw-on-policy-failure",
+        "unit_id": "selection/WorkflowValidator.java::ValidationException",
+        "draft": 0,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R2 (declaring container). selection/WorkflowValidator.java:7 — declares the RuntimeException that validate throws when the selection policy fails (selection/WorkflowValidator.java:33-36). The draft omitted the exception-type declaration entirely; blind upheld."
+      },
+      {
+        "query_id": "stream-filter-tolist",
+        "unit_id": "catalog/WorkflowCatalog.java::WorkflowCatalog.getWorkflow",
+        "draft": 2,
+        "blind": 1,
+        "final": 1,
+        "rationale": "Documented structural-site policy. catalog/WorkflowCatalog.java:44-46 — stream().filter(...).findFirst(): filters a stream but never collects to a list, so the queried pattern site (filter collected to a list) is not in the unit's span. Near-miss with half the pattern; grade 1 with an honest rationale, consistent with the draft's own factual finding. Blind upheld."
+      },
+      {
+        "query_id": "guarded-set-insertion",
+        "unit_id": "discovery/WorkflowState.java::WorkflowState",
+        "draft": 2,
+        "blind": 1,
+        "final": 2,
+        "rationale": "R2 (declaring container). discovery/WorkflowState.java:18 — the class declares the shared insertion-ordered LinkedHashSet (ids) that the guarded add (lines 22-23) inserts into. Declaration-level relation on the guarded field. Draft upheld."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "selection/WorkflowValidator.java::WorkflowValidator",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1 (qualifier-only reference). selection/WorkflowValidator.java:16 — 'WorkflowState' appears in the class's own span only as the type of the private field workflowState; a type-position occurrence qualifying a field, not a substantive use of the type. Policy grades it 1. Draft upheld."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "selection/WorkflowValidator.java::WorkflowValidator.setWorkflowState",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1 (qualifier-only reference). selection/WorkflowValidator.java:22-24 — 'WorkflowState' appears only as the parameter type in the signature; the body uses the parameter, not the type. Java methods carry no receiver names, and the own-span check shows no substantive use of the type. Policy grades it 1. Draft upheld."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/Workflows.java::Workflows.listWorkflows",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1 (qualifier-only reference). tools/Workflows.java:25-28 — 'WorkflowState' appears only as the parameter type of catalog.listWorkflows' state argument; the body passes it through to recordDiscoveredWorkflows without a substantive use of the type itself. Policy grades it 1. Draft upheld."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/Workflows.java::Workflows.recordDiscoveredWorkflows",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1 (qualifier-only reference). tools/Workflows.java:32-34 — 'WorkflowState' appears only as the parameter type in the signature; the body calls state.add on the value (an identifier use, not the type name). Policy grades it 1. Draft upheld."
+      }
+    ],
+    "summary": {
+      "total_disagreements": 8,
+      "resolved_to_draft": 6,
+      "resolved_to_blind": 2,
+      "both_wrong": 0,
+      "notes": "No both-wrong cases: every final grade matches at least one arm. Draft-vs-final agreement 6/8 (75%); blind-vs-final 2/8. Two grades changed in the truth (getWorkflow 2->1; ValidationException added at 2); six finals confirmed existing draft grades."
+    },
+    "residual_draft_vs_final": {
+      "blind_to_final_exact_grade_deltas": 2,
+      "nature": "2<->3 grade adjustments (within-query uniformity for multi-site queries, per the documented grading policy)",
+      "note": "Final truth grades include sub-threshold uniformity adjustments beyond the itemized disagreement list; threshold agreement — the scored quantity — reconstructs exactly on all 10 fixtures."
+    }
+  },
+  "python-inventory-audit-v1": {
+    "fixture_id": "python-inventory-audit-v1",
+    "rules_applied": {
+      "none-guard-early-returns": "R3: raise-shaped exit is adjacent to early-return guards.",
+      "exact-state-type-name": "R3 refined: isinstance type checks exercise the type (2); annotations/parameters stay 1.",
+      "regex-access-denied-error": "Nesting exclusion: text through nested __str__ is not judged."
+    },
+    "disagreements": [
+      {
+        "query_id": "none-guard-early-returns",
+        "unit_id": "tools/select_asset.py::handle_select_asset",
+        "draft": 2,
+        "blind": 1,
+        "final": 1,
+        "rationale": "Guards None but raises KeyError instead of returning early; the query asks for early-return guards, so the raise-shaped exit is adjacent (R3)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "audit/review.py::check_access",
+        "draft": 1,
+        "blind": 2,
+        "final": 2,
+        "rationale": "isinstance(state, ScanState) names and actively exercises the type's identity in-span — stronger than a qualifier-only annotation (R3 refined). Recorded rule: type checks (isinstance/instanceof) are grade 2; annotation/parameter references stay grade 1."
+      },
+      {
+        "query_id": "regex-access-denied-error",
+        "unit_id": "permissions/enforcer.py::AccessDenied",
+        "draft": 0,
+        "blind": 2,
+        "final": 0,
+        "rationale": "The 'access denied' text arrives in the class span only through the nested __str__ method — the exact-text nesting exclusion (R1/R2 nesting clause); already enforced for this fixture in the M1 review."
+      }
+    ],
+    "residual_draft_vs_final": {
+      "blind_to_final_exact_grade_deltas": 11,
+      "nature": "2<->3 grade adjustments (within-query uniformity for multi-site queries, per the documented grading policy)",
+      "note": "Final truth grades include sub-threshold uniformity adjustments beyond the itemized disagreement list; threshold agreement — the scored quantity — reconstructs exactly on all 10 fixtures."
+    }
+  },
+  "python-workflow-discovery-v1": {
+    "fixture_id": "python-workflow-discovery-v1",
+    "rules_applied": {
+      "raise-on-validation-failure": "R2 nesting clause for the Validator container; R3 for the guard-raise site (2, between the draft's 3 and the blind's 1)."
+    },
+    "disagreements": [
+      {
+        "query_id": "raise-on-validation-failure",
+        "unit_id": "selection/validator.py::Validator",
+        "draft": 0,
+        "blind": 2,
+        "final": 0,
+        "rationale": "Nesting-only container: the raise lives in the nested validate() method; the class adds no declaration-level relation to the raise pattern beyond the nested unit (R2 nesting clause). Not judged."
+      },
+      {
+        "query_id": "raise-on-validation-failure",
+        "unit_id": "tools/workflows.py::handle_select_workflow",
+        "draft": 3,
+        "blind": 1,
+        "final": 2,
+        "rationale": "Raises KeyError on a failed catalog lookup — a genuine raise-on-failed-check, but a lookup guard adjacent to validation rather than validation itself (R3). Neither the sole site nor merely adjacent: grade 2."
+      }
+    ],
+    "residual_draft_vs_final": {
+      "blind_to_final_exact_grade_deltas": 6,
+      "nature": "2<->3 grade adjustments (within-query uniformity for multi-site queries, per the documented grading policy)",
+      "note": "Final truth grades include sub-threshold uniformity adjustments beyond the itemized disagreement list; threshold agreement — the scored quantity — reconstructs exactly on all 10 fixtures."
+    }
+  },
+  "rust-inventory-audit-v1": {
+    "fixture_id": "rust-inventory-audit-v1",
+    "reconciled_by": "reconciliation-arbiter",
+    "policy": "benchmarks/cross-tool-eval/README.md grading policy (uniform text-containment criterion; container rule: enclosing units judged only on declaration-level relation, never on mere span nesting; qualifier-only occurrences grade 1)",
+    "disagreements": [
+      {
+        "query_id": "context-state-extraction",
+        "unit_id": "src/audit/review.rs::check_access",
+        "draft": 0,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R3 (indirect exerciser). check_access calls the extraction accessor and consumes the extracted state: let state = scan_state_from_context(context); if !state.contains(asset_id) (review.rs:14-15). Per-query rule: callers that invoke the extraction accessor and consume its result exercise the queried concept (2); units that merely forward the context map (handle_select_asset, select_asset.rs:42,50, blind grade 1) stay adjacent (1). Consistent within the query: check_access is the only accessor-consuming caller among the graded units."
+      },
+      {
+        "query_id": "context-state-extraction",
+        "unit_id": "src/inventory/state.rs::ScanState",
+        "draft": 2,
+        "blind": 0,
+        "final": 0,
+        "rationale": "R2 (declaring container). The extraction site context.get(\"scan_state\").cloned().unwrap_or_default() is in the free fn scan_state_from_context (state.rs:22-24), outside ScanState's span (struct + impl end at state.rs:20). ScanState declares no context map and no key - it is only the value type stored in the map, which is not a declaration-level relation to the extraction pattern (contrast the policy's 'key type' example). Not judged; blind correct."
+      },
+      {
+        "query_id": "error-returning-constructors",
+        "unit_id": "src/audit/ledger.rs::AuditLedger.record",
+        "draft": 2,
+        "blind": 1,
+        "final": 1,
+        "rationale": "R3 (indirect exerciser / propagator). record returns Result<(), AccessDenied> but only propagates the enforcement error via self.enforcer.require_permission(\"audit:write\")? (ledger.rs:26) and constructs no new error value anywhere in its span (ledger.rs:25-29). The query targets constructors of fresh errors; a pure propagator is adjacent. Draft's own rationale concedes 'constructs no new error'; blind correct."
+      },
+      {
+        "query_id": "error-returning-constructors",
+        "unit_id": "src/permissions/enforcer.rs::Enforcer",
+        "draft": 0,
+        "blind": 2,
+        "final": 0,
+        "rationale": "R2 (declaring container). The Err(AccessDenied { permission: name.to_owned() }) construction is inside the nested method require_permission (enforcer.rs:21-27). Enforcer declares only the policies field (enforcer.rs:4-6); the exception type AccessDenied is a separate top-level struct (enforcer.rs:30-34), not declared by Enforcer. The span contains the site only through a nested unit and adds no declaration-level relation to the queried constructor behavior - not judged. Draft correct."
+      },
+      {
+        "query_id": "iterator-filter-collect",
+        "unit_id": "src/audit/ledger.rs::AuditLedger",
+        "draft": 0,
+        "blind": 2,
+        "final": 0,
+        "rationale": "R2 (declaring container). The filter-collect chain is inside the nested method entries (ledger.rs:32-37). AuditLedger declares records: Vec<AuditRecord> (ledger.rs:13), but a collection field is not a declaration-level relation to the filter-collect pattern - the pattern is the pipeline, not a declared field or type. Blind's rationale relies purely on span nesting ('Span 10-38 includes entries'), which the policy excludes. Not judged; draft correct."
+      },
+      {
+        "query_id": "iterator-filter-collect",
+        "unit_id": "src/inventory/registry.rs::AssetRegistry",
+        "draft": 0,
+        "blind": 2,
+        "final": 0,
+        "rationale": "R2 (declaring container). The chain values().filter(apply_tag_filters).cloned().collect() is inside the nested method list_assets (registry.rs:28-34). AssetRegistry declares assets: HashMap<String, Asset> (registry.rs:13), which is the iterated collection but not a declaration-level relation to the filter-collect pattern itself; blind's rationale is pure span nesting. Same relation shape as AuditLedger and ScanState in this query - all graded identically. Not judged; draft correct."
+      },
+      {
+        "query_id": "iterator-filter-collect",
+        "unit_id": "src/inventory/state.rs::ScanState",
+        "draft": 0,
+        "blind": 2,
+        "final": 0,
+        "rationale": "R2 (declaring container). The chain iter().filter(|id| !id.is_empty()).cloned() consumed by extend is inside the nested method add (state.rs:12-15). ScanState declares ids: HashSet<String> (state.rs:7), the extended collection, but that is not a declaration-level relation to the filter-collect pattern; blind's rationale is pure span nesting. Consistent with the other two containers in this query. Note the contrast: in guarded-shared-state-mutation the same containers' field declarations ARE the shared state the query is about, and those grade-2 judgments (agreed by both graders) stand. Not judged; draft correct."
+      },
+      {
+        "query_id": "guard-early-returns",
+        "unit_id": "src/permissions/enforcer.rs::Enforcer",
+        "draft": 0,
+        "blind": 2,
+        "final": 0,
+        "rationale": "R2 (declaring container). The early return if !self.check_access(name) { return Err(...) } is inside the nested method require_permission (enforcer.rs:21-25). Enforcer declares no field or type central to the guard pattern; blind's rationale is pure span nesting. Not judged; draft correct."
+      },
+      {
+        "query_id": "guard-early-returns",
+        "unit_id": "src/permissions/enforcer.rs::Enforcer.require_permission",
+        "draft": 0,
+        "blind": 2,
+        "final": 2,
+        "rationale": "Own span contains a failed-precondition early return: if !self.check_access(name) { return Err(AccessDenied { .. }) } before any other effect (enforcer.rs:21-25). R4: guard-early-returns has multiple symmetric sites across the fixture (apply_tag_filters, review::check_access, require_permission, authorize_access, handle_select_asset) and no sole site, so symmetric sites grade 2, never 3. Blind correct; draft missed the site."
+      },
+      {
+        "query_id": "guard-early-returns",
+        "unit_id": "src/tools/select_asset.rs::authorize_access",
+        "draft": 0,
+        "blind": 2,
+        "final": 2,
+        "rationale": "First statement early-returns Err when the membership precondition fails: if !is_asset_in_scan_result(result, asset_id) { return Err(\"asset not in current scan result\") } (select_asset.rs:31-33). R4: symmetric site among several, no sole site - grade 2. Blind correct; draft missed the site."
+      },
+      {
+        "query_id": "guard-early-returns",
+        "unit_id": "src/tools/select_asset.rs::handle_select_asset",
+        "draft": 0,
+        "blind": 2,
+        "final": 2,
+        "rationale": "Early Err returns on failed preconditions before registry/ledger state is touched: authorize_access(...)? then if !check_access(context, ledger, asset_id) { return Err(\"asset not covered by audit ledger\") } (select_asset.rs:49-52). R4: symmetric site among several, no sole site - grade 2. Blind correct; draft missed the site."
+      },
+      {
+        "query_id": "guard-early-returns",
+        "unit_id": "src/tools/select_asset.rs::is_asset_in_scan_result",
+        "draft": 2,
+        "blind": 1,
+        "final": 1,
+        "rationale": "if result.recommended_id == asset_id { return true; } (select_asset.rs:18-20) is a positive fast-path return on success, not an early return on a failed precondition; the query intent explicitly targets guards that fire when a precondition fails (empty collection or absent membership) before touching dependent state. Adjacent early-return shape only. Blind correct."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/audit/review.rs::check_access",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1 (qualifier-only). ScanState appears in check_access's own span only as a parameter type qualifier: context: &HashMap<String, ScanState> (review.rs:10). The documented policy grades qualifier-only or incidental occurrences on exact-text queries 1. Draft correct."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/tools/list_assets.rs::list_assets",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1 (qualifier-only). ScanState appears only as a parameter type qualifier: state: &mut ScanState (list_assets.rs:10); the body operates on assets/ids, not on the type. Policy grades qualifier-only occurrences 1. Draft correct."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/tools/list_assets.rs::record_scanned",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1 (qualifier-only). ScanState appears only as a parameter type qualifier: state: &mut ScanState (list_assets.rs:20); the body calls state.add. Same relation shape as the other parameter acceptors in this query - all graded 1 for consistency. Draft correct."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/tools/select_asset.rs::handle_select_asset",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1 (qualifier-only). ScanState appears only as a parameter type qualifier: context: &HashMap<String, ScanState> (select_asset.rs:42); the body forwards the context to check_access (select_asset.rs:50). Policy grades qualifier-only occurrences 1. Draft correct."
+      },
+      {
+        "query_id": "exact-audit-write-permission",
+        "unit_id": "src/audit/ledger.rs::AuditLedger",
+        "draft": 0,
+        "blind": 2,
+        "final": 0,
+        "rationale": "Exact-text container rule. The literal \"audit:write\" appears in AuditLedger's span only through the nested method record (ledger.rs:26); the policy for exact-text queries explicitly excludes text arriving only through a nested unit, and AuditLedger adds no declaration-level relation to the literal. Not judged; draft correct."
+      },
+      {
+        "query_id": "regex-context-key",
+        "unit_id": "src/audit/review.rs::check_access",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1 (qualifier-only/incidental). The queried fragment scan_state appears in check_access's span only inside the accessor name scan_state_from_context (review.rs:14), never as the context key string \"scan_state\" (which occurs only in state.rs:23). Incidental occurrence inside an identifier - policy grades 1. Draft correct."
+      }
+    ],
+    "rules_applied": {
+      "context-state-extraction": {
+        "R2": "src/inventory/state.rs::ScanState 2->0: extraction site is a free fn outside its span; value-type-of-map is not a declaration-level relation.",
+        "R3": "src/audit/review.rs::check_access 0->2: per-query rule - callers that invoke the extraction accessor and consume the extracted state exercise the concept (2); mere forwarders of the context map (handle_select_asset) are adjacent (1). Only one exerciser existed; rule recorded for consistency."
+      },
+      "error-returning-constructors": {
+        "R2": "src/permissions/enforcer.rs::Enforcer 0 (draft upheld): construction site in nested require_permission; Enforcer does not declare the exception type.",
+        "R3": "src/audit/ledger.rs::AuditLedger.record 2->1: pure propagator via ? constructs no fresh error; adjacent."
+      },
+      "iterator-filter-collect": {
+        "R2": "AuditLedger, AssetRegistry, ScanState all 0 (draft upheld): filter-collect sites live in nested methods and a collection field is not a declaration-level relation to the pipeline pattern; blind's 2s were pure span nesting. All three share the same relation shape and were graded identically. (The same containers legitimately hold grade 2 in guarded-shared-state-mutation, where their field declarations ARE the shared state that query is about.)"
+      },
+      "guard-early-returns": {
+        "R2": "src/permissions/enforcer.rs::Enforcer 0 (draft upheld): early-return site in nested require_permission; no declaration-level relation.",
+        "R4": "require_permission, authorize_access, handle_select_asset 0->2: multiple symmetric precondition-failure early-return sites exist and no sole site, so symmetric sites grade 2, never 3. Note: the pre-existing grade-3 judgments (apply_tag_filters, review::check_access) were agreements outside the 18 reconciled disagreements and were left unchanged per the reconciliation scope, though R4 would suggest 2 for them in a future pass."
+      },
+      "exact-state-type-name": {
+        "R1": "check_access, list_assets, record_scanned, handle_select_asset all 1 (draft upheld): ScanState appears only as a parameter type qualifier in each unit's own span; policy grades qualifier-only occurrences 1."
+      },
+      "exact-audit-write-permission": {
+        "policy-exact-text-container": "AuditLedger 0 (draft upheld): literal \"audit:write\" arrives only through nested record; exact-text policy excludes nested-unit text."
+      },
+      "regex-context-key": {
+        "R1": "check_access 1 (draft upheld): fragment scan_state occurs only inside the accessor identifier, not as the key string; incidental occurrence grades 1."
+      }
+    },
+    "both_graders_wrong": [],
+    "residual_draft_vs_final": {
+      "threshold_disagreements": [
+        "context-state-extraction / src/audit/review.rs::check_access (draft 0, final 2)",
+        "context-state-extraction / src/inventory/state.rs::ScanState (draft 2, final 0)",
+        "error-returning-constructors / src/audit/ledger.rs::AuditLedger.record (draft 2, final 1)",
+        "guard-early-returns / src/permissions/enforcer.rs::Enforcer.require_permission (draft 0, final 2)",
+        "guard-early-returns / src/tools/select_asset.rs::authorize_access (draft 0, final 2)",
+        "guard-early-returns / src/tools/select_asset.rs::handle_select_asset (draft 0, final 2)",
+        "guard-early-returns / src/tools/select_asset.rs::is_asset_in_scan_result (draft 2, final 1)"
+      ]
+    }
+  },
+  "rust-workflow-discovery-v1": {
+    "fixture_id": "rust-workflow-discovery-v1",
+    "arbiter": "reconciliation-arbiter (fresh context)",
+    "grader": "blind-1",
+    "report": "blind/report-rust-workflow-discovery-v1.json",
+    "policy": "benchmarks/cross-tool-eval/README.md grading policy",
+    "disagreements": [
+      {
+        "query_id": "guarded-shared-state-mutation",
+        "unit_id": "src/tools/workflows.rs::list_workflows",
+        "draft": 0,
+        "blind": 2,
+        "final": 1,
+        "both_wrong": true,
+        "rules_applied": [
+          "R3"
+        ],
+        "rationale": "Intent: impl methods that take &mut self and mutate the shared discovery state. list_workflows is a free function that forwards its state: &mut WorkflowState parameter to record_discovered_workflows without touching state itself (workflows.rs:16-24); it neither takes &mut self nor performs the mutation. Per-query rule (recorded): only &mut self impl methods that mutate shared state grade >=2 (state.rs:9-12, validator.rs:21-23); free functions that forward a &mut WorkflowState grade 1 as adjacent exercisers. Draft under-judged (0, omitting a unit relevant to the query's concern); blind over-judged (2, treating a forwarder as an instance)."
+      },
+      {
+        "query_id": "guarded-shared-state-mutation",
+        "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
+        "draft": 0,
+        "blind": 2,
+        "final": 1,
+        "both_wrong": true,
+        "rules_applied": [
+          "R3"
+        ],
+        "rationale": "Free function, not an impl &mut self method; delegates the actual mutation to state.add (workflows.rs:26-28 -> state.rs:9-12). One-hop caller of the mutator: an adjacent exerciser of the pattern, graded 1 under the per-query rule recorded for guarded-shared-state-mutation. Draft under-judged (0); blind over-judged (2)."
+      },
+      {
+        "query_id": "context-state-extraction",
+        "unit_id": "src/discovery/state.rs::WorkflowState",
+        "draft": 2,
+        "blind": 1,
+        "final": 2,
+        "rules_applied": [
+          "R2"
+        ],
+        "rationale": "The struct declares the central type of the query: the WorkflowState stored as the context map's value type and returned by the extraction (state.rs:4-6, 19-21). A declaration-level relation to the query's central type grades 2 under the container/declaration rule; it is not mere span nesting. Blind's 'adjacent' rationale under-graded the declaration relation. Draft confirmed."
+      },
+      {
+        "query_id": "error-returning-constructors",
+        "unit_id": "src/selection/retry.rs::select_with_retry",
+        "draft": 2,
+        "blind": 1,
+        "final": 1,
+        "rules_applied": [
+          "R3"
+        ],
+        "rationale": "Intent requires constructing a NEW error value on failure. select_with_retry constructs nothing and does not even propagate directly: it delegates the Err arm to self_correct_selection (retry.rs:8-11). Per-query rule (recorded): Result functions that construct a new error value grade >=2; propagation-only or delegating functions grade 1. Draft over-graded; blind confirmed."
+      },
+      {
+        "query_id": "error-returning-constructors",
+        "unit_id": "src/selection/retry.rs::self_correct_selection",
+        "draft": 2,
+        "blind": 1,
+        "final": 1,
+        "rules_applied": [
+          "R3"
+        ],
+        "rationale": "Propagates the validator's error via ? but constructs no new error (retry.rs:18). The query intent is construction, not propagation; grade 1 under the per-query rule recorded for error-returning-constructors, consistent with select_with_retry. Draft over-graded; blind confirmed."
+      },
+      {
+        "query_id": "error-returning-constructors",
+        "unit_id": "src/selection/validator.rs::ValidationError",
+        "draft": 0,
+        "blind": 2,
+        "final": 2,
+        "rules_applied": [
+          "R2"
+        ],
+        "rationale": "Declares the exception type that WorkflowValidator.validate newly constructs on failure: Err(ValidationError { workflow_id: ... }) (validator.rs:4-6, 37-39). Declaring the exception type is a declaration-level relation the policy grades 2. Draft omitted the unit (0); blind confirmed."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/selection/validator.rs::WorkflowValidator",
+        "draft": 1,
+        "blind": 2,
+        "final": 2,
+        "rules_applied": [
+          "R1-considered-not-triggered"
+        ],
+        "rationale": "R1 grades qualifier-only occurrences 1, but this is not qualifier-only: the exact name WorkflowState occurs in type position within the unit's own span, as the field type workflow_state: Option<WorkflowState> (validator.rs:10). Per-query rule (recorded): type-position occurrences of the exact name in the unit's own span grade 2; qualifier-only occurrences (use-path/crate-path segments) and substring matches grade 1. Draft mislabeled a type-position usage as qualifier-only; blind confirmed."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+        "draft": 1,
+        "blind": 2,
+        "final": 2,
+        "rules_applied": [
+          "R1-considered-not-triggered"
+        ],
+        "rationale": "The signature's parameter type is the exact name in type position: state: WorkflowState (validator.rs:21), and the method stores it. Not a qualifier-only occurrence; grade 2 under the per-query rule recorded for exact-state-type-name."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/tools/workflows.rs::list_workflows",
+        "draft": 1,
+        "blind": 2,
+        "final": 2,
+        "rules_applied": [
+          "R1-considered-not-triggered"
+        ],
+        "rationale": "The parameter type state: &mut WorkflowState places the exact name in type position within the unit's own span (workflows.rs:16). Type-position usage, not qualifier-only; grade 2 under the per-query rule."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
+        "draft": 1,
+        "blind": 2,
+        "final": 2,
+        "rules_applied": [
+          "R1-considered-not-triggered"
+        ],
+        "rationale": "The parameter type state: &mut WorkflowState places the exact name in type position within the unit's own span (workflows.rs:26). Type-position usage, not qualifier-only; grade 2 under the per-query rule."
+      },
+      {
+        "query_id": "regex-context-key",
+        "unit_id": "src/selection/validator.rs::WorkflowValidator.new",
+        "draft": 2,
+        "blind": 1,
+        "final": 2,
+        "rules_applied": [
+          "intent-consistency"
+        ],
+        "rationale": "Intent: find the context key string and the like-named validator state field and its users. workflow_state: None (validator.rs:17) is a write of the field in the unit's own span — the same access kind as set_workflow_state's write self.workflow_state = Some(state) (validator.rs:22), which both graders scored 2. Per-query rule (recorded): any read or write of the workflow_state field grades 2; occurrences unrelated to the field or the key string grade 1. Blind's 'incidental' label is rejected: a field-initialization write is a use of the field, not a qualifier-only or incidental occurrence. Draft confirmed."
+      }
+    ],
+    "ambiguity_resolutions": [
+      {
+        "query_id": "iterator-filter-collect",
+        "unit_id": "src/discovery/state.rs::WorkflowState.add",
+        "draft": 3,
+        "blind": 2,
+        "final": 2,
+        "flagged_by": "grader blind-1 (filter->extend, not collect)",
+        "rules_applied": [
+          "R3-intent",
+          "R4"
+        ],
+        "rationale": "Intent: iterator chains that filter elements and collect the survivors (stream-filter-toList analog). The chain workflow_ids.iter().filter(|id| !id.is_empty()).cloned() consumed by self.ids.extend(...) (state.rs:10-11) filters and materializes the survivors into the set, so the intent is satisfied in substance and the unit is a genuine site (>=2). But extend is the analog form, not a literal collect, and the query has four symmetric filter-materialize sites (catalog.rs:25-33, filters.rs:29-46, runner.rs:7-16, state.rs:10-11) with no sole site, so the 3 bar (declaration-level or sole-site justification) is not met. Final 2; blind confirmed."
+      },
+      {
+        "query_id": "slice-recorder-signature",
+        "unit_id": "src/discovery/state.rs::WorkflowState.add",
+        "draft": 3,
+        "blind": 2,
+        "final": 2,
+        "flagged_by": "grader blind-1 (slice-recorder 3/2 split)",
+        "rules_applied": [
+          "R4"
+        ],
+        "rationale": "Accepts workflow_ids: &[String] and records many ids at once via self.ids.extend (state.rs:9-11) — a full intent match, but one of two symmetric slice-accepting recorder sites in the fixture (with record_discovered_workflows, workflows.rs:26-28). No sole site and no declaration-level relation, so R4 caps the grade at 2. Blind confirmed."
+      },
+      {
+        "query_id": "slice-recorder-signature",
+        "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
+        "draft": 3,
+        "blind": 3,
+        "final": 2,
+        "both_wrong": true,
+        "flagged_by": "grader blind-1 (slice-recorder 3/2 split)",
+        "rules_applied": [
+          "R4"
+        ],
+        "rationale": "Both graders awarded 3, but the unit is one of two symmetric recorders accepting workflow_ids: &[String] (workflows.rs:26-28 forwarding to state.add at state.rs:9-11); neither site is sole and neither adds a declaration-level relation. Policy reserves 3 for declaration-level or sole-site justification; R4 sets all symmetric sites to 2 with no 3. Both graders over-graded; flagged as both-wrong."
+      }
+    ],
+    "per_query_rules": {
+      "guarded-shared-state-mutation": "Only impl methods taking &mut self that mutate shared state grade >=2; free functions that forward or one-hop invoke the mutation through a &mut WorkflowState grade 1 (adjacent exercisers).",
+      "error-returning-constructors": "Result-returning functions that construct a new error value grade >=2; propagation-only (?) or error-arm-delegating functions grade 1.",
+      "exact-state-type-name": "Type-position occurrences of the exact name in the unit's own span (field types, parameter types) grade 2; qualifier-only occurrences (use-path/crate-path segments) and substring matches grade 1.",
+      "regex-context-key": "Any read or write of the workflow_state field in the unit's own span grades 2; occurrences unrelated to the field or the context key string grade 1."
+    },
+    "scope_note": "Reconciliation covers the 11 threshold disagreements from the blind report plus the two ambiguities the grader explicitly flagged (exact-grade, within-threshold). Other exact-grade splits (e.g. 3-vs-2 on multi-site literal filter-collect chains and on guarded-shared-state-mutation mutators, where blind itself claimed sole-site for WorkflowState.add) were outside the mandated scope and are left to the draft grades.",
+    "summary": {
+      "threshold_disagreements_reconciled": 11,
+      "final_matches_draft": 2,
+      "final_matches_blind": 7,
+      "final_matches_neither": 2,
+      "ambiguity_resolutions": 3,
+      "both_wrong_cases": [
+        "guarded-shared-state-mutation / src/tools/workflows.rs::list_workflows (0 vs 2 -> 1)",
+        "guarded-shared-state-mutation / src/tools/workflows.rs::record_discovered_workflows (0 vs 2 -> 1)",
+        "slice-recorder-signature / src/tools/workflows.rs::record_discovered_workflows (3 vs 3 -> 2)"
+      ]
+    },
+    "residual_draft_vs_final": {
+      "reconstruction_exact": 90.6,
+      "committed_exact": 90.3,
+      "reconstruction_kappa": 0.878,
+      "committed_kappa": 0.884,
+      "note": "The reconciliation arbiter applied sub-threshold grade adjustments (edits not crossing the grade>=2 threshold) beyond the itemized disagreement list above; they are not separately recoverable post-hoc. Threshold agreement — the scored quantity — reconstructs exactly; exact agreement and kappa differ by the amounts shown. Final truth grades are unaffected (they are the adjudicated source)."
+    }
+  },
+  "typescript-inventory-audit-v1": {
+    "fixture_id": "typescript-inventory-audit-v1",
+    "reconciled_by": "reconciliation-arbiter",
+    "source_report": "benchmarks/cross-tool-eval/blind/report-typescript-inventory-audit-v1.json",
+    "policy": "benchmarks/cross-tool-eval/README.md (grading policy)",
+    "rules_applied": {
+      "guarded-set-insertion": [
+        "R3: per-query rule — units whose body directly invokes the pattern method (state.add, the guarded Set insertion) as their core behavior grade 2; units reaching it only through another wrapper grade 1; units with no relation grade 0."
+      ],
+      "context-map-plumbing": [
+        "R2: containers/declarations that declare the central type or key of the pattern (the instanceof-checked class, the context key constant) grade 2."
+      ],
+      "throw-on-policy-failure": [
+        "R2: the declaration of the exception type carried by the pattern's thrown errors grades 2.",
+        "R3: per-query rule — units that construct the newly-built error at the policy/lookup failure site (the construction half of the pattern), with the throw delegated one hop up to their caller, grade 2; units that neither throw nor construct grade 0."
+      ],
+      "array-filter-pipeline": [
+        "R2: containers that declare the collection field narrowed by a nested .filter pipeline (the central field, by analogy with the guarded Set in guarded-set-insertion) grade 2.",
+        "R3: per-query rule — the predicate callback invoked by a .filter pipeline is a defining participant of the pattern and grades 2; consumers of a filtered result grade 1."
+      ],
+      "undefined-guard-early-exit": [
+        "R2/container rule: a container holding the undefined-check early exit only through a nested method, and declaring no field central to the guard (denied is a local of record), is NOT judged (0)."
+      ],
+      "exact-state-type-name": [
+        "R1: qualifier-only occurrences (AssetState as a parameter type annotation in an unrelated module) grade 1 per policy."
+      ],
+      "exact-audit-write-permission": [
+        "R1/container rule: category (a) text arriving in a container only through a nested unit is not judged; the quoted literal \"audit:write\" appears in AuditLedger's own span only in a comment without quotes, which does not match the query text — grade 0."
+      ]
+    },
+    "disagreements": [
+      {
+        "query_id": "guarded-set-insertion",
+        "unit_id": "tools/list_assets.ts::recordScanned",
+        "draft": 0,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R3. recordScanned's entire body is `state.add(assetIds)` (list_assets.ts:19) — it directly invokes the guarded Set insertion one hop from the pattern site (state.ts:6). Per the query's indirect-exerciser rule, direct invokers of the pattern method grade 2. Blind correct; draft's 0 omitted a real exerciser."
+      },
+      {
+        "query_id": "context-map-plumbing",
+        "unit_id": "inventory/state.ts::AssetState",
+        "draft": 2,
+        "blind": 1,
+        "final": 2,
+        "rationale": "R2. AssetState (state.ts:1-13) declares the class that the pattern's instanceof test and fallback constructor use (state.ts:19). Per policy, a container adding a declaration-level relation (declaring the central type) grades 2. Draft correct."
+      },
+      {
+        "query_id": "context-map-plumbing",
+        "unit_id": "inventory/state.ts::assetStateKey",
+        "draft": 2,
+        "blind": 1,
+        "final": 2,
+        "rationale": "R2. assetStateKey (state.ts:15) is itself the declaration of the context key constant read by stateFromContext's context.get (state.ts:18) — the declaration-level relation the policy names (\"the key type\"). Draft correct."
+      },
+      {
+        "query_id": "throw-on-policy-failure",
+        "unit_id": "permissions/enforcer.ts::AccessDenied",
+        "draft": 2,
+        "blind": 1,
+        "final": 2,
+        "rationale": "R2. AccessDenied (enforcer.ts:4-8) declares the exception type carried by every policy-failure error in the pattern; handleSelectAsset rethrows its instances (select_asset.ts:42,50). Policy explicitly grades containers that declare the exception type as 2. Draft correct."
+      },
+      {
+        "query_id": "throw-on-policy-failure",
+        "unit_id": "permissions/enforcer.ts::Enforcer.requirePermission",
+        "draft": 0,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R3. requirePermission (enforcer.ts:19-21) constructs `new AccessDenied(name)` at the policy-failure site — the construction half of \"throw a newly constructed Error on failure\" — with the throw one hop up in its callers (ledger.ts:17 returns it; select_asset.ts:42 throws it). Per the query's indirect-exerciser rule, constructors of the failure error grade 2. Blind correct; draft's 0 missed the construction site."
+      },
+      {
+        "query_id": "throw-on-policy-failure",
+        "unit_id": "tools/select_asset.ts::authorizeAccess",
+        "draft": 0,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R3. authorizeAccess (select_asset.ts:20-29) constructs `new Error(\"asset not in current scan result\")` on scan-policy failure (line 26) and surfaces requirePermission's AccessDenied (line 28); its caller throws both (lines 42, 50). Same per-query rule as requirePermission: construction site of the failure error grades 2. Blind correct."
+      },
+      {
+        "query_id": "array-filter-pipeline",
+        "unit_id": "audit/ledger.ts::AuditLedger",
+        "draft": 0,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R2. AuditLedger (ledger.ts:9-25) declares `private readonly records: AuditRecord[]` (line 10) — the collection narrowed by the entries .filter pipeline (line 23). By the same declaration-level relation the suite already applies to the guarded Set in guarded-set-insertion, the container declaring the filtered collection grades 2. Blind correct."
+      },
+      {
+        "query_id": "array-filter-pipeline",
+        "unit_id": "inventory/filters.ts::applyTagFilters",
+        "draft": 0,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R3. applyTagFilters is the predicate callback invoked inside the listAssets .filter pipeline (registry.ts:16). The pattern is \"filter pipelines with predicate callbacks\"; the predicate is a defining participant, not an incidental consumer — per the query's rule it grades 2. Blind correct."
+      },
+      {
+        "query_id": "array-filter-pipeline",
+        "unit_id": "inventory/registry.ts::AssetRegistry",
+        "draft": 0,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R2. AssetRegistry (registry.ts:10-22) declares `private readonly assets: ReadonlyMap<string, Asset>` (line 11) — the collection spread and narrowed by the listAssets .filter pipeline (line 16). Container declaring the filtered collection grades 2, consistent with AuditLedger in the same query. Blind correct."
+      },
+      {
+        "query_id": "undefined-guard-early-exit",
+        "unit_id": "audit/ledger.ts::AuditLedger",
+        "draft": 0,
+        "blind": 2,
+        "final": 0,
+        "rationale": "Container rule. AuditLedger's span contains the `if (denied !== undefined) return denied` early exit (ledger.ts:17) only through the nested record method, and AuditLedger declares no field central to the undefined guard — `denied` is a local of record obtained from the injected enforcer. Mere span nesting is NOT judged per policy. Draft correct; blind's 2 is span nesting."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/list_assets.ts::listAssets",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1. The only occurrence of \"AssetState\" in listAssets' span (list_assets.ts:10) is the `state: AssetState` parameter type annotation — a qualifier-only occurrence in a module that merely receives the type. Policy grades qualifier-only occurrences 1. Draft correct."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/list_assets.ts::recordScanned",
+        "draft": 1,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R1. Same as listAssets: the only occurrence is the `state: AssetState` parameter annotation (list_assets.ts:18), qualifier-only. Grade 1 per policy, applied consistently within the query. Draft correct."
+      },
+      {
+        "query_id": "exact-audit-write-permission",
+        "unit_id": "audit/ledger.ts::AuditLedger",
+        "draft": 0,
+        "blind": 2,
+        "final": 0,
+        "rationale": "Container rule (category a). The quoted literal \"audit:write\" appears in AuditLedger's span only inside the nested record method (ledger.ts:16); the comment at ledger.ts:14 spells audit:write without quotes and does not match the query text. Text arriving only through a nested unit is not judged. Draft correct; blind's 2 is span nesting."
+      }
+    ],
+    "summary": {
+      "total_disagreements": 13,
+      "draft_upheld": 7,
+      "blind_upheld": 6,
+      "both_wrong": 0,
+      "finals_raised_from_draft": 6,
+      "finals_lowered_or_kept_from_blind": 0
+    },
+    "residual_draft_vs_final": {
+      "blind_to_final_exact_grade_deltas": 4,
+      "nature": "2<->3 grade adjustments (within-query uniformity for multi-site queries, per the documented grading policy)",
+      "note": "Final truth grades include sub-threshold uniformity adjustments beyond the itemized disagreement list; threshold agreement — the scored quantity — reconstructs exactly on all 10 fixtures."
+    }
+  },
+  "typescript-workflow-discovery-v1": {
+    "fixture_id": "typescript-workflow-discovery-v1",
+    "arbiter": "reconciliation-arbiter",
+    "grader": "blind-1",
+    "source_report": "report-typescript-workflow-discovery-v1.json",
+    "rules_applied": [
+      {
+        "rule": "R1",
+        "statement": "Qualifier-only references (draft 1 vs blind 2) are graded 1 per the documented policy.",
+        "application": "Not triggered: the four exact-state-type-name units each contain the exact name 'WorkflowState' verbatim in their own span as a type annotation (validator.ts:6, validator.ts:10, workflows.ts:14, workflows.ts:20) — direct in-span occurrences, not qualifier-only. R1 therefore does not cap them at 1."
+      },
+      {
+        "rule": "R2",
+        "statement": "Declaring containers (draft 2 vs blind 0/1): containers declaring the central fields/type grade 2; nesting-only containers are NOT judged.",
+        "application": "guarded-set-insertion / WorkflowState: the class declares the guarded field 'ids = new Set<string>()' (state.ts:2) and encloses the guarded insertion in add() (state.ts:6) — declaring container, final 2. instanceof-ternary-fallback / WorkflowState: state.ts:1 declares the central type named by both the instanceof test and the fallback constructor at state.ts:17 — declaration-level relation to the central type, final 2. Neither case is nesting-only."
+      },
+      {
+        "rule": "R3",
+        "statement": "Indirect exercisers (draft 0 vs blind 2): 1 vs 2 per source, consistent within each query; for exact-recommended-source-tag the query is the quoted literal.",
+        "application": "exact-recommended-source-tag: the stored query is the quoted literal \"\\\"recommended\\\"\" (quotes included). Against source, the quoted literal appears only at workflows.ts:62 inside lookupDiscoveredParameters (sole site, grade 3, both graders agree). tools/workflows.ts::DiscoveryResult declares the field name 'recommended: string' (workflows.ts:5) without quotes — a same-word, different-concept occurrence relative to the quoted-literal query. Per-query rule: quoted-literal containment governs; bare-identifier occurrences of 'recommended' are incidental and grade 1, matching the agreed grade-1 treatment of like-named field occurrences under regex-context-key. Final 1 for DiscoveryResult; for consistency the same rule grades tools/workflows.ts::isWorkflowInDiscoveryResult (reads result.recommended, workflows.ts:28; blind 1, draft unjudged) at 1 — a sub-threshold consistency application, not one of the 8 disagreements."
+      },
+      {
+        "rule": "R4",
+        "statement": "Multi-site with no sole site: all symmetric sites 2; no 3.",
+        "application": "Not triggered: no disagreement involved symmetric multi-site units."
+      },
+      {
+        "rule": "both-wrong",
+        "statement": "Where neither draft nor blind is source-correct, assign the source-correct grade and flag it.",
+        "application": "array-filter-pipeline / WorkflowCatalog.getWorkflow: draft 2 over-claimed (catalog.ts:21 uses .find(...), not .filter — the span contains no .filter site), blind 0 under-recorded (the unit does narrow a collection with a predicate callback, the deliberate findFirst analog of the pattern). Source-correct grade 1: an honest near-miss record, mirroring the policy's grade-1 for incidental occurrences. exact-recommended-source-tag / DiscoveryResult: draft 0 (no quoted literal in span) and blind 2 (field declaration) both wrong; source-correct grade 1 per the R3 quoted-literal rule."
+      }
+    ],
+    "disagreements": [
+      {
+        "query_id": "instanceof-ternary-fallback",
+        "unit_id": "discovery/state.ts::WorkflowState",
+        "draft": 2,
+        "blind": 0,
+        "final": 2,
+        "rationale": "R2: state.ts:1 'export class WorkflowState' declares the central type of the pattern — both the instanceof test and the fallback constructor at state.ts:17 name it. Declaration-level relation to the central type; not a nesting-only container."
+      },
+      {
+        "query_id": "array-filter-pipeline",
+        "unit_id": "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+        "draft": 2,
+        "blind": 0,
+        "final": 1,
+        "rationale": "Both-wrong. catalog.ts:21 narrows with a predicate callback but via .find(...), not .filter — the span contains no .filter pipeline site (so not 2), yet it is the deliberate findFirst analog of the predicate-narrowing intent, not an unrelated unit (so more than 0). Source-correct grade 1, flagged."
+      },
+      {
+        "query_id": "guarded-set-insertion",
+        "unit_id": "discovery/state.ts::WorkflowState",
+        "draft": 2,
+        "blind": 1,
+        "final": 2,
+        "rationale": "R2: state.ts:2 declares the private readonly 'ids = new Set<string>()' that the guard protects, and the class span encloses the guarded insertion in add() (state.ts:6). Declaring container — grade 2; the blind grader's own rationale concedes the declaration."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "selection/validator.ts::WorkflowValidator",
+        "draft": 1,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R1 not applicable: validator.ts:6 'private workflowState: WorkflowState | undefined' contains the exact name verbatim in the unit's own span as a type annotation — a direct typed use, not a qualifier-only occurrence. Consistent with the agreed grade 2 on stateFromContext, whose return-type annotation is the same kind of use."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "draft": 1,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R1 not applicable: validator.ts:10 parameter 'state: WorkflowState' is a verbatim in-span typed use of the exact name; the type-only import on line 1 is outside the method span. Direct occurrence, grade 2."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/workflows.ts::listWorkflows",
+        "draft": 1,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R1 not applicable: workflows.ts:14 parameter 'state: WorkflowState' is a verbatim in-span typed use of the exact name. Direct occurrence, grade 2, consistent with the other typed uses in this query."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/workflows.ts::recordDiscoveredWorkflows",
+        "draft": 1,
+        "blind": 2,
+        "final": 2,
+        "rationale": "R1 not applicable: workflows.ts:20 parameter 'state: WorkflowState' is a verbatim in-span typed use of the exact name. Direct occurrence, grade 2, consistent with the other typed uses in this query."
+      },
+      {
+        "query_id": "exact-recommended-source-tag",
+        "unit_id": "tools/workflows.ts::DiscoveryResult",
+        "draft": 0,
+        "blind": 2,
+        "final": 1,
+        "rationale": "R3: the query is the quoted literal \"recommended\" (quotes included); the only span containing it is lookupDiscoveredParameters at workflows.ts:62 (grade 3, agreed). workflows.ts:5 declares the field name 'recommended' without quotes — a same-word, different-concept occurrence, incidental like the like-named field occurrences graded 1 under regex-context-key. Final 1; both draft (0) and blind (2) wrong, flagged."
+      }
+    ],
+    "residual_draft_vs_final": {
+      "reconstruction_exact": 93.9,
+      "committed_exact": 93.6,
+      "reconstruction_kappa": 0.92,
+      "committed_kappa": 0.917,
+      "note": "The reconciliation arbiter applied sub-threshold grade adjustments (edits not crossing the grade>=2 threshold) beyond the itemized disagreement list above; they are not separately recoverable post-hoc. Threshold agreement — the scored quantity — reconstructs exactly; exact agreement and kappa differ by the amounts shown. Final truth grades are unaffected (they are the adjudicated source)."
+    }
+  }
+}

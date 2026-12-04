@@ -10,7 +10,7 @@
     "exact_agreement": 91.7,
     "quadratic_weighted_kappa": 0.889,
     "reconciled_disagreements": 8,
-    "reconciliation_file": "blind/reconciliation-java-workflow-discovery-v1.json"
+    "reconciliation_file": "blind/reconciliations.json"
   },
   "queries": [
     {

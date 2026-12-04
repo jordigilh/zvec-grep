@@ -248,6 +248,6 @@
     "exact_agreement": 93.8,
     "quadratic_weighted_kappa": 0.899,
     "reconciled_disagreements": 5,
-    "reconciliation_file": "blind/reconciliation-go-inventory-audit-v1.json"
+    "reconciliation_file": "blind/reconciliations.json"
   }
 }

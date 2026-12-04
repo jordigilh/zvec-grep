@@ -253,6 +253,6 @@
     "exact_agreement": 95.1,
     "quadratic_weighted_kappa": 0.95,
     "reconciled_disagreements": 3,
-    "reconciliation_file": "blind/reconciliation-python-inventory-audit-v1.json"
+    "reconciliation_file": "blind/reconciliations.json"
   }
 }

@@ -258,6 +258,6 @@
     "exact_agreement": 89.1,
     "quadratic_weighted_kappa": 0.788,
     "reconciled_disagreements": 18,
-    "reconciliation_file": "blind/reconciliation-rust-inventory-audit-v1.json"
+    "reconciliation_file": "blind/reconciliations.json"
   }
 }

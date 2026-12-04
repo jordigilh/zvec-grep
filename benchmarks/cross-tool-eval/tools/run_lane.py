@@ -67,7 +67,7 @@ def strip_volatile(obj):
 # committed out/ files are the drift baselines; candidate intermediates
 # are intentionally uncommitted (regenerated every run, gate coverage via
 # pools + score-report, into which every candidate change propagates)
-DRIFT_BASELINES = {"pool-*.json", "score-report.json"}
+DRIFT_BASELINES = {"pools.json", "score-report.json"}
 
 
 def is_baseline(name: str) -> bool:
@@ -124,13 +124,10 @@ def main():
         frozen_dir = Path(tmp) / "frozen"
         for fx in args.fixtures:
             fix = FIXTURES / fx
-            lang = fx.split("-")[0]
-            dom = "inventory" if "inventory" in fx else "workflow"
             run([sys.executable, str(EVAL / "tools" / "collect_astgrep.py"),
                  "--ast-grep", ast_grep, "--fixture-root", str(fix),
                  "--manifest", str(fix / "manifest.json"),
-                 "--arms", str(EVAL / f"arms/astgrep-{lang}-{dom}-v1.json"),
-                 "--lang", lang,
+                 "--arms", str(EVAL / "arms" / "astgrep.json"),
                  "--out", str(out_dir / f"astgrep-candidates-{fx}.json")])
             for cfg in ("default", "model2vec", "best-per-language"):
                 frozen_root = None
@@ -146,11 +143,18 @@ def main():
                          f"import json; from pathlib import Path; "
                          f"m = json.loads(Path({str(fix / 'manifest.json')!r}).read_text()); "
                          f"copy_sources(Path({str(fix)!r}), m, Path({str(frozen_root)!r}))"])
+                # semantic arm files are generated per-run (derived from
+                # the quality-lanes truths); only cross arms are committed
+                semantic_arms = Path(tmp) / "arms" / f"zvec-{fx}-semantic.json"
+                semantic_arms.parent.mkdir(parents=True, exist_ok=True)
+                run([sys.executable, str(EVAL / "tools" / "make_semantic_arms.py"),
+                     "--fixture-root", str(fix),
+                     "--zvec-arm", str(EVAL / "arms" / "zvec.json"),
+                     "--out", str(semantic_arms)])
                 for lane, arms, truth in (
-                    ("cross", EVAL / f"arms/zvec-{lang}-{dom}-v1.json",
+                    ("cross", EVAL / "arms" / "zvec.json",
                      EVAL / f"fixtures/{fx}/truth-cross-tool-v1.json"),
-                    ("semantic", EVAL / f"arms/zvec-{fx}-semantic.json",
-                     fix / "truth.json")):
+                    ("semantic", semantic_arms, fix / "truth.json")):
                     name = (f"zvec-candidates-{fx}-{cfg}.json" if lane == "cross"
                             else f"zvec-semantic-{fx}-{cfg}.json")
                     run([sys.executable, str(EVAL / "tools" / "collect_zvec.py"),
@@ -173,6 +177,15 @@ def main():
                  "--out", str(out_dir / f"pool-{fx}.json")])
             print(f"collected {fx}")
 
+        # combine per-fixture pools into the single committed baseline
+        pools_combined = {}
+        for fx in args.fixtures:
+            pools_combined[fx] = json.loads(
+                (out_dir / f"pool-{fx}.json").read_text())
+        (out_dir / "pools.json").write_text(
+            json.dumps(pools_combined, indent=2) + "\n")
+        for fx in args.fixtures:
+            (out_dir / f"pool-{fx}.json").unlink()
         run([sys.executable, str(EVAL / "tools" / "score.py"),
              "--fixtures", *args.fixtures,
              "--eval-root", str(EVAL), "--lanes-root", str(EVAL.parent / "quality-lanes"),
