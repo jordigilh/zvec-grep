@@ -15,10 +15,10 @@ hit reports and metric aggregates are deliberately ignored, because parity
 is about the ranking the artifact produces.
 
 Exit codes: 0 when every query has an identical ranking; 1 when any query
-reorders, or a query present in both payloads is missing from one side
-(non-empty query sets only); 2 on usage/input errors: mismatched fixture ids,
-missing or malformed payload/query/hit fields, empty query sets on either
-side, duplicate query ids.
+reorders, or the two payloads' query sets differ (both non-empty); 2 on
+usage/input errors: mismatched or missing fixture ids, missing or malformed
+payload/query/hit fields, empty query sets on either side, duplicate query
+ids.
 
 Manual invocation (toolchain-environment comparison; both builds currently
 link the crate-static ORT, since the ort crate is pinned to
@@ -61,7 +61,7 @@ def load_payload(path: Path) -> dict[str, Any]:
 
 def _rankings_from_rows(rows: object, context: str) -> dict[str, list[str]]:
     if not isinstance(rows, list):
-        raise InputError(f"{context}: queries is not a list")
+        raise InputError(f"{context}: expected a list of query rows")
     rankings: dict[str, list[str]] = {}
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
@@ -128,6 +128,9 @@ def main() -> int:
 
         left_fixture = left_payload.get("fixture_id")
         right_fixture = right_payload.get("fixture_id")
+        for side, fixture in (("A", left_fixture), ("B", right_fixture)):
+            if not isinstance(fixture, str) or not fixture:
+                raise InputError(f"payload {side} records no fixture_id")
         if left_fixture != right_fixture:
             print(
                 f"fixtures differ: {left_fixture!r} vs {right_fixture!r}",

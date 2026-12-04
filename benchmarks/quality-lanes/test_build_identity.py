@@ -509,6 +509,36 @@ class CompareRankedSetsTest(GateCase):
         completed = self.compare(self.payload({"q1": ["a.py::A"]}), other)
         self.assertEqual(completed.returncode, 2)
 
+    def test_runs_query_payload_path_is_supported(self) -> None:
+        # run_qeval.py writes normalized-runs.json with runs[0].queries; the
+        # runs path is a documented input and must compare correctly.
+        def runs_payload(rankings: dict) -> dict:
+            return {
+                "fixture_id": FIXTURE,
+                "runs": [{
+                    "queries": [
+                        {
+                            "id": query_id,
+                            "results": [{"unit_id": unit} for unit in units],
+                        }
+                        for query_id, units in rankings.items()
+                    ]
+                }],
+            }
+
+        identical = self.compare(
+            runs_payload({"q1": ["a.py::A", "a.py::B"]}),
+            runs_payload({"q1": ["a.py::A", "a.py::B"]}),
+        )
+        self.assertEqual(identical.returncode, 0, identical.stderr)
+
+        reordered = self.compare(
+            runs_payload({"q1": ["a.py::A", "a.py::B"]}),
+            runs_payload({"q1": ["a.py::B", "a.py::A"]}),
+        )
+        self.assertEqual(reordered.returncode, 1)
+        self.assertIn("REORDERED", reordered.stdout)
+
     def test_unreadable_or_non_object_payload_exits_2(self) -> None:
         invalid = self.root / "invalid.json"
         invalid.write_text("{not json", encoding="utf-8")
@@ -536,6 +566,15 @@ class CompareRankedSetsTest(GateCase):
             "non-object run": {"fixture_id": FIXTURE, "runs": [42]},
             "per_query not a list": {"fixture_id": FIXTURE, "per_query": "x"},
             "row not an object": {"fixture_id": FIXTURE, "per_query": [42]},
+            "row missing id": {
+                "fixture_id": FIXTURE,
+                "per_query": [{"results": []}],
+            },
+            "row missing results": {
+                "fixture_id": FIXTURE,
+                "per_query": [{"id": "q1"}],
+            },
+            "missing fixture_id": {"per_query": []},
             "duplicate query id": {
                 "fixture_id": FIXTURE,
                 "per_query": [
