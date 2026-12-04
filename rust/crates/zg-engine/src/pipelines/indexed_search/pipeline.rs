@@ -2085,6 +2085,9 @@ mod tests {
             let mut suffix = 0;
             loop {
                 suffix += 1;
+                if suffix > 10_000 {
+                    panic!("no content ordering produced the required entity id order");
+                }
                 let container_text = format!("class Ledger {{}} {suffix}");
                 let member_text = format!("records {suffix}");
                 let declaration_text = format!("process {suffix}");
