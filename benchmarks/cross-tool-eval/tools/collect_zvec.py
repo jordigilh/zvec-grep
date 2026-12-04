@@ -300,7 +300,7 @@ def main():
             # output is written, with drop_failed recorded in provenance).
             # A frozen (pulled) index is never dropped here.
             drop = None if frozen else subprocess.run(
-                [args.zg, "--index", "--drop", "--yes"],
+                [args.zg, "--index", "--drop", "--yes", "--mode", "direct"],
                 cwd=work_root, capture_output=True, text=True)
             if drop is not None and drop.returncode != 0:
                 drop_failed = drop.stderr.strip()[:500]

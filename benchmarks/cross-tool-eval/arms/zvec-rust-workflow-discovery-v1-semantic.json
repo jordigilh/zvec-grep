@@ -4,8 +4,8 @@
   "fixture_id": "rust-workflow-discovery-v1",
   "description": "zvec-grep semantic-lane (category c) expressions, generated from the existing adjudicated truth.json. ast-grep cannot express these natural-language queries: the semantic lane is zvec-only with ast-grep lane gaps.",
   "set_comparison_limit": 39,
-  "zg_sha256": "6353ec55c7132968fde86340b52cf5079a589a3743c1f5cb2eb39d4b66076768",
-  "zg_commit": "493f0fdde4f20430aac18187948b1565adb64de0 (rust/ identical to origin/main 0ed2da9)",
+  "zg_sha256": "dd3bfdad01c18b44fc8e4dcb5421057a2185ddd2bd1c0afa3d0f5f814e95c2ea",
+  "zg_commit": "6952818 (rust/ identical to origin/main at rebase; was 493f0fd/0ed2da9 pre-rebase)",
   "model_configs": {
     "default": {
       "model": "local/gte-modernbert-base",

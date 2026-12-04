@@ -147,7 +147,7 @@ def main():
                         print(f"pushed {repo}:{tag} ({sha[:12]})")
                     finally:
                         # never leak a workspace registration for a temp root
-                        subprocess.run([zg, "--index", "--drop", "--yes"],
+                        subprocess.run([zg, "--index", "--drop", "--yes", "--mode", "direct"],
                                        cwd=work, capture_output=True)
         (EVAL / "records" / "oci-index-manifest.json").write_text(
             json.dumps({"registry": args.registry, "tag": tag,
