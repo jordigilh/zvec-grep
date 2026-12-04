@@ -19,6 +19,13 @@ Usage:
 
   python3 check_baselines.py --baselines baselines.json --lane graph \
       --fixture go-workflow-discovery-v1 --results adjudication.json
+
+Build identity (issue #127): the retrieval lane asserts, before any metric is
+compared, that the run's binary_sha256 is one of the pinned
+``provenance.binary_identities`` in baselines.json. A mismatch exits 3 with a
+BUILD IDENTITY MISMATCH report and skips the metric comparison — the nDCG
+tolerance applies to a matching build only. The graph lane is byte-reproducible
+and carries no binary pin; its behavior is unchanged.
 """
 from __future__ import annotations
 
@@ -27,12 +34,17 @@ import json
 import sys
 from pathlib import Path
 
+from build_identity import identity_problems, print_identity_failure
+
 RETRIEVAL_KEYS = ["ndcg@10", "mrr@10", "recall@10", "precision@10"]
 # Cross-platform inference drift, not a quality allowance. Only nDCG drifted
 # between macOS and Ubuntu for an identical ranked set; MRR, recall and
 # precision were identical, and their quanta are small enough that a tolerance
 # would hide a single missed judgement. See module docstring.
 NDCG_TOLERANCE = 2e-3
+# Exit code for a build-identity failure (issue #127): distinct from a metric
+# regression (1) and from a usage/configuration error (2).
+IDENTITY_EXIT_CODE = 3
 GRAPH_KEYS = [
     "edge_count",
     "verdicts",
@@ -93,6 +105,33 @@ def main() -> int:
     results = json.loads(args.results.read_text())
 
     if args.lane == "retrieval":
+        # Build identity (issue #127): metric values are only evidence when
+        # the binary that produced them is a pinned artifact. Checked before
+        # the metric diff so the nDCG tolerance can never absorb an artifact
+        # swap; exits 3 with a distinct report. The graph lane is
+        # byte-reproducible and carries no binary pin, so it is unchanged.
+        problems = identity_problems(
+            baselines.get("provenance"),
+            results.get("provenance"),
+            args.fixture,
+        )
+        pinned_resolved_model = fixture.get("resolved_model")
+        if pinned_resolved_model is not None:
+            recorded = results.get("provenance")
+            recorded_resolved_model = (
+                recorded.get("resolved_model")
+                if isinstance(recorded, dict)
+                else None
+            )
+            if recorded_resolved_model != pinned_resolved_model:
+                problems.append(
+                    f"{args.fixture}: pinned resolved_model "
+                    f"{pinned_resolved_model!r}, but the run resolved "
+                    f"{recorded_resolved_model!r}"
+                )
+        if problems:
+            print_identity_failure(problems, args.fixture)
+            return IDENTITY_EXIT_CODE
         overall = results["runs"][0]["overall"]
         problems = []
         for key in RETRIEVAL_KEYS:

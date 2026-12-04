@@ -82,6 +82,13 @@ def baselines_document(**overrides) -> dict:
     entry.update(overrides)
     return {
         "schema": "quality-lanes-baselines-multilanguage-v1",
+        # Issue #127: the gate asserts build identity before metrics, so the
+        # test baselines pin one binary (see write_results).
+        "provenance": {
+            "binary_identities": [
+                {"label": "test-build", "binary_sha256": "b" * 64}
+            ]
+        },
         "fixtures": {FIXTURE: entry} if entry else {},
     }
 
@@ -185,6 +192,7 @@ class BaselineCheckTest(FixtureCase):
             json.dumps({
                 "fixture_id": FIXTURE,
                 "fixture": {"snapshot_sha256": snapshot},
+                "provenance": {"binary_sha256": "b" * 64},
                 "overall": overall,
             }),
             encoding="utf-8",
