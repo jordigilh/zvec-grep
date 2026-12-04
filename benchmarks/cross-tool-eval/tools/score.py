@@ -10,7 +10,9 @@ Inputs per fixture:
 Metrics (like-for-like, never mixed in one cell):
   - ast-grep: SetPrecision/SetRecall over its full match set
   - zvec per config: P@10/R@10 (ranked; P@10 divides by k even when the
-    exhaustive list is shorter than k) AND SetPrecision/SetRecall
+    exhaustive list is shorter than k) AND SetPrecision/SetRecall.
+    Ranked metrics are null for rg-mode (text/regex) queries: scan
+    order is not a relevance ranking, per the standard's clause
     (set-comparison mode, exhaustive); MRR and nDCG@10 (binary gains)
     are zvec-only — recorded as a metric-level lane gap
   - grade>=2 is the relevance threshold; binary-gain nDCG (the 2-vs-3
@@ -106,14 +108,26 @@ def score_fixture(truth, qrels_c, ag_cand, zv_cands):
                                   "reason": entry.get("reason", "")})
                 continue
             ranked = entry.get("units", [])
-            p10, r10 = p_at_k(ranked, graded, 10), r_at_k(ranked, graded, 10)
+            mode = entry.get("mode", "hybrid")
             setp, setr = prf(set(ranked), graded)
-            rows[cat][-1].setdefault("zvec", {})[cfg] = {
-                "p@10": p10, "r@10": r10,
-                "set_precision": setp, "set_recall": setr,
-                "mrr": mrr(ranked, graded),
-                "ndcg@10": ndcg_binary(ranked, graded, 10),
-            }
+            if mode in ("text", "regex"):
+                rows[cat][-1].setdefault("zvec", {})[cfg] = {
+                    "p@10": None, "r@10": None,
+                    "set_precision": setp, "set_recall": setr,
+                    "mrr": None, "ndcg@10": None,
+                    "unmatched_count": entry.get("unmatched_count"),
+                    "raw_match_count": entry.get("raw_match_count"),
+                }
+            else:
+                p10, r10 = p_at_k(ranked, graded, 10), r_at_k(ranked, graded, 10)
+                rows[cat][-1].setdefault("zvec", {})[cfg] = {
+                    "p@10": p10, "r@10": r10,
+                    "set_precision": setp, "set_recall": setr,
+                    "mrr": mrr(ranked, graded),
+                    "ndcg@10": ndcg_binary(ranked, graded, 10),
+                    "unmatched_count": entry.get("unmatched_count"),
+                    "raw_match_count": entry.get("raw_match_count"),
+                }
 
     # category (c): existing qrels; ast-grep is a per-query lane gap
     for qid, graded in qrels_c.items():

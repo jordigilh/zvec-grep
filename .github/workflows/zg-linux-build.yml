@@ -44,6 +44,10 @@ jobs:
         run: cargo build --release --locked -p zg
         working-directory: rust
 
+      - name: Resolve build SHA
+        id: resolve
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Record provenance
         run: |
           cd rust
@@ -55,7 +59,7 @@ jobs:
       - name: Upload binary
         uses: actions/upload-artifact@v7
         with:
-          name: zg-linux-${{ inputs.ref }}
+          name: zg-linux-${{ steps.resolve.outputs.sha }}
           path: |
             rust/target/release/zg
             rust/target/release/zg-build-provenance.txt

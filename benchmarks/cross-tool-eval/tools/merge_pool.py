@@ -64,6 +64,11 @@ def main():
         if foreign:
             sys.exit(f"candidates file {path} carries query ids not in the "
                      f"truth suite: {sorted(foreign)}")
+        missing = truth_ids - set(queries)
+        if missing:
+            sys.exit(f"candidates file {path} omits truth query ids "
+                     f"(silently dropped expression or collector bug): "
+                     f"{sorted(missing)}")
         bad_units = set()
         for view in queries.values():
             bad_units |= {u for u in view.get("units", []) if u not in all_units}
