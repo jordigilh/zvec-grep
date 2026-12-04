@@ -47,10 +47,18 @@ VOLATILE_PROVENANCE_KEYS = {
 
 
 def strip_volatile(obj):
-    """Normalize provenance fields that legitimately vary across hosts."""
+    """Normalize the top-level provenance block only.
+
+    Volatile keys are excluded solely inside a dict named `provenance`;
+    identically-named keys elsewhere (query ids, unit fields) keep their
+    value so drift coverage is never silently narrowed.
+    """
     if isinstance(obj, dict):
-        return {k: ("<<excluded>>" if k in VOLATILE_PROVENANCE_KEYS
-                    else strip_volatile(v)) for k, v in obj.items()}
+        is_provenance = "provenance" in obj and isinstance(obj["provenance"], dict)
+        return {k: ({vk: "<<excluded>>" for vk in obj[k]}
+                    if (k == "provenance" and is_provenance)
+                    else strip_volatile(v))
+                for k, v in obj.items()}
     if isinstance(obj, list):
         return [strip_volatile(x) for x in obj]
     return obj

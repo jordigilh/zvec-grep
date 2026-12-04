@@ -175,13 +175,15 @@
     }
   },
   "both_graders_wrong": [],
-  "residual_draft_vs_final_threshold_disagreements": [
-    "context-state-extraction / src/audit/review.rs::check_access (draft 0, final 2)",
-    "context-state-extraction / src/inventory/state.rs::ScanState (draft 2, final 0)",
-    "error-returning-constructors / src/audit/ledger.rs::AuditLedger.record (draft 2, final 1)",
-    "guard-early-returns / src/permissions/enforcer.rs::Enforcer.require_permission (draft 0, final 2)",
-    "guard-early-returns / src/tools/select_asset.rs::authorize_access (draft 0, final 2)",
-    "guard-early-returns / src/tools/select_asset.rs::handle_select_asset (draft 0, final 2)",
-    "guard-early-returns / src/tools/select_asset.rs::is_asset_in_scan_result (draft 2, final 1)"
-  ]
+  "residual_draft_vs_final": {
+    "threshold_disagreements": [
+      "context-state-extraction / src/audit/review.rs::check_access (draft 0, final 2)",
+      "context-state-extraction / src/inventory/state.rs::ScanState (draft 2, final 0)",
+      "error-returning-constructors / src/audit/ledger.rs::AuditLedger.record (draft 2, final 1)",
+      "guard-early-returns / src/permissions/enforcer.rs::Enforcer.require_permission (draft 0, final 2)",
+      "guard-early-returns / src/tools/select_asset.rs::authorize_access (draft 0, final 2)",
+      "guard-early-returns / src/tools/select_asset.rs::handle_select_asset (draft 0, final 2)",
+      "guard-early-returns / src/tools/select_asset.rs::is_asset_in_scan_result (draft 2, final 1)"
+    ]
+  }
 }

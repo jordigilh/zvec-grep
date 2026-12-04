@@ -156,8 +156,9 @@ Findings:
 
 
 - Arms: ast-grep 0.51.3 (official 0.51.3 release binary, per-platform
-  shas in every arm file), zvec-grep @ 493f0fd (rust/ identical to
-  origin/main 0ed2da9), models gte-modernbert-base / potion-code-16m-v2
+  shas in every arm file), zvec-grep @ 493f0fd (rust/ identical to upstream main at merge-base
+  0ed2da9; fork main has since advanced via #115 — see the rebase note on
+  the PR), models gte-modernbert-base / potion-code-16m-v2
   / per-language transformers, all device=cpu. Quality numbers were
   collected on macOS/arm64 with the reference binary sha; M4 performance
   on helios08 (linux/amd64) with zg @ 321b86b6… built from the same
