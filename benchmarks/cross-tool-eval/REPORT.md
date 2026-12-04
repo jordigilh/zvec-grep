@@ -138,16 +138,21 @@ same measurements ran against a real mid-size repository (kubernaut:
 
 Findings:
 
-- **ast-grep latency is consistent with linear scaling across the two
-  measured corpus sizes**, as expected for stateless
-  re-scanning — ~75x the files cost ~75x the per-query time. The cost is
-  parse CPU, not IO: repeated warm-cache scans were measured, so the IO
-  penalty applies to cold-cache or one-shot usage only.
-- **zvec's per-query cost is stable across the two measured corpus sizes**, but direct mode is
-  dominated by per-process model reload (~1.2s regardless of corpus).
+- **Between the two measured corpus sizes** (8–10 files per fixture vs
+  6,036 files — roughly 600–750x the files), ast-grep per-query time grew
+  from 12–20ms to a 1.15s median (0.78–2.03s spread across the nine
+  expressions), roughly 60–95x on the median basis. Only two corpus sizes
+  were measured; no scaling law is claimed beyond them. The measured
+  scans were warm-cache and repeated; warm-cache timing does not by
+  itself separate parse CPU from IO cost, so no attribution between the
+  two is claimed.
+- **zvec's per-query cost was stable across the two measured corpus
+  sizes** (1.0–1.1s vs 1.19–1.24s direct mode), but direct mode is
+  dominated by per-process model reload (~1.0–1.2s across both measured
+  sizes).
   Server mode — the intended session shape — loads the model once and
-  settles at ~0.45s per hybrid query, ~2.5x faster than ast-grep at this
-  scale while searching by meaning rather than pattern.
+  settles at ~0.45s per hybrid query, roughly 2.05–2.6x faster than
+  ast-grep at this scale while searching by meaning rather than pattern.
 - **The crossover is real and quantifiable**: at 6k files, zvec's 106s
   index build amortizes against ast-grep's 1.15s measured scans after
   roughly 90 one-off ast-grep queries — or immediately for any session
@@ -178,3 +183,8 @@ Findings:
   reconciled with recorded rules; see each truth's adjudication block).
 - Pools: full-universe (arms ∪ manifest units); candidate_pool_complete
   true on all 90 cross-tool queries.
+- Normalization counts: every per-query arm row in out/score-report.json
+  carries match_count and unmatched_count (raw_match_count where the arm
+  records pre-dedup hits), for ast-grep and zvec alike, so normalization
+  losses are distinguishable from retrieval misses in the published
+  artifact.

@@ -559,9 +559,6 @@ jobs:
           path: ~/.zvec-grep/models
           key: cross-tool-models-v1-${{ hashFiles('rust/crates/zg-engine/src/pipelines/indexing/language_profile.rs') }}
 
-      - name: Authenticate oras with GITHUB_TOKEN
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | oras login ghcr.io -u jordigilh --password-stdin
-
       - name: Install oras (OCI artifact pulls)
         run: |
           set -euo pipefail
@@ -569,6 +566,9 @@ jobs:
           echo "9229ccc6d17bb282039ad4a69abb16dcb887a5bce567c075d731d9b3c7ad8eaf  /tmp/oras.tar.gz" | sha256sum -c -
           sudo tar -xzf /tmp/oras.tar.gz -C /usr/local/bin oras
           oras version
+
+      - name: Authenticate oras with GITHUB_TOKEN
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | oras login ghcr.io -u jordigilh --password-stdin
 
       - name: Verify quality-lanes fixture pins
         run: python3 benchmarks/quality-lanes/check_fixture_hashes.py

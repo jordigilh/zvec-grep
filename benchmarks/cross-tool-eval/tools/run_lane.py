@@ -104,6 +104,13 @@ def main():
                          "the rebuild lane). Requires oras on PATH.")
     ap.add_argument("--score-out",
                     help="persistent copy of the score report (CI uploads this)")
+    ap.add_argument("--out-dir",
+                    help="persistent output directory for the regenerated "
+                         "artifacts (default: tempdir, discarded after the "
+                         "drift check). Used to refresh the committed out/ "
+                         "baselines in a reviewed change: run with --out-dir, "
+                         "copy pools.json + score-report.json into out/, then "
+                         "re-run without it to confirm the lane is green")
     ap.add_argument("--skip-drift", action="store_true",
                     help="skip the drift comparison; regenerated artifacts "
                          "are still discarded (outputs go to a tempdir)")
@@ -119,8 +126,15 @@ def main():
     failures = []
 
     with tempfile.TemporaryDirectory(prefix="cross-tool-lane-") as tmp:
-        out_dir = Path(tmp) / "out"
-        out_dir.mkdir()
+        if args.out_dir:
+            out_dir = Path(args.out_dir).resolve()
+            if out_dir == (EVAL / "out").resolve():
+                sys.exit("--out-dir must not be the committed out/ baseline "
+                         "directory (the drift check would compare each "
+                         "file against itself)")
+        else:
+            out_dir = Path(tmp) / "out"
+        out_dir.mkdir(parents=True, exist_ok=True)
         frozen_dir = Path(tmp) / "frozen"
         for fx in args.fixtures:
             fix = FIXTURES / fx
@@ -182,6 +196,10 @@ def main():
         # and score from here
         if not (Path(tmp) / "fixtures").exists():
             (Path(tmp) / "fixtures").symlink_to(EVAL / "fixtures")
+        if args.out_dir and not (Path(tmp) / "out").exists():
+            # score.py resolves {eval-root}/out — with a persistent
+            # --out-dir, link it so scoring reads the real outputs
+            (Path(tmp) / "out").symlink_to(out_dir)
         # combine per-fixture pools into the single committed baseline
         pools_combined = {}
         for fx in args.fixtures:

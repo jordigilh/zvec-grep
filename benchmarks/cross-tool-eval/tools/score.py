@@ -98,7 +98,10 @@ def score_fixture(truth, qrels_c, ag_cand, zv_cands):
         rows[cat].append({"query_id": qid, "category": cat,
                           "graded": len(graded),
                           "ast_grep": {"set_precision": sp, "set_recall": sr,
-                                       "candidates": len(ag_units)}})
+                                       "candidates": len(ag_units),
+                                       "match_count": ag.get("match_count"),
+                                       "unmatched_count": ag.get("unmatched_count"),
+                                       "raw_match_count": ag.get("raw_match_count")}})
 
         for cfg, cand in zv_cands.items():
             entry = cand.get(qid, {})
@@ -134,6 +137,9 @@ def score_fixture(truth, qrels_c, ag_cand, zv_cands):
         rows["c"].append({"query_id": qid, "category": "c", "graded": len(graded),
                           "ast_grep": {"set_precision": None, "set_recall": None,
                                        "candidates": None,
+                                       "match_count": None,
+                                       "unmatched_count": None,
+                                       "raw_match_count": None,
                                        "lane_gap": True}})
         lane_gaps.append({"query_id": qid, "arm": "ast-grep",
                           "kind": "query-level",
