@@ -126,7 +126,7 @@ jobs:
                 graph=true ;;
             esac
             case "$path" in
-              rust/crates/zg/*|rust/crates/zg-cli/*|rust/crates/zg-codegraph/*|rust/crates/zg-daemon/*|rust/crates/zg-daemon-protocol/*|rust/crates/zg-engine/*|rust/crates/zg-engine-macros/*|rust/crates/zg-ficlone/*|rust/crates/zg-host-native/*|rust/crates/zg-ort-version/*|rust/crates/zg-testkit/*|rust/crates/zg-transport-mcp/*|rust/crates/zg-zvec-fp16/*|benchmarks/cross-tool-eval/*|.github/workflows/quality-lanes.yml|rust/Cargo.lock|rust/rust-toolchain.toml)
+              rust/crates/zg/*|rust/crates/zg-cli/*|rust/crates/zg-codegraph/*|rust/crates/zg-daemon/*|rust/crates/zg-daemon-protocol/*|rust/crates/zg-engine/*|rust/crates/zg-engine-macros/*|rust/crates/zg-ficlone/*|rust/crates/zg-host-native/*|rust/crates/zg-ort-version/*|rust/crates/zg-testkit/*|rust/crates/zg-transport-mcp/*|rust/crates/zg-zvec-fp16/*|benchmarks/cross-tool-eval/*|benchmarks/quality-lanes/fixtures/*|benchmarks/quality-lanes/*.py|.github/workflows/quality-lanes.yml|rust/Cargo.lock|rust/rust-toolchain.toml)
                 cross_tool=true ;;
             esac
           done <<< "$changed"
