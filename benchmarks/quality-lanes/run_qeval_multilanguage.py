@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build_identity import recorded_model_identity  # noqa: E402
 from evaluate_semantic_search import evaluate  # noqa: E402
 from replay_normalization import ReplayError, copy_fixture_sources  # noqa: E402
 
@@ -457,6 +458,14 @@ def main() -> None:
     checkout = Path(__file__).resolve().parent
     checkout_commit = _git(checkout, "rev-parse", "HEAD")
     checkout_branch = _git(checkout, "rev-parse", "--abbrev-ref", "HEAD")
+    # Issue #127: the backend identity (ORT provider/version) and dtype the
+    # engine recorded for the built index, so a pin can name the full
+    # artifact closure. ``resolved_model`` is reported by the explicit helper
+    # above (identical derivation) to keep the historical field ordering.
+    model_identity = recorded_model_identity(
+        root / ".zvec-grep" / "manifest.json"
+    )
+    model_identity.pop("resolved_model", None)
 
     payload = {
         "schema": "quality-lane-multilanguage-metrics-v1",
@@ -469,6 +478,7 @@ def main() -> None:
             "checkout_branch": checkout_branch,
             "model": args.model,
             "resolved_model": resolved_model(root),
+            **model_identity,
             "device": "cpu",
             "result_limit": RESULT_LIMIT,
             "refresh_measured": "off",

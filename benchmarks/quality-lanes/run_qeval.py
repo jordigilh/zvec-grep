@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build_identity import recorded_model_identity  # noqa: E402
 from evaluate_semantic_search import evaluate  # noqa: E402
 from replay_normalization import (  # noqa: E402
     _unit_spans,
@@ -35,7 +36,11 @@ from replay_normalization import (  # noqa: E402
 
 
 def recorded_model_name(root: Path) -> str | None:
-    """The model name recorded in the workspace index manifest, if any."""
+    """The model name recorded in the workspace index manifest, if any.
+
+    Bare name without provider: compared against the ``--model`` reference's
+    final path segment, matching the historical behavior.
+    """
     manifest = root / ".zvec-grep" / "manifest.json"
     try:
         payload = json.loads(manifest.read_text(encoding="utf-8"))
@@ -44,6 +49,34 @@ def recorded_model_name(root: Path) -> str | None:
     embeddings = payload.get("embeddings") or []
     model = embeddings[0].get("model", {}) if embeddings else {}
     return model.get("name")
+
+
+def recorded_model_identity(root: Path) -> dict:
+    """The model identity recorded in the workspace index manifest.
+
+    Issue #127: the run's provenance must name the artifact closure that
+    produced the metrics — the resolved model (the engine auto-selects when
+    ``--model`` is absent) plus the backend identity (e.g.
+    ``onnx-cpu/ort-1.22.0``) and dtype the engine recorded for the built
+    index. Absent fields stay absent; the gates only enforce what a pin
+    provides.
+    """
+    manifest = root / ".zvec-grep" / "manifest.json"
+    try:
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    embeddings = payload.get("embeddings") or []
+    model = embeddings[0].get("model", {}) if embeddings else {}
+    identity = {}
+    name = model.get("name")
+    provider = model.get("provider")
+    if name:
+        identity["resolved_model"] = f"{provider}/{name}" if provider else name
+    for key in ("backend", "dtype"):
+        if model.get(key) is not None:
+            identity[f"model_{key}"] = model[key]
+    return identity
 
 
 def run_queries(
@@ -76,6 +109,15 @@ def run_queries(
             "response": {"stdout": completed.stdout, "stderr": completed.stderr},
         })
     return rows
+
+
+def _git(cwd: Path, *args: str) -> str | None:
+    completed = subprocess.run(
+        ["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False
+    )
+    if completed.returncode:
+        return None
+    return completed.stdout.strip() or None
 
 
 def main() -> None:
@@ -178,6 +220,21 @@ def main() -> None:
         "runs": [{"backend": "zvec-cli-hybrid", "queries": normalized_queries}],
     }
     metrics = evaluate(qrels, runs, cutoff=10)
+    # Issue #127: the metrics payload itself carries the run's provenance so
+    # the gate can assert build identity. The binary does not embed its build
+    # commit, so the checkout that ran the lane is recorded separately and
+    # deliberately NOT called the binary's commit.
+    checkout = Path(__file__).resolve().parent
+    provenance = {
+        "binary": str(binary),
+        "binary_sha256": binary_sha256,
+        "checkout_commit": _git(checkout, "rev-parse", "HEAD"),
+        "checkout_branch": _git(checkout, "rev-parse", "--abbrev-ref", "HEAD"),
+        "model": args.model,
+        "requested_device": args.device,
+        **recorded_model_identity(root / ".zvec-grep" / "manifest.json"),
+    }
+    metrics["provenance"] = provenance
 
     output.mkdir(parents=True)
     (output / "raw-runs.json").write_text(json.dumps({

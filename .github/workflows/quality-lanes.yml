@@ -162,6 +162,13 @@ jobs:
                "$RUNNER_TEMP/results-$fixture-rep2/normalized-runs.json"
             echo "OK: $fixture retrieval reps are byte-identical"
           done
+      - name: Upload retrieval metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-lanes-retrieval
+          path: ${{ runner.temp }}/results-*/metrics-k10.json
+          if-no-files-found: warn
 
   # Equal-or-better per language and per metric. Each fixture run is compared
   # against its pinned floor in baselines-multilanguage.json; improvements pass

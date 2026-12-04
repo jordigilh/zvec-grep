@@ -16,6 +16,12 @@ small enough that a quality tolerance would hide a missed judgement. The
 ``1e-12`` epsilon exists only because the floors are stored to 12 decimal
 places, so a correct run can sit 3e-13 below its own pin.
 
+Build identity (issue #127) is asserted before any metric: the run's
+``binary_sha256`` must be one of ``provenance.binary_identities`` in the
+baselines file. A mismatch exits 3 with a BUILD IDENTITY MISMATCH report and
+skips the metric comparison, so an artifact swap can never pass as drift.
+The nDCG tolerance applies to a matching build only.
+
 Cross-language averages are never computed.
 """
 from __future__ import annotations
@@ -25,10 +31,16 @@ import json
 import sys
 from pathlib import Path
 
+from build_identity import identity_problems, print_identity_failure
+
 METRICS = ("ndcg@10", "mrr@10", "recall@10", "precision@10")
 # Cross-platform inference drift, not a quality allowance.
 NDCG_EPSILON = 2e-3
 REPRESENTATION_EPSILON = 1e-12
+# Exit code for a build-identity failure: distinct from a metric regression
+# (1) and from a usage/configuration error (2) so CI and humans can tell an
+# unpinned artifact from a quality change (issue #127).
+IDENTITY_EXIT_CODE = 3
 
 
 def main() -> int:
@@ -68,6 +80,31 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
+
+    # Build identity (issue #127): the floors are only evidence for runs from
+    # a pinned artifact, so this check runs before any metric is compared and
+    # a mismatch is never absorbed by the nDCG tolerance. A per-fixture
+    # ``resolved_model`` pin (optional) also catches a lane that silently
+    # resolved a different embedding model than the one the floors measured.
+    problems = identity_problems(
+        baselines.get("provenance"), payload.get("provenance"), args.fixture
+    )
+    pinned_resolved_model = entry.get("resolved_model")
+    if pinned_resolved_model is not None:
+        recorded_resolved_model = (
+            payload.get("provenance", {}).get("resolved_model")
+            if isinstance(payload.get("provenance"), dict)
+            else None
+        )
+        if recorded_resolved_model != pinned_resolved_model:
+            problems.append(
+                f"{args.fixture}: pinned resolved_model "
+                f"{pinned_resolved_model!r}, but the run resolved "
+                f"{recorded_resolved_model!r}"
+            )
+    if problems:
+        print_identity_failure(problems, args.fixture)
+        return IDENTITY_EXIT_CODE
 
     overall = payload.get("overall", {})
     regressions: list[str] = []

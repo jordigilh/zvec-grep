@@ -129,6 +129,78 @@ acknowledged regressions are re-baselined by a reviewed PR that edits
 `baselines.json` (and, if fixtures change, their sha256 references) in the
 same commit as the causing change.
 
+## Build identity (issue #127)
+
+Both retrieval gates assert, **before any metric is compared**, that the run's
+`binary_sha256` is one of the pinned `provenance.binary_identities` in the
+baselines file. A mismatch fails with `BUILD IDENTITY MISMATCH` and exit code
+3 — distinct from a metric regression (exit 1) — and the metric comparison is
+skipped, so the 2e-3 nDCG cross-platform tolerance can never absorb an
+artifact swap. The same-commit rebuild drift that motivated this (issue #75:
+Java nDCG 0.5348 → 0.4663 with no retrieval code change) is an order of
+magnitude larger than that tolerance.
+
+The gates fail closed: a baselines file without `binary_identities`, or a
+results payload without a recorded `binary_sha256` (a runner older than this
+gate), is an identity failure. A pin entry may also pin `model`,
+`model_backend` (the ORT provider/version the engine recorded, e.g.
+`onnx-cpu/ort-1.22.0`), `model_dtype` or `device`; each is enforced only when
+pinned, so a pin names exactly the artifact closure it asserts. A fixture
+entry may pin `resolved_model` to catch a lane that silently resolved a
+different embedding model than the one the floors measured.
+
+**Re-baselining a new artifact.** Cargo release builds are not byte-reproducible
+across environments, so any new binary — including a rebuilt one at the same
+commit — requires a reviewed change that adds its measured `binary_sha256` to
+`binary_identities` and re-measures any drifted floor. Run the lane, take the
+`binary_sha256` (and `resolved_model`) from the uploaded metrics artifact or
+the runner's summary line, and record them in the baselines file next to the
+re-measured numbers.
+
+### Historical floor sources
+
+`baselines.json`'s Go floors were measured at the PR #67 reviewed head on
+macOS (binary `eca0565e…`, full hash never recorded — see
+`provenance.historical_floor_source`); the ubuntu-24.04 CI binary that
+reproduces them is pinned in `binary_identities` instead.
+`baselines-multilanguage.json`'s floors were measured by the native macOS
+release binary of the #75 re-pin (`57568fb9…`, commit `5eb89ade`);
+`provenance_checks.ubuntu_24_04_multilanguage` is a **historical** record of
+the pre-re-pin PR #67 ubuntu run (binary `07d02ece…`) and no longer
+corroborates the current pins.
+
+## Rebuild parity (manual, issue #127 item 2)
+
+The experiment that quantifies same-commit rebuild drift: build the same
+checkout with the two ORT linkage modes in the tree, run one lane with each
+binary, and compare the ranked sets.
+
+```bash
+# Build A: default cargo build (ort crate download-binaries, static ORT)
+cargo build --manifest-path rust/Cargo.toml --release --locked -p zg
+cp rust/target/release/zg /tmp/zg-a
+
+# Build B: the native/CLT macOS build per rust/NATIVE_MACOS.md (or a
+# system-ORT build via ORT_DYLIB_PATH where provisioned); copy to /tmp/zg-b
+
+LANES=benchmarks/quality-lanes
+TMP=$(mktemp -d)
+for build in a b; do
+  python3 $LANES/run_qeval_multilanguage.py \
+    --fixture $LANES/fixtures/java-workflow-discovery-v1 \
+    --binary /tmp/zg-$build \
+    --work-root "$TMP/work-$build" --output "$TMP/out-$build" \
+    --model auto
+done
+python3 $LANES/compare_ranked_sets.py "$TMP/out-a/metrics.json" "$TMP/out-b/metrics.json"
+```
+
+`compare_ranked_sets.py` exits 0 when every query ranks identically and 1
+when any query reorders (naming the swapped units and top-1 flips), so the
+parity number is bounded and machine-checkable. A CI job running both linkage
+modes on every change is tracked as follow-up work: the ubuntu-24.04 runners
+currently build only the crate-static ORT path.
+
 ## Running locally
 
 Use **CPython 3.12**, the version CI uses. Earlier versions can sum

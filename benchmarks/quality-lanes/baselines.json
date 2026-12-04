@@ -1,6 +1,15 @@
 {
   "schema": "quality-lanes-baselines-v1",
   "policy": "Strict acceptance: retrieval metrics must match within 2e-3 for cross-platform inference drift (observed 9.5e-4 in nDCG between macOS and Ubuntu for an identical ranked set); graph metrics remain byte-identical. Any other deviation - including improvements - fails the lane. Improvements and acknowledged regressions are re-baselined by a reviewed PR that edits this file.",
+  "provenance": {
+    "binary_identities": [],
+    "identity_note": "Issue #127: the retrieval floors below are only evidence for runs from a binary whose sha256 is listed in binary_identities; the gate exits 3 with BUILD IDENTITY MISMATCH for any other artifact and skips the metric comparison. binary_identities is empty at the start of the build-identity change because the artifact that measured these floors is historical (see historical_floor_source); the ubuntu-24.04 CI binary that reproduces the floors is added in the same reviewed change from its pipeline run.",
+    "historical_floor_source": {
+      "note": "The retrieval floors for both Go fixtures were measured at the PR #67 reviewed head (commit 35beb7d, merged as 8e26764) on macOS with binary sha256 starting eca0565e. The full hash was never recorded, so that artifact cannot be hash-pinned; per issue #127 it is also unreproducible (a same-commit rebuild with the ort-crate static ONNX Runtime yields different, deterministic metrics). The floors stand unchanged per the issue's non-goals; an entry is added to binary_identities only for a binary whose full run against these floors has been reviewed.",
+      "commit": "35beb7d",
+      "binary_sha256_prefix": "eca0565e"
+    }
+  },
   "fixtures": {
     "go-workflow-discovery-v1": {
       "role": "tuning",
@@ -334,15 +343,17 @@
   },
   "files": {
     "FUSION_RECALL_TRACE_2026-11-23.md": "68d2fad05abd3af3d1dceb9526fc69f8933a8cba2c85d4749d4aae323d444b24",
-    "README.md": "d84c010079c887c825f160c99958a6e3ac87098596e9df884e299be1aff50e97",
+    "README.md": "3b468c145390fd001ccc5bd7a2c1deaf2aafd37ec9c26cc4f9f9c37ee1af4bba",
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "0a1844309d28c67be2d3b26266214f0fdf989ac9fe6fe04890d2dcae36794742",
-    "check_baselines.py": "4b2312a8fa528e9252c3fad4a790147cfa166e4c7318be529fa452a5c1c16d29",
-    "check_baselines_multilanguage.py": "6a2da77693e60859303e395b045885b046dd6925ee653a92c795f6fbffc06f59",
+    "baselines-multilanguage.json": "eb79daa2b7044c6f737a6b5453be616eceee04b5b6b409bacb9451291a6f4dbd",
+    "build_identity.py": "f1c151b0c126e1995987c85492f7a9abd34026773991038571c7cd85aadaf110",
+    "check_baselines.py": "e8cfe58aaddb28070a3afe2281f0c14509b705dc2dd2170655619fa5f8853eb5",
+    "check_baselines_multilanguage.py": "c636243a25ea75724593c0bea172feff123c3cc5e66b5fb4a6ce636561baf3c0",
     "check_fixture_hashes.py": "ad28dbaf87e4b7cb953e722722759cbb12b0d96b8d08e880e8562a7579f8275f",
     "check_multilanguage_fixtures.py": "0ae9414872f6526b53e4d7010b3e0a957a0089bdefdb0bba0edfe717830c65ab",
+    "compare_ranked_sets.py": "eb1b2a442cfee186512c8beb46bc888feca7fbaf91990b77d20b065b15792fc8",
     "evaluate_semantic_search.py": "9d0f82713b17fec0a450c117485a667a052b6a70d28dd35d5302943292a49ff7",
     "fixtures/go-inventory-audit-v1/README.md": "77de69208391eba9793f1333ba813ba39c731531b17c53dc918f60a5cd6891c3",
     "fixtures/go-inventory-audit-v1/REPORT.md": "a04f4c89ece9f8a6cbfb2f0daf54e65d642b8e20d2810666b867b3ed69e500c4",
@@ -495,11 +506,12 @@
     "fixtures/typescript-workflow-discovery-v1/truth.json": "fc65b6904a2fc1abbb64c57480a5803febaf5d592a143ba3ef96859f499198cf",
     "replay_fusion.py": "ef00b2abca16b9e9e6db7343d5e86f248c4f8e2d37c069a9c2bbaf6ebbd0c641",
     "replay_normalization.py": "c8cf61bab1426c28b9a036fd21dd5ca8b9d87b5bb80ac383573713ee1c4e753a",
-    "run_qeval.py": "3fce076237acf3180237d4a749aa945e5b095b23684aa6a36210395cb294b129",
-    "run_qeval_multilanguage.py": "b50b43c9445993663a07d18dc2f79bc6c1eaf66befecacb49c588f31b23cae57",
+    "run_qeval.py": "7600c09f0dfef6dbe67f8696533d5890df6ec660e4c2e3426011c27be65e0ad7",
+    "run_qeval_multilanguage.py": "4f098cbc805b78698728adb50f17e340761326bcad942d4a10b0252a8f6fa43c",
     "summarize_multilanguage.py": "7ff8707f8ccb02aa6e3d0439e69c75fbcdd262a87e3a25f5a11fad446737f8b3",
+    "test_build_identity.py": "ca879cff756b67797ca8e0aa8a80ed50882565a8c383e30848323c0dab6fca5e",
     "test_build_synthetic_qrels.py": "f31beee198751923f9ef52e729730901ff2f925c334352738164419525fbd6a2",
-    "test_multilanguage_checks.py": "970af5ba791751c63e47f2ff94d66b6991994fc25c8e29c104e24061e2d0602e",
+    "test_multilanguage_checks.py": "187ab9469eadea0d1124c93bf7058350a00679a1a6b730c20420a056f97c61b6",
     "test_replay_fusion.py": "f533de2d8c20ab271fec8f7ffae733db392901fdee1d7054f2a6f51f57c15273",
     "test_replay_normalization.py": "8dfb11aa8f24a9286d64d2d2eb64d10aa5a0ecc63a3d5e54c0e6fa6cef847cef",
     "test_trace_route_diff.py": "513b48eea3d8494f3bd336a1f84c50d089acbc5fb69d793bfa55961b3e99784d",
