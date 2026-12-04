@@ -142,6 +142,42 @@ fn append_item(lines: &mut Vec<String>, item: &ContextItem, preview: SearchPrevi
         }
         lines.extend(source);
     }
+    append_merged_members(lines, item);
+}
+
+/// Renders value members merged into a declaration hit as sub-hits.
+///
+/// Each sub-hit carries the member's own source span and the group's rank so
+/// consumers can resolve the member to its own unit, never from the whole
+/// declaration span.
+fn append_merged_members(lines: &mut Vec<String>, item: &ContextItem) {
+    for member in &item.merged_symbols {
+        let (Some(start), Some(end)) = (member.range.start_line(), member.range.last_line()) else {
+            continue;
+        };
+        lines.push(format!(
+            "#{} matchedBy={} {}:{}-{}",
+            item.rank,
+            matched_by_label(item.matched_by),
+            item.relative_path.display(),
+            start,
+            end
+        ));
+        if let EntityMetadata::Code(code) = &member.metadata
+            && let Some(name) = &code.symbol_name
+        {
+            let kind = code.symbol_type.map_or(String::new(), |kind| {
+                // SymbolType serializes to the public lowercase spelling.
+                let value = serde_json::to_value(kind).unwrap_or_default();
+                format!("{} ", value.as_str().unwrap_or_default())
+            });
+            let scope = code
+                .scope
+                .as_ref()
+                .map_or(String::new(), |s| format!(" scope: {s}"));
+            lines.push(format!("symbol: {kind}{name}{scope}"));
+        }
+    }
 }
 
 fn append_metadata(

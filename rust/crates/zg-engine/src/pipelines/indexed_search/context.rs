@@ -10,12 +10,12 @@ use crate::{
         result::{
             ContentRange, ContextContentRole, ContextCoverage, ContextDiagnostics,
             ContextGroupResult, ContextItem, ContextItemKind, ContextItemStatus,
-            ContextQueryGroupMatch, ContextQueryGroupRole, ContextSelectionReason, ContextSource,
-            ContextWorkspaceIndex, EmptyReason, IndexDiagnostics, IndexQueryGroupDiagnostics,
-            IndexRouteDiagnostics, MatchedBy,
+            ContextMergedSymbol, ContextQueryGroupMatch, ContextQueryGroupRole,
+            ContextSelectionReason, ContextSource, ContextWorkspaceIndex, EmptyReason,
+            IndexDiagnostics, IndexQueryGroupDiagnostics, IndexRouteDiagnostics, MatchedBy,
         },
     },
-    domain::{Content, FileRecord, Range, Workspace},
+    domain::{Content, EntityMetadata, FileRecord, Range, Workspace},
     utils::sha256_hex,
 };
 
@@ -303,6 +303,14 @@ fn search_plan_to_context_items(
                 score: Some(hit.score),
                 matched_by: hit.matched_by,
                 metadata: hit.entity.metadata.clone(),
+                merged_symbols: hit
+                    .merged_symbols
+                    .iter()
+                    .map(|member| ContextMergedSymbol {
+                        metadata: EntityMetadata::Code(member.metadata.clone()),
+                        range: member.range.into(),
+                    })
+                    .collect(),
                 entity_id: Some(hit.entity.id.as_str().to_owned()),
                 container: None,
                 trace: hit.trace.clone(),
@@ -699,6 +707,7 @@ mod tests {
             range: Range::Full,
         };
         let mut hit = SearchHit {
+            merged_symbols: Vec::new(),
             entity: Entity {
                 id: entity_id,
                 file_id,
@@ -803,6 +812,7 @@ mod tests {
                 panic!("chunked source")
             };
             let hit = SearchHit {
+                merged_symbols: Vec::new(),
                 entity: Entity {
                     id,
                     file_id,
@@ -886,6 +896,7 @@ mod tests {
         let search = SearchPlanResult {
             routes: Vec::new(),
             hits: vec![SearchHit {
+                merged_symbols: Vec::new(),
                 entity: Entity {
                     id: EntityId::new(source.id, &content, source_range).expect("entity id"),
                     file_id: source.id,
@@ -1065,6 +1076,7 @@ mod tests {
             score: Some(1.0),
             matched_by: query_group.matched_by,
             metadata: None,
+            merged_symbols: Vec::new(),
             entity_id: Some(id.to_owned()),
             container: None,
             trace: None,

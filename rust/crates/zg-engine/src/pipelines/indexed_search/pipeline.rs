@@ -18,7 +18,8 @@ use crate::{
         },
     },
     domain::{
-        Content, Entity, EntityFragment, EntityId, FileId, FileRecord,
+        CodeMetadata, Content, Entity, EntityFragment, EntityId, EntityMetadata, FileId,
+        FileRecord, Range, SymbolType,
         model::{EmbeddingModelInfo, EmbeddingPurpose},
     },
     file_selection::GlobMatcher,
@@ -47,6 +48,11 @@ const RECALL_MAX_DEPTH: usize = 2_000;
 const RECALL_GROWTH_FACTOR: usize = 2;
 const RECALL_TARGET_FACTOR: usize = 5;
 const RECALL_MIN_TARGET_CANDIDATES: usize = 50;
+/// Upper bound on the candidate count the member/container merge will process.
+/// The adaptive-recall loop exits once its target is reached, so realistic
+/// candidate sets stay in the hundreds; above this cap the merge is skipped and
+/// results keep today's entity-granular shape.
+const MEMBER_MERGE_MAX_CANDIDATES: usize = 2_048;
 
 #[derive(Clone, Debug)]
 pub(crate) struct SearchPlan {
@@ -77,6 +83,8 @@ pub(crate) struct SearchHit {
     pub rank: usize,
     pub score: f64,
     pub matched_by: MatchedBy,
+    /// Value members merged into this hit's declaration.
+    pub merged_symbols: Vec<MergedMember>,
     pub trace: Option<SearchHitTrace>,
 }
 
@@ -169,6 +177,16 @@ struct Candidate {
     evidence: Vec<InternalEvidence>,
     score: f64,
     rank: usize,
+    merged_members: Vec<MergedMember>,
+}
+
+/// A value member folded into its declaration's candidate: the member's
+/// symbol metadata and source span, kept so the merged result stays
+/// resolvable to the member's own unit.
+#[derive(Clone, Debug)]
+pub(crate) struct MergedMember {
+    pub metadata: CodeMetadata,
+    pub range: Range,
 }
 
 struct InternalEvidence {
@@ -234,7 +252,8 @@ pub(crate) async fn search_workspace_index(
     let fusion_started = Instant::now();
     let weights = FusionWeights::for_routes(&routes);
     let fused = fuse_candidates(candidates, limit, &weights);
-    let selected = fused.into_iter().take(limit).collect::<Vec<_>>();
+    let merged = merge_member_candidates(fused, storage)?;
+    let selected = merged.into_iter().take(limit).collect::<Vec<_>>();
     let fusion_duration = fusion_started.elapsed();
 
     let load_started = Instant::now();
@@ -459,6 +478,7 @@ fn add_recall_hits(
                 evidence: Vec::new(),
                 score: 0.0,
                 rank: usize::MAX,
+                merged_members: Vec::new(),
             });
         if candidate.file_id != hit.file_id {
             return Err(EngineError::storage_failure(
@@ -560,16 +580,200 @@ fn fuse_candidates(
             candidate
         })
         .collect::<Vec<_>>();
-    fused.sort_by(|left, right| {
-        right
-            .score
-            .total_cmp(&left.score)
-            .then_with(|| left.id.as_str().cmp(right.id.as_str()))
-    });
+    fused.sort_by(compare_candidates);
     for (index, candidate) in fused.iter_mut().enumerate() {
         candidate.rank = index + 1;
     }
     fused
+}
+
+/// Merges value-member candidates into their declaring declaration's candidate.
+///
+/// Structural parsers emit one entity per declaration and one `Value` entity per
+/// field or property member. Without this step both consume result slots, so a
+/// bounded result list can cut declaration entities the engine resolved — the
+/// issue #123 set-recall loss. A member merges into the container candidate
+/// (same file, breadcrumb path equal to the member's scope, source range
+/// containing the member's) by taking the group's best score and the union of
+/// routes, freeing the member's slot for the next declaration.
+///
+/// The group score is the maximum of the constituents' scores, never a
+/// recomputation over the unioned recall: removals only vacate slots and the
+/// group inherits its best constituent's sort position, so every remaining
+/// candidate's rank is equal or better than before the merge.
+fn merge_member_candidates(
+    mut fused: Vec<Candidate>,
+    storage: &dyn SearchStorage,
+) -> Result<Vec<Candidate>, EngineError> {
+    if fused.len() > MEMBER_MERGE_MAX_CANDIDATES {
+        return Ok(fused);
+    }
+    let ids = fused
+        .iter()
+        .map(|candidate| candidate.id.clone())
+        .collect::<Vec<_>>();
+    let entities: HashMap<EntityId, Entity> = storage.load_entities(&ids)?;
+
+    // Containers are indexable by (file, breadcrumb path); the member's scope
+    // is exactly that path.
+    let mut containers = HashMap::<(FileId, String), Vec<usize>>::new();
+    for (index, candidate) in fused.iter().enumerate() {
+        let Some(code) = entities.get(&candidate.id).and_then(container_metadata) else {
+            continue;
+        };
+        containers
+            .entry((candidate.file_id, container_path(code)))
+            .or_default()
+            .push(index);
+    }
+
+    let mut merges = Vec::<(usize, usize)>::new();
+    for (index, candidate) in fused.iter().enumerate() {
+        let Some(entity) = entities.get(&candidate.id) else {
+            continue;
+        };
+        let Some(member_range) = member_source_range(entity) else {
+            continue;
+        };
+        let Some(scope) = member_scope(entity) else {
+            continue;
+        };
+        let mut best_container: Option<(usize, u64)> = None;
+        for &candidate_index in containers
+            .get(&(candidate.file_id, scope.clone()))
+            .into_iter()
+            .flatten()
+        {
+            if candidate_index == index {
+                continue;
+            }
+            let Some(candidate_range) = entities
+                .get(&fused[candidate_index].id)
+                .and_then(container_source_range)
+            else {
+                continue;
+            };
+            // `contains` errors on mixed range kinds; a member without a
+            // containing container stays standalone.
+            if !candidate_range.contains(member_range).unwrap_or(false) {
+                continue;
+            }
+            // The smallest containing span is the direct parent; container
+            // indices arrive in rank order, so ties keep the better rank.
+            let candidate_span = span_size(candidate_range);
+            if best_container.is_none_or(|(_, current_span)| candidate_span < current_span) {
+                best_container = Some((candidate_index, candidate_span));
+            }
+        }
+        if let Some(container_index) = best_container.map(|(index, _)| index) {
+            merges.push((index, container_index));
+        }
+    }
+
+    let mut merged_away = vec![false; fused.len()];
+    for (member_index, container_index) in merges {
+        let member_score = fused[member_index].score;
+        let member_sources = fused[member_index].sources.clone();
+        let member_recall = fused[member_index].recall.clone();
+        let member_entity = entities.get(&fused[member_index].id);
+        let merged_member = member_entity
+            .and_then(member_metadata)
+            .zip(member_entity.and_then(member_source_range))
+            .map(|(metadata, range)| MergedMember {
+                metadata: metadata.clone(),
+                range: *range,
+            });
+        let container = &mut fused[container_index];
+        if container.score < member_score {
+            container.score = member_score;
+        }
+        container.sources.extend(member_sources);
+        for trace in member_recall {
+            add_or_update_recall(&mut container.recall, trace);
+        }
+        container.merged_members.extend(merged_member);
+        merged_away[member_index] = true;
+    }
+
+    let mut survivors = fused
+        .into_iter()
+        .zip(merged_away)
+        .filter_map(|(candidate, away)| (!away).then_some(candidate))
+        .collect::<Vec<_>>();
+    survivors.sort_by(compare_candidates);
+    for (index, candidate) in survivors.iter_mut().enumerate() {
+        candidate.rank = index + 1;
+    }
+    Ok(survivors)
+}
+
+fn compare_candidates(left: &Candidate, right: &Candidate) -> std::cmp::Ordering {
+    right
+        .score
+        .total_cmp(&left.score)
+        .then_with(|| left.id.as_str().cmp(right.id.as_str()))
+}
+
+/// A container candidate's metadata: code metadata naming a declaration.
+fn container_metadata(entity: &Entity) -> Option<&CodeMetadata> {
+    let code = code_metadata(entity)?;
+    match code.symbol_type {
+        Some(SymbolType::Value) | None => None,
+        Some(_) => code.symbol_name.as_ref().map(|_| code),
+    }
+}
+
+/// A member candidate's metadata: a scoped value with a text source range.
+fn member_metadata(entity: &Entity) -> Option<&CodeMetadata> {
+    let code = code_metadata(entity)?;
+    match code.symbol_type {
+        Some(SymbolType::Value) if code.scope.is_some() => Some(code),
+        _ => None,
+    }
+}
+
+fn member_source_range(entity: &Entity) -> Option<&Range> {
+    match entity.source_range {
+        Range::Text(_) => member_metadata(entity).map(|_| &entity.source_range),
+        // Full and byte-locused members have no comparable span; they stay
+        // standalone.
+        Range::Full | Range::Byte(_) => None,
+    }
+}
+
+fn member_scope(entity: &Entity) -> Option<String> {
+    member_metadata(entity)?.scope.clone()
+}
+
+fn container_source_range(entity: &Entity) -> Option<&Range> {
+    match entity.source_range {
+        Range::Text(_) => container_metadata(entity).map(|_| &entity.source_range),
+        Range::Full | Range::Byte(_) => None,
+    }
+}
+
+fn span_size(range: &Range) -> u64 {
+    match range {
+        Range::Text(range) => (range.end_byte_offset() - range.start_byte_offset()) as u64,
+        Range::Byte(range) => range.end_offset() - range.start_offset(),
+        Range::Full => u64::MAX,
+    }
+}
+
+fn code_metadata(entity: &Entity) -> Option<&CodeMetadata> {
+    match entity.metadata.as_ref()? {
+        EntityMetadata::Code(code) => Some(code),
+        EntityMetadata::Markdown(_) => None,
+    }
+}
+
+/// The full breadcrumb path of a container: its own scope chain plus its name.
+fn container_path(code: &CodeMetadata) -> String {
+    match (&code.scope, &code.symbol_name) {
+        (Some(scope), Some(name)) => format!("{scope}::{name}"),
+        (None, Some(name)) => name.clone(),
+        _ => String::new(),
+    }
 }
 
 fn candidate_fusion_score(
@@ -731,6 +935,7 @@ fn candidate_to_hit(
         rank: candidate.rank,
         score: candidate.score,
         matched_by,
+        merged_symbols: candidate.merged_members,
         trace: trace.then_some(SearchHitTrace {
             recall: candidate.recall,
             fusion: SearchFusionTrace {
@@ -986,8 +1191,9 @@ mod tests {
     use crate::{
         EngineResult,
         domain::{
-            ByteRange, Content, Entity, EntityFragment, EntityId, FileCategory, FileFormat, FileId,
-            FileIndexStatus, FileRecord, FileSnapshot, FragmentId, GlobRule, Range, TextRange,
+            ByteRange, CodeMetadata, Content, Entity, EntityFragment, EntityId, EntityMetadata,
+            FileCategory, FileFormat, FileId, FileIndexStatus, FileRecord, FileSnapshot,
+            FragmentId, GlobRule, Range, SymbolType, TextRange,
             model::{EmbeddingModelInfo, Metric},
         },
         models::ModelError,
@@ -1277,6 +1483,17 @@ mod tests {
             Ok(data)
         }
 
+        fn load_entities(&self, ids: &[EntityId]) -> EngineResult<HashMap<EntityId, Entity>> {
+            Ok(ids
+                .iter()
+                .filter_map(|id| {
+                    self.entities
+                        .get(id.as_str())
+                        .map(|stored| (id.clone(), stored.entity.clone()))
+                })
+                .collect())
+        }
+
         fn search_fts(
             &self,
             query: &str,
@@ -1364,6 +1581,456 @@ mod tests {
             model.calls.lock().expect("query calls").as_slice(),
             &[vec!["alpha".to_owned()]]
         );
+    }
+
+    #[tokio::test]
+    async fn value_members_merge_into_their_declaration_and_free_result_slots() {
+        // The issue #123 shape: value members crowd the result budget, cutting
+        // a declaration the engine resolved. After the merge the declaration
+        // group absorbs the member's score and the cut declaration returns.
+        let source = file(1, "src/ledger.ts", 100);
+        let container = code_entity(
+            &source,
+            "class Ledger { records; record() {} }",
+            (0, 100),
+            SymbolType::Class,
+            "Ledger",
+            None,
+        );
+        let member_one = code_entity(
+            &source,
+            "records",
+            (10, 20),
+            SymbolType::Value,
+            "records",
+            Some("Ledger"),
+        );
+        let member_two = code_entity(
+            &source,
+            "entries",
+            (21, 30),
+            SymbolType::Value,
+            "entries",
+            Some("Ledger"),
+        );
+        let declaration = code_entity(
+            &source,
+            "record() {}",
+            (40, 50),
+            SymbolType::Function,
+            "record",
+            Some("Ledger"),
+        );
+        let mut storage = pushdown_storage();
+        storage.files.push(source.clone());
+        for stored in [&container, &member_one, &member_two, &declaration] {
+            storage
+                .entities
+                .insert(stored.entity.id.as_str().to_owned(), stored.clone());
+        }
+        storage.fts.insert(
+            "query".to_owned(),
+            vec![
+                hit(&member_one, 0, StorageSearchPath::Fts, 9.0),
+                hit(&member_two, 0, StorageSearchPath::Fts, 8.0),
+                hit(&declaration, 0, StorageSearchPath::Fts, 7.0),
+                hit(&container, 0, StorageSearchPath::Fts, 6.0),
+            ],
+        );
+        let mut plan = plan(vec![SearchRoute {
+            mode: SearchRouteMode::Fts,
+            query: "query".to_owned(),
+        }]);
+        plan.limit = Some(2);
+
+        let result = search_workspace_index(Path::new("/workspace"), plan, &storage, &[])
+            .await
+            .expect("hybrid search");
+
+        // Two groups fit the budget: the container (at its best member's
+        // score) and the previously cut declaration.
+        assert_eq!(result.hits.len(), 2);
+        assert_eq!(result.hits[0].entity.id, container.entity.id);
+        assert_eq!(result.hits[0].rank, 1);
+        assert_eq!(result.hits[1].entity.id, declaration.entity.id);
+        assert_eq!(result.hits[1].rank, 2);
+        // The members are merged away, not returned alongside their container.
+        assert!(
+            result
+                .hits
+                .iter()
+                .all(|hit| hit.entity.id != member_one.entity.id
+                    && hit.entity.id != member_two.entity.id)
+        );
+        // The merged group carries its best constituent's fusion score: the
+        // member's rank-1 evidence, not the container's rank-4 evidence.
+        let member_score =
+            candidate_fusion_score(&[recall(SearchRouteMode::Fts, 1)], 2, &code_weights());
+        assert!((result.hits[0].score - member_score).abs() < 1e-12);
+        // The container keeps its own evidence and reports the member's route.
+        assert_eq!(result.hits[0].matched_by, MatchedBy::Fts);
+        assert_eq!(result.hits[0].evidence.len(), 1);
+        // The merged members stay resolvable through their symbol metadata.
+        let merged_names = result.hits[0]
+            .merged_symbols
+            .iter()
+            .filter_map(|member| member.metadata.symbol_name.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(merged_names, ["records", "entries"]);
+    }
+
+    #[tokio::test]
+    async fn merged_groups_report_the_union_of_routes_and_the_best_score() {
+        // A container that matched only FTS absorbs a vector-only member: the
+        // group reports fts+vector and the member's better score (F3/F7 pins).
+        let source = file(1, "src/state.ts", 100);
+        let container = code_entity(
+            &source,
+            "class AssetState {}",
+            (0, 100),
+            SymbolType::Class,
+            "AssetState",
+            None,
+        );
+        let member = code_entity(
+            &source,
+            "ids",
+            (10, 20),
+            SymbolType::Value,
+            "ids",
+            Some("AssetState"),
+        );
+        let mut storage = pushdown_storage();
+        storage.files.push(source.clone());
+        for stored in [&container, &member] {
+            storage
+                .entities
+                .insert(stored.entity.id.as_str().to_owned(), stored.clone());
+        }
+        storage.vector = vec![
+            hit(&member, 0, StorageSearchPath::Vector, 0.95),
+            hit(&container, 0, StorageSearchPath::Vector, 0.5),
+        ];
+        storage.fts.insert(
+            "query".to_owned(),
+            vec![hit(&container, 1, StorageSearchPath::Fts, 0.4)],
+        );
+        let mut plan = plan(vec![
+            SearchRoute {
+                mode: SearchRouteMode::Fts,
+                query: "query".to_owned(),
+            },
+            SearchRoute {
+                mode: SearchRouteMode::Vector,
+                query: "query".to_owned(),
+            },
+        ]);
+        plan.limit = Some(1);
+        let model = FixtureModel::new();
+
+        let result = search_workspace_index(Path::new("/workspace"), plan, &storage, &[&model])
+            .await
+            .expect("hybrid search");
+
+        assert_eq!(result.hits.len(), 1);
+        let merged = &result.hits[0];
+        assert_eq!(merged.entity.id, container.entity.id);
+        assert_eq!(merged.matched_by, MatchedBy::FtsAndVector);
+        // The group score is the best constituent score, never a
+        // recomputation over the unioned recall.
+        let member_score =
+            candidate_fusion_score(&[recall(SearchRouteMode::Vector, 1)], 1, &code_weights());
+        let container_score = candidate_fusion_score(
+            &[
+                recall(SearchRouteMode::Fts, 1),
+                recall(SearchRouteMode::Vector, 2),
+            ],
+            1,
+            &code_weights(),
+        );
+        assert!((merged.score - member_score.max(container_score)).abs() < 1e-12);
+        let trace = merged.trace.as_ref().expect("trace");
+        assert!(
+            trace
+                .recall
+                .iter()
+                .any(|recall| recall.path == SearchRouteMode::Fts && recall.rank == Some(1))
+        );
+        assert!(
+            trace
+                .recall
+                .iter()
+                .any(|recall| recall.path == SearchRouteMode::Vector && recall.rank == Some(1))
+        );
+    }
+
+    #[tokio::test]
+    async fn members_without_a_resolvable_container_stay_standalone() {
+        let source = file(1, "src/state.ts", 100);
+        // A container with the member's scope name whose span does not
+        // contain the member, plus a same-named container in another file.
+        let other = file(2, "src/other.ts", 100);
+        let non_containing = code_entity(
+            &source,
+            "class Ghost {}",
+            (0, 10),
+            SymbolType::Class,
+            "Ghost",
+            None,
+        );
+        let cross_file = code_entity(
+            &other,
+            "class Ghost {}",
+            (0, 100),
+            SymbolType::Class,
+            "Ghost",
+            None,
+        );
+        let orphan = code_entity(
+            &source,
+            "missing",
+            (50, 60),
+            SymbolType::Value,
+            "missing",
+            Some("Ghost"),
+        );
+        let scopeless = code_entity(
+            &source,
+            "topLevelConst",
+            (61, 70),
+            SymbolType::Value,
+            "topLevelConst",
+            None,
+        );
+        let mut storage = pushdown_storage();
+        storage.files.push(source.clone());
+        storage.files.push(other.clone());
+        for stored in [&non_containing, &cross_file, &orphan, &scopeless] {
+            storage
+                .entities
+                .insert(stored.entity.id.as_str().to_owned(), stored.clone());
+        }
+        storage.fts.insert(
+            "query".to_owned(),
+            vec![
+                hit(&orphan, 0, StorageSearchPath::Fts, 9.0),
+                hit(&scopeless, 0, StorageSearchPath::Fts, 8.0),
+                hit(&non_containing, 0, StorageSearchPath::Fts, 7.0),
+            ],
+        );
+        let mut plan = plan(vec![SearchRoute {
+            mode: SearchRouteMode::Fts,
+            query: "query".to_owned(),
+        }]);
+        plan.limit = Some(3);
+
+        let result = search_workspace_index(Path::new("/workspace"), plan, &storage, &[])
+            .await
+            .expect("hybrid search");
+
+        // Neither a non-containing span nor a cross-file name may capture the
+        // member, and a scopeless member has no container by definition.
+        assert_eq!(result.hits.len(), 3);
+        assert!(
+            result
+                .hits
+                .iter()
+                .any(|hit| hit.entity.id == orphan.entity.id)
+        );
+        assert!(
+            result
+                .hits
+                .iter()
+                .any(|hit| hit.entity.id == scopeless.entity.id)
+        );
+    }
+
+    #[tokio::test]
+    async fn nested_scope_members_merge_into_the_innermost_container() {
+        let source = file(1, "src/ns.ts", 200);
+        let outer = code_entity(&source, "mod ns", (0, 200), SymbolType::Module, "ns", None);
+        let inner = code_entity(
+            &source,
+            "class Ledger {}",
+            (20, 120),
+            SymbolType::Class,
+            "Ledger",
+            Some("ns"),
+        );
+        let member = code_entity(
+            &source,
+            "records",
+            (30, 40),
+            SymbolType::Value,
+            "records",
+            Some("ns::Ledger"),
+        );
+        let mut storage = pushdown_storage();
+        storage.files.push(source.clone());
+        for stored in [&outer, &inner, &member] {
+            storage
+                .entities
+                .insert(stored.entity.id.as_str().to_owned(), stored.clone());
+        }
+        storage.fts.insert(
+            "query".to_owned(),
+            vec![
+                hit(&member, 0, StorageSearchPath::Fts, 9.0),
+                hit(&outer, 0, StorageSearchPath::Fts, 8.0),
+                hit(&inner, 0, StorageSearchPath::Fts, 7.0),
+            ],
+        );
+        let mut plan = plan(vec![SearchRoute {
+            mode: SearchRouteMode::Fts,
+            query: "query".to_owned(),
+        }]);
+        plan.limit = Some(3);
+
+        let result = search_workspace_index(Path::new("/workspace"), plan, &storage, &[])
+            .await
+            .expect("hybrid search");
+
+        // The member's scope is the full breadcrumb "ns::Ledger"; the
+        // innermost containing declaration absorbs it.
+        let inner_hit = result
+            .hits
+            .iter()
+            .find(|hit| hit.entity.id == inner.entity.id)
+            .expect("inner container returned");
+        let outer_hit = result
+            .hits
+            .iter()
+            .find(|hit| hit.entity.id == outer.entity.id)
+            .expect("outer container returned");
+        // The inner container inherits the member's rank-1 fusion score and
+        // outranks the outer container's own rank-2 evidence.
+        let member_score =
+            candidate_fusion_score(&[recall(SearchRouteMode::Fts, 1)], 3, &code_weights());
+        assert!((inner_hit.score - member_score).abs() < 1e-12);
+        assert!(inner_hit.score > outer_hit.score);
+        assert!(
+            result
+                .hits
+                .iter()
+                .all(|hit| hit.entity.id != member.entity.id)
+        );
+    }
+
+    #[tokio::test]
+    async fn full_range_members_and_markdown_entities_never_merge() {
+        let source = file(1, "src/state.ts", 100);
+        let container = code_entity(
+            &source,
+            "class Ledger {}",
+            (0, 100),
+            SymbolType::Class,
+            "Ledger",
+            None,
+        );
+        let mut full_range = code_entity(
+            &source,
+            "records",
+            (0, 100),
+            SymbolType::Value,
+            "records",
+            Some("Ledger"),
+        );
+        full_range.entity.source_range = Range::Full;
+        let mut markdown = entity(&source, "# Heading\nrecords");
+        markdown.entity.metadata =
+            Some(EntityMetadata::Markdown(crate::domain::MarkdownMetadata {
+                heading: None,
+                level: None,
+                scope: None,
+            }));
+        let mut storage = pushdown_storage();
+        storage.files.push(source.clone());
+        for stored in [&container, &full_range, &markdown] {
+            storage
+                .entities
+                .insert(stored.entity.id.as_str().to_owned(), stored.clone());
+        }
+        storage.fts.insert(
+            "query".to_owned(),
+            vec![
+                hit(&full_range, 0, StorageSearchPath::Fts, 9.0),
+                hit(&markdown, 0, StorageSearchPath::Fts, 8.0),
+                hit(&container, 0, StorageSearchPath::Fts, 7.0),
+            ],
+        );
+        let mut plan = plan(vec![SearchRoute {
+            mode: SearchRouteMode::Fts,
+            query: "query".to_owned(),
+        }]);
+        plan.limit = Some(3);
+
+        let result = search_workspace_index(Path::new("/workspace"), plan, &storage, &[])
+            .await
+            .expect("hybrid search");
+
+        // A Full-locused member has no comparable span and markdown entities
+        // are never group members; both keep their own slots.
+        assert_eq!(result.hits.len(), 3);
+        assert!(
+            result
+                .hits
+                .iter()
+                .any(|hit| hit.entity.id == full_range.entity.id)
+        );
+        assert!(
+            result
+                .hits
+                .iter()
+                .any(|hit| hit.entity.id == markdown.entity.id)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_missing_at_merge_time_stays_standalone_without_error() {
+        let source = file(1, "src/state.ts", 100);
+        let container = code_entity(
+            &source,
+            "class Ledger {}",
+            (0, 100),
+            SymbolType::Class,
+            "Ledger",
+            None,
+        );
+        let vanished = code_entity(
+            &source,
+            "records",
+            (10, 20),
+            SymbolType::Value,
+            "records",
+            Some("Ledger"),
+        );
+        let mut storage = pushdown_storage();
+        storage.files.push(source.clone());
+        storage
+            .entities
+            .insert(container.entity.id.as_str().to_owned(), container.clone());
+        // The member is recalled but its entity vanished before the merge.
+        storage.fts.insert(
+            "query".to_owned(),
+            vec![
+                hit(&vanished, 0, StorageSearchPath::Fts, 9.0),
+                hit(&container, 0, StorageSearchPath::Fts, 7.0),
+            ],
+        );
+        let mut plan = plan(vec![SearchRoute {
+            mode: SearchRouteMode::Fts,
+            query: "query".to_owned(),
+        }]);
+        plan.limit = Some(2);
+
+        let result = search_workspace_index(Path::new("/workspace"), plan, &storage, &[])
+            .await
+            .expect("interrupted replacement tolerated");
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].entity.id, container.entity.id);
+        let container_score =
+            candidate_fusion_score(&[recall(SearchRouteMode::Fts, 2)], 2, &code_weights());
+        assert!((result.hits[0].score - container_score).abs() < 1e-12);
     }
 
     #[test]
@@ -1730,6 +2397,7 @@ mod tests {
                     .collect(),
                 score: 1.0,
                 rank: 1,
+                merged_members: Vec::new(),
             };
             let result =
                 super::candidate_to_hit(candidate, 1, false, &mut data).expect("partial load");
@@ -2595,6 +3263,39 @@ mod tests {
                 source_range,
                 content,
                 metadata: None,
+                fragments: Vec::new(),
+            },
+            file: file.clone(),
+        }
+    }
+
+    /// A code entity with explicit metadata and a byte span within its file.
+    fn code_entity(
+        file: &FileRecord,
+        content: &str,
+        span: (usize, usize),
+        symbol_type: SymbolType,
+        symbol_name: &str,
+        scope: Option<&str>,
+    ) -> StoredEntity {
+        let source_range = Range::Text(
+            TextRange::from_coordinates(span.0, span.1, 1, 1, span.0, span.1)
+                .expect("source range"),
+        );
+        let text = Content::Text(content.to_owned());
+        StoredEntity {
+            entity: Entity {
+                id: EntityId::new(file.id, &text, source_range).expect("entity id"),
+                file_id: file.id,
+                source_range,
+                content: text,
+                metadata: Some(EntityMetadata::Code(CodeMetadata {
+                    symbol_type: Some(symbol_type),
+                    symbol_name: Some(symbol_name.to_owned()),
+                    scope: scope.map(str::to_owned),
+                    signature: None,
+                    documentation: None,
+                })),
                 fragments: Vec::new(),
             },
             file: file.clone(),

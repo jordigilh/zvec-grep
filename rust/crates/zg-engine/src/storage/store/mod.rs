@@ -292,6 +292,18 @@ impl IndexStore {
         self.read(|state| load_search_hits(state, hits))
     }
 
+    /// Fetches entity records for the given ids without loading fragment payloads.
+    ///
+    /// Used by search-side normalization that needs entity metadata and source
+    /// ranges before the result cut; a file replacement between this read and
+    /// the result load simply yields fewer entities, which callers tolerate.
+    pub(crate) fn load_entities(
+        &self,
+        ids: &[crate::domain::EntityId],
+    ) -> EngineResult<HashMap<crate::domain::EntityId, Entity>> {
+        self.read(|state| state.entities.fetch(ids))
+    }
+
     pub(crate) fn search_fts(
         &self,
         query: &str,
