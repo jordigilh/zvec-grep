@@ -41,7 +41,7 @@ def main():
     arm = {
         "schema_version": 1,
         "arm": "zvec-grep",
-        "fixture_id": base["fixture_id"],
+        "fixture_id": fixture_id,
         "description": ("zvec-grep semantic-lane (category c) expressions, "
                         "generated from the existing adjudicated truth.json. "
                         "ast-grep cannot express these natural-language "

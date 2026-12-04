@@ -160,8 +160,10 @@ def run_zg(zg, work_root, args_list, direct=True):
 
 
 def load_arm(arms_path, fixture_id):
-    """Load a fixture's section from the combined arm file."""
+    """Load an arm: combined file (fixture-sectioned) or single-fixture."""
     d = json.loads(Path(arms_path).read_text())
+    if "fixtures" not in d:
+        return d  # single-fixture arm (e.g. lane-generated semantic arms)
     fx = d["fixtures"][fixture_id]
     merged = {k: v for k, v in d.items() if k != "fixtures"}
     merged.update(fx)
