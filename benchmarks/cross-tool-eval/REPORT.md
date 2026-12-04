@@ -14,7 +14,7 @@ artifact of that mode, not a retrieval defect).
 "zvec best-of-configs" columns are the per-metric maximum across the three
 model configs. *R@10 for category (a) reflects set recall at the exhaustive
 limit, not a ranked cut. Ranked metrics are null for rg-mode queries
-(scan order is not a relevance ranking)., shown against ast-grep's single arm — see the per-config
+(scan order is not a relevance ranking), shown against ast-grep's single arm — see the per-config
 table for each configuration's own numbers. P@10 divides by k=10 even when
 an exhaustive result list is shorter than k, so single-answer queries score
 below 1.0 by convention.
@@ -136,7 +136,8 @@ same measurements ran against a real mid-size repository (kubernaut:
 
 Findings:
 
-- **ast-grep is linear in corpus size**, as expected for stateless
+- **ast-grep latency is consistent with linear scaling across the two
+  measured corpus sizes**, as expected for stateless
   re-scanning — ~75x the files cost ~75x the per-query time. The cost is
   parse CPU, not IO: repeated warm-cache scans were measured, so the IO
   penalty applies to cold-cache or one-shot usage only.

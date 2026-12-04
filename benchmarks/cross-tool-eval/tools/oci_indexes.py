@@ -28,10 +28,10 @@ import json
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from collect_zvec import verify_zg_pin
-from pathlib import Path
+from collect_zvec import verify_zg_pin  # noqa: E402
 
 EVAL = Path(__file__).resolve().parent.parent
 REPO = EVAL.parent.parent
@@ -126,9 +126,6 @@ def main():
     if args.action == "push":
         # verify the build before any push (pushed artifacts are externally
         # visible); fail closed on pin mismatch
-        verify_zg_pin({"zg_sha256": None}, args.zg,
-                      source_build=args.zg_source_build) if False else None
-        # the real verification happens via the combined arm's pin data
         combined_for_verify = json.loads((EVAL / "arms" / "zvec.json").read_text())
         verify_arm = {k: v for k, v in combined_for_verify.items() if k != "fixtures"}
         verify_arm.update(combined_for_verify["fixtures"][args.fixtures[0]])
@@ -141,9 +138,11 @@ def main():
             existing = {}
         manifest = dict(existing)
         combined = json.loads((EVAL / "arms" / "zvec.json").read_text())
-        for fx in args.fixtures:
-            arms = {k: v for k, v in combined.items() if k != "fixtures"}
-            arms.update(combined["fixtures"][fx])
+        try:
+            for fx in args.fixtures:
+                arms = {k: v for k, v in combined.items() if k != "fixtures"}
+                arms.update(combined["fixtures"][fx])
+            pushed_unrecorded = []
             for cfg_name in args.configs:
                 cfg = arms["model_configs"][cfg_name]
                 with tempfile.TemporaryDirectory(prefix="oci-idx-") as tmp:
@@ -168,15 +167,27 @@ def main():
                             cwd=tmp)
                         manifest[f"{fx}-{cfg_name}"] = {"repo": repo, "tag": tag,
                                                          "index_sha256": sha}
+                        pushed_unrecorded.append(f"{fx}-{cfg_name}")
                         print(f"pushed {repo}:{tag} ({sha[:12]})")
                     finally:
                         # never leak a workspace registration for a temp root
                         subprocess.run([zg, "--index", "--drop", "--yes", "--mode", "direct"],
                                        cwd=work, capture_output=True)
-        (EVAL / "records" / "oci-index-manifest.json").write_text(
-            json.dumps({"registry": args.registry, "tag": tag,
-                        "artifacts": manifest}, indent=2) + "\n")
-        print(f"wrote records/oci-index-manifest.json ({len(manifest)} artifacts)")
+            (EVAL / "records" / "oci-index-manifest.json").write_text(
+                json.dumps({"registry": args.registry, "tag": tag,
+                            "artifacts": manifest}, indent=2) + "\n")
+            print(f"wrote records/oci-index-manifest.json ({len(manifest)} artifacts)")
+            pushed_unrecorded.clear()  # manifest written; all recorded
+        except SystemExit:
+            if pushed_unrecorded:
+                print(f"\nWARNING: {len(pushed_unrecorded)} artifacts were pushed "
+                      f"but NOT recorded in the manifest (push failed mid-run):",
+                      file=sys.stderr)
+                for name in pushed_unrecorded:
+                    print(f"  {name}", file=sys.stderr)
+                print("Re-run push to record them, or manually verify the registry.",
+                      file=sys.stderr)
+            raise
         return
 
     if args.action == "pull":

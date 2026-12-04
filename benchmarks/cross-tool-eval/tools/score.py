@@ -150,10 +150,16 @@ def score_fixture(truth, qrels_c, ag_cand, zv_cands):
                 "set_precision": setp, "set_recall": setr,
                 "mrr": mrr(ranked, graded),
                 "ndcg@10": ndcg_binary(ranked, graded, 10),
+                "unmatched_count": entry.get("unmatched_count"),
+                "raw_match_count": entry.get("raw_match_count"),
             }
 
     lane_gaps.append({"arm": "ast-grep", "kind": "metric-level",
                       "reason": "MRR and nDCG@10 are undefined for an unordered match set"})
+    lane_gaps.append({"arm": "zvec-grep", "kind": "metric-level",
+                      "reason": "Ranked metrics (P@10/R@10/MRR/nDCG@10) are null "
+                              "for rg-mode (text/regex) queries: scan order "
+                              "is not a relevance ranking"})
     return rows, lane_gaps
 
 
