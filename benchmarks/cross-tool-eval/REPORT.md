@@ -12,14 +12,16 @@ artifact of that mode, not a retrieval defect).
 ## Rollup (macro-average over fixtures)
 
 "zvec best-of-configs" columns are the per-metric maximum across the three
-model configs, shown against ast-grep's single arm — see the per-config
+model configs. *R@10 for category (a) reflects set recall at the exhaustive
+limit, not a ranked cut. Ranked metrics are null for rg-mode queries
+(scan order is not a relevance ranking)., shown against ast-grep's single arm — see the per-config
 table for each configuration's own numbers. P@10 divides by k=10 even when
 an exhaustive result list is shorter than k, so single-answer queries score
 below 1.0 by convention.
 
 | Category | Queries | ast-grep SetP | ast-grep SetR | zvec best-of-configs P@10 | zvec best-of-configs R@10 | zvec best-of-configs MRR | zvec best-of-configs nDCG@10 |
 |---|---|---|---|---|---|---|---|
-| (a) exact-text/regex | 40 | 0.896 | 0.988 | 0.195 | 0.988 | 0.950 | 0.961 |
+| (a) exact-text/regex | 40 | 0.896 | 0.988 | — | 0.988* | — | — |
 | (b) structural | 50 | **0.987** | 0.786 | 0.246 | 0.737 | 0.850 | 0.660 |
 | (c) semantic | 80 | lane gap | lane gap | 0.244 | 0.626 | 0.708 | 0.541 |
 
@@ -27,7 +29,7 @@ Per-config zvec detail (macro-averages):
 
 | Category | Config | P@10 | R@10 | MRR | nDCG@10 |
 |---|---|---|---|---|---|
-| (a) | all three | 0.195 | 0.988 | 0.950 | 0.961 |
+| (a) | all three | — | — | — | — |
 | (b) | default (gte-modernbert) | 0.18 | 0.526 | 0.593 | 0.466 |
 | (b) | model2vec (potion-code) | **0.246** | **0.737** | **0.850** | **0.660** |
 | (b) | best-per-language (per-lang transformers) | 0.202 | 0.587 | 0.658 | 0.517 |
@@ -45,7 +47,7 @@ embedding model.
    effectively identical (both ≥ 0.98); ast-grep's whole-identifier
    matching yields higher set precision (0.90 vs 0.82 — zvec's substring
    text mode also returns units where the text appears only inside an
-   accessor name); zvec's ranking is near-perfect (MRR 0.95).
+   accessor name); zvec rg-mode scan order was previously scored as ranking (MRR 0.95); ranked metrics are now correctly nulled for rg-mode.
 2. **Structural (b): ast-grep wins precision, loses recall by design.**
    SetP 0.987 (patterns match exactly what they express) vs SetR 0.786:
    the recall gap is dominated by the declarer/container grade-2 units
@@ -79,7 +81,7 @@ embedding model.
    best-per-language (0.977) drops the same units as the default on the
    typescript fixtures — see #123.
 6. **Lane gaps (recorded, not scored):** ast-grep — 80 semantic queries
-   (cannot express), MRR/nDCG@10 (unordered set); zvec — none.
+   (cannot express), MRR/nDCG@10 (unordered set); zvec — ranked metrics unavailable for rg-mode queries (scan order, not relevance).
 
 ## Verdict
 
@@ -138,13 +140,13 @@ Findings:
   re-scanning — ~75x the files cost ~75x the per-query time. The cost is
   parse CPU, not IO: repeated warm-cache scans were measured, so the IO
   penalty applies to cold-cache or one-shot usage only.
-- **zvec's per-query cost is corpus-independent**, but direct mode is
+- **zvec's per-query cost is stable across the two measured corpus sizes**, but direct mode is
   dominated by per-process model reload (~1.2s regardless of corpus).
   Server mode — the intended session shape — loads the model once and
   settles at ~0.45s per hybrid query, ~2.5x faster than ast-grep at this
   scale while searching by meaning rather than pattern.
 - **The crossover is real and quantifiable**: at 6k files, zvec's 106s
-  index build amortizes against ast-grep's 1.15s linear scans after
+  index build amortizes against ast-grep's 1.15s measured scans after
   roughly 90 one-off ast-grep queries — or immediately for any session
   of mixed semantic and structural questions, where ast-grep cannot
   answer the semantic half at all. Below that query count, or for

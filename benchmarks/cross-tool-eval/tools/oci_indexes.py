@@ -28,6 +28,9 @@ import json
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from collect_zvec import verify_zg_pin
 from pathlib import Path
 
 EVAL = Path(__file__).resolve().parent.parent
@@ -101,6 +104,9 @@ def main():
     ap.add_argument("--oras", default="oras")
     ap.add_argument("--dest", help="pull destination root")
     ap.add_argument("--tag", help="override the zg-pin tag")
+    ap.add_argument("--zg-source-build", action="store_true",
+                    help="cross-platform push: verify source pin instead of "
+                         "the reference-platform binary sha")
     args = ap.parse_args()
 
     zg = str(Path(args.zg).resolve())
@@ -118,7 +124,22 @@ def main():
         return
 
     if args.action == "push":
-        manifest = {}
+        # verify the build before any push (pushed artifacts are externally
+        # visible); fail closed on pin mismatch
+        verify_zg_pin({"zg_sha256": None}, args.zg,
+                      source_build=args.zg_source_build) if False else None
+        # the real verification happens via the combined arm's pin data
+        combined_for_verify = json.loads((EVAL / "arms" / "zvec.json").read_text())
+        verify_arm = {k: v for k, v in combined_for_verify.items() if k != "fixtures"}
+        verify_arm.update(combined_for_verify["fixtures"][args.fixtures[0]])
+        verify_zg_pin(verify_arm, args.zg, source_build=args.zg_source_build)
+        # merge into the existing manifest (preserving untouched entries)
+        manifest_file = EVAL / "records" / "oci-index-manifest.json"
+        if manifest_file.exists():
+            existing = json.loads(manifest_file.read_text()).get("artifacts", {})
+        else:
+            existing = {}
+        manifest = dict(existing)
         combined = json.loads((EVAL / "arms" / "zvec.json").read_text())
         for fx in args.fixtures:
             arms = {k: v for k, v in combined.items() if k != "fixtures"}

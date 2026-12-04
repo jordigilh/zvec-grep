@@ -37,6 +37,18 @@ ALL = ["go-workflow-discovery-v1", "java-workflow-discovery-v1",
        "rust-inventory-audit-v1", "typescript-inventory-audit-v1"]
 
 
+def load_arm(arms_path, fixture_id):
+    """Load an arm: combined file (fixture-sectioned) or single-fixture."""
+    import json
+    d = json.loads(Path(arms_path).read_text())
+    if "fixtures" not in d:
+        return d
+    fx = d["fixtures"][fixture_id]
+    merged = {k: v for k, v in d.items() if k != "fixtures"}
+    merged.update(fx)
+    return merged
+
+
 def measure(cmd, cwd):
     """Run cmd in an isolated child; return {rc, wall, rss_mb, stderr_tail}."""
     proc = subprocess.run(
@@ -106,9 +118,7 @@ def main():
         manifest = json.loads((fix / "manifest.json").read_text())
         truth = json.loads((fix / "truth.json").read_text())
         query_texts = [q["query"] for q in truth["queries"]][:1 + args.warm_queries]
-        lang = fx.split("-")[0]
-        dom = "inventory" if "inventory" in fx else "workflow"
-        arms = json.loads((EVAL / f"arms/zvec-{lang}-{dom}-v1.json").read_text())
+        arms = load_arm(EVAL / "arms" / "zvec.json", fx)
         for cfg_name, cfg in arms["model_configs"].items():
             with tempfile.TemporaryDirectory(prefix="perf-") as tmp:
                 run_name = f"perf-{fx[:12]}-{cfg_name}"

@@ -200,6 +200,8 @@ def main():
     truth = json.loads(Path(args.truth).read_text())
     model_cache = Path(args.model_cache).expanduser().resolve()
 
+    # resolve before any subprocess: index/queries/drop run from a temp cwd
+    args.zg = str(Path(args.zg).resolve()) if Path(args.zg).exists() else args.zg
     zg_sha, zg_pin_mode = verify_zg_pin(arms, args.zg,
                                         source_build=args.zg_source_build)
     config = arms["model_configs"].get(args.model_config)
@@ -260,6 +262,7 @@ def main():
                     ranked, unmatched, summary = qeval.parse_preview(
                         stdout, manifest["units"])
                     out[qid] = {
+                        "mode": "hybrid",
                         "units": [r["unit_id"] for r in ranked],
                         "match_count": len(ranked),
                         "unmatched_count": len(unmatched),
@@ -296,6 +299,7 @@ def main():
                                 seen.add(unit_id)
                                 units.append(unit_id)
                     out[qid] = {
+                        "mode": "text" if expr["mode"] == "text" else "regex",
                         "units": units,
                         "match_count": len(seen),
                         "raw_match_count": raw_line_hits,

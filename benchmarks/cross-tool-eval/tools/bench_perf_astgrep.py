@@ -29,6 +29,18 @@ ALL = ["go-workflow-discovery-v1", "java-workflow-discovery-v1",
        "rust-inventory-audit-v1", "typescript-inventory-audit-v1"]
 
 
+def load_arm(arms_path, fixture_id):
+    """Load an arm: combined file (fixture-sectioned) or single-fixture."""
+    import json
+    d = json.loads(Path(arms_path).read_text())
+    if "fixtures" not in d:
+        return d
+    fx = d["fixtures"][fixture_id]
+    merged = {k: v for k, v in d.items() if k != "fixtures"}
+    merged.update(fx)
+    return merged
+
+
 def measure(cmd, cwd):
     proc = subprocess.run(
         [sys.executable, __file__, "--child", json.dumps(cmd), "--child-cwd", str(cwd)],
@@ -72,9 +84,8 @@ def main():
 
     for fx in args.fixtures:
         fix = FIXTURES / fx
-        lang = fx.split("-")[0]
-        dom = "inventory" if "inventory" in fx else "workflow"
-        arms = json.loads((EVAL / f"arms/astgrep-{lang}-{dom}-v1.json").read_text())
+        arms = load_arm(EVAL / "arms" / "astgrep.json", fx)
+        lang = arms.get("language", fx.split("-")[0])
         per_query = []
         for expr in arms["expressions"]:
             qid = expr["query_id"]
