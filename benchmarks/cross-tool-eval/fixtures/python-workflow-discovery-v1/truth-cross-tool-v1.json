@@ -1,0 +1,273 @@
+{
+  "schema_version": 1,
+  "suite_id": "cross-tool-python-workflow-discovery",
+  "fixture_id": "python-workflow-discovery-v1",
+  "judgment_status": "adjudicated",
+  "description": "Cross-tool query suite (categories a and b) for the Python workflow-discovery fixture. Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
+  "queries": [
+    {
+      "id": "dict-get-default-lookup",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that read a value from a mapping with .get, supplying an explicit default or relying on the None fallback.",
+      "query": "functions that get a value from a dict with a default fallback",
+      "judgments": [
+        {
+          "unit_id": "discovery/state.py::state_from_context",
+          "grade": 3,
+          "rationale": "Reads the state via context.get(\"workflow_state\") and falls back to WorkflowState() when the isinstance check fails."
+        },
+        {
+          "unit_id": "discovery/filters.py::filters_from_signal",
+          "grade": 3,
+          "rationale": "Three signal.labels.get(\"component\", \"\") reads with explicit empty-string defaults."
+        },
+        {
+          "unit_id": "discovery/catalog.py::WorkflowCatalog.get_workflow",
+          "grade": 3,
+          "rationale": "Returns self.workflows.get(workflow_id), the None-fallback catalog lookup."
+        },
+        {
+          "unit_id": "discovery/catalog.py::WorkflowCatalog.list_workflows",
+          "grade": 2,
+          "rationale": "Uses workflow.labels.get(k) without an explicit default inside the filter comprehension; secondary to the comprehension query."
+        },
+        {
+          "unit_id": "discovery/filters.py::apply_label_filters",
+          "grade": 2,
+          "rationale": "Uses getattr(workflow, \"labels\", {}).get(k) inside the filter comprehension; secondary to the comprehension query."
+        }
+      ]
+    },
+    {
+      "id": "comprehension-with-condition",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Comprehensions and generator expressions that filter elements with an if clause (the ranged-loop-with-skip analog).",
+      "query": "comprehensions that filter elements with an if condition",
+      "judgments": [
+        {
+          "unit_id": "discovery/catalog.py::WorkflowCatalog.list_workflows",
+          "grade": 3,
+          "rationale": "List comprehension [workflow for workflow in workflows if all(workflow.labels.get(k) == v ...)] filters by labels."
+        },
+        {
+          "unit_id": "discovery/filters.py::apply_label_filters",
+          "grade": 3,
+          "rationale": "Dict comprehension over label pairs if value, then a list comprehension filtering workflows if all(...)."
+        },
+        {
+          "unit_id": "discovery/state.py::WorkflowState.add",
+          "grade": 3,
+          "rationale": "Generator expression workflow_id for workflow_id in workflow_ids if workflow_id skips empty IDs when recording into the set."
+        }
+      ]
+    },
+    {
+      "id": "raise-on-validation-failure",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that raise an exception when validation fails (the error-returning-constructor analog).",
+      "query": "functions that raise an exception on a validation failure",
+      "judgments": [
+        {
+          "unit_id": "execution/runner.py::validate_workflow_parameters",
+          "grade": 3,
+          "rationale": "Raises ValueError(f\"invalid workflow parameters: missing={missing}, unknown={unknown}\") on missing or unknown parameters."
+        },
+        {
+          "unit_id": "selection/validator.py::Validator.validate",
+          "grade": 3,
+          "rationale": "Raises ValidationError(\"workflow was not in the current discovery result\") when is_allowed rejects."
+        },
+        {
+          "unit_id": "tools/workflows.py::authorize_selection_driver",
+          "grade": 3,
+          "rationale": "Raises ValueError(\"workflow was not returned by discovery\") when the workflow is absent from the result."
+        },
+        {
+          "unit_id": "tools/workflows.py::handle_select_workflow",
+          "grade": 2,
+          "rationale": "Raises KeyError on a failed catalog lookup — a genuine raise-on-failed-check, but a lookup guard adjacent to validation rather than validation itself."
+        },
+        {
+          "unit_id": "selection/validator.py::ValidationError",
+          "grade": 2,
+          "rationale": "Declares the exception class that Validator.validate raises; same-file defining usage."
+        }
+      ]
+    },
+    {
+      "id": "dataclass-decorated-declarations",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Class declarations decorated with @dataclass for immutable-style value objects (the record analog).",
+      "query": "classes decorated as dataclasses",
+      "judgments": [
+        {
+          "unit_id": "discovery/state.py::WorkflowState",
+          "grade": 3,
+          "rationale": "@dataclass class holding the discovered workflow-id set."
+        },
+        {
+          "unit_id": "discovery/catalog.py::Workflow",
+          "grade": 3,
+          "rationale": "@dataclass class with workflow_id, parameters, and labels fields."
+        },
+        {
+          "unit_id": "discovery/filters.py::Signal",
+          "grade": 3,
+          "rationale": "@dataclass class carrying the label map from the caller."
+        },
+        {
+          "unit_id": "discovery/filters.py::DiscoveryFilters",
+          "grade": 3,
+          "rationale": "@dataclass class with component/environment/severity defaults."
+        },
+        {
+          "unit_id": "tools/workflows.py::DiscoveryResult",
+          "grade": 3,
+          "rationale": "@dataclass class with recommended and alternatives fields."
+        },
+        {
+          "unit_id": "tools/workflows.py::WorkflowResult",
+          "grade": 3,
+          "rationale": "@dataclass class with workflow_id and parameters fields."
+        }
+      ]
+    },
+    {
+      "id": "field-default-factory",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Dataclass fields initialized with field(default_factory=...) so each instance gets a fresh mutable container (the guarded-insertion analog).",
+      "query": "dataclass fields using a default factory",
+      "judgments": [
+        {
+          "unit_id": "discovery/catalog.py::Workflow",
+          "grade": 3,
+          "rationale": "parameters and labels both use field(default_factory=dict)."
+        },
+        {
+          "unit_id": "discovery/state.py::WorkflowState",
+          "grade": 3,
+          "rationale": "ids: set[str] = field(default_factory=set) gives each state its own set."
+        }
+      ]
+    },
+    {
+      "id": "exact-state-type-name",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Locate the shared discovery-state type by its exact name.",
+      "query": "WorkflowState",
+      "judgments": [
+        {
+          "unit_id": "discovery/state.py::WorkflowState",
+          "grade": 3,
+          "rationale": "The class declaration itself."
+        },
+        {
+          "unit_id": "discovery/state.py::state_from_context",
+          "grade": 2,
+          "rationale": "Constructs and returns the type; name appears in the signature, isinstance check, and call."
+        },
+        {
+          "unit_id": "selection/validator.py::Validator",
+          "grade": 1,
+          "rationale": "Holds an attribute annotated with the type; references it via the discovery.state import qualifier."
+        },
+        {
+          "unit_id": "selection/validator.py::Validator.__init__",
+          "grade": 1,
+          "rationale": "Declares self.workflow_state: WorkflowState | None; qualifier-only reference."
+        },
+        {
+          "unit_id": "selection/validator.py::Validator.set_workflow_state",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter annotation; qualifier-only reference."
+        },
+        {
+          "unit_id": "tools/workflows.py::list_workflows",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter annotation; qualifier-only reference."
+        },
+        {
+          "unit_id": "tools/workflows.py::record_discovered_workflows",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter annotation; qualifier-only reference."
+        }
+      ]
+    },
+    {
+      "id": "regex-invalid-parameters-error",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the error message emitted when workflow parameters are missing or unknown.",
+      "query": "invalid workflow parameters",
+      "judgments": [
+        {
+          "unit_id": "execution/runner.py::validate_workflow_parameters",
+          "grade": 3,
+          "rationale": "Only unit whose source contains the message text."
+        }
+      ]
+    },
+    {
+      "id": "exact-recommended-source-tag",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find where the recommended-path parameter source tag is assigned.",
+      "query": "\"recommended\"",
+      "judgments": [
+        {
+          "unit_id": "tools/workflows.py::lookup_discovered_parameters",
+          "grade": 3,
+          "rationale": "Only unit containing the quoted string literal \"recommended\"."
+        }
+      ]
+    },
+    {
+      "id": "regex-context-key",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the context key used to carry the discovery state and its incidental name-sharers.",
+      "query": "workflow_state",
+      "judgments": [
+        {
+          "unit_id": "discovery/state.py::state_from_context",
+          "grade": 3,
+          "rationale": "Reads the state with context.get(\"workflow_state\"); the actual context key."
+        },
+        {
+          "unit_id": "selection/validator.py::Validator",
+          "grade": 1,
+          "rationale": "Attribute name self.workflow_state shares the text but is not the context key; incidental occurrence."
+        },
+        {
+          "unit_id": "selection/validator.py::Validator.__init__",
+          "grade": 1,
+          "rationale": "Declares the self.workflow_state attribute; incidental name occurrence, not the context key."
+        },
+        {
+          "unit_id": "selection/validator.py::Validator.set_workflow_state",
+          "grade": 1,
+          "rationale": "Assigns self.workflow_state; incidental name occurrence, not the context key."
+        },
+        {
+          "unit_id": "selection/validator.py::Validator.is_allowed",
+          "grade": 1,
+          "rationale": "Reads self.workflow_state.contains(...); incidental name occurrence, not the context key."
+        }
+      ]
+    }
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "threshold_agreement": 92.6,
+    "exact_agreement": 95.6,
+    "quadratic_weighted_kappa": 0.952,
+    "reconciled_disagreements": 2,
+    "reconciliation_file": "blind/reconciliations.json"
+  }
+}

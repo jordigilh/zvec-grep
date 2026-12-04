@@ -1,0 +1,22 @@
+{
+  "schema": "cross-tool-baselines-v1",
+  "policy": "Report-only lane pins: evaluation inputs (truths, arms, reconciliations, report) must not drift; re-pin only via --regenerate in a reviewed change. Generated out/ artifacts are drift-checked by the lane runner, not pinned here.",
+  "files": {
+    "fixtures/go-inventory-audit-v1/truth-cross-tool-v1.json": "543fe3e871871415813c5dc4ec00fb393c3624f94e3cfcac2e47b7d24a194076",
+    "fixtures/go-workflow-discovery-v1/truth-cross-tool-v1.json": "61001bff1710999e54962ab664fba4353d2b4115f73aaf0a512e2d10c77d779e",
+    "fixtures/java-inventory-audit-v1/truth-cross-tool-v1.json": "5cb2ff647abe47aa80afd35e29a824bfabfd42a02ea9df8628c2a231321d5b34",
+    "fixtures/java-workflow-discovery-v1/truth-cross-tool-v1.json": "57c22fd1c78a76e5afbc33dea4d461e2760f1e0e0e66d7cac61f859108a997e2",
+    "fixtures/python-inventory-audit-v1/truth-cross-tool-v1.json": "00c27d845bc25b6295095b06486a5664d547ef98c676acffff0b69b7a8d858e5",
+    "fixtures/python-workflow-discovery-v1/truth-cross-tool-v1.json": "8719475dc8d0cb9c46d5fa7f87fd6af96c07ab6bee02328ee4fa66191c770207",
+    "fixtures/rust-inventory-audit-v1/truth-cross-tool-v1.json": "ea32cad30cc7ab4e055d05ce21331c02b7ccbeb1437933a32f7af13b4c36e5c7",
+    "fixtures/rust-workflow-discovery-v1/truth-cross-tool-v1.json": "7f61d7231a43d8fc864ab4f0bfa0169229ee9b47c63019ea68e250d27b408fdd",
+    "fixtures/typescript-inventory-audit-v1/truth-cross-tool-v1.json": "5efb5ee8b711a06c71429f6e3c7aa61a6eec40bfd580786a6ed78d409a967e23",
+    "fixtures/typescript-workflow-discovery-v1/truth-cross-tool-v1.json": "c1b9b9a0a40c419e34408e86c4fd6657041c751aae539f9f0560c24ab6f5cd58",
+    "arms/astgrep.json": "2ae6d76f26ce9e57f2b0ffad3a15f9e54f8befff17ca9f20a21d9f0ead5aa2d8",
+    "arms/zvec.json": "584b961b4d8ae777dc0338a49296bb30fc99ce2e494ec0a86c89ed6330c4b1f0",
+    "blind/grades.json": "d1ce3cd392b08701d581efbc93f718d7ad2228a73ea8ebd8833f32629918f53b",
+    "blind/reports.json": "0511bd4510b93b7801b2f257c6d742a717c3253003c07a8b0ea4ff964dce3416",
+    "blind/reconciliations.json": "577bc8f2a584fba22686d651ed48ccc2ab52a1e9d19fce559e34341a912ea893",
+    "REPORT.md": "880c21d8860dc70631f973de991fca66053308e08b74d1720cf834e3ab1ef01b"
+  }
+}

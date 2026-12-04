@@ -351,8 +351,9 @@
     }
   },
   "files": {
+    "CROSS_TOOL_EVALUATION.md": "bdea4fb9323718711353afc3405c269ddd93ec8b5bbeaf211bc8282280f22b05",
     "FUSION_RECALL_TRACE_2026-11-23.md": "68d2fad05abd3af3d1dceb9526fc69f8933a8cba2c85d4749d4aae323d444b24",
-    "README.md": "7ae2143130d3944700d19c67a4aa1c10d868f630e5cf73d41ce6895a8f898805",
+    "README.md": "89a2e7479b12f0e39ad94bda9d4a3c9a998e8d4400455272642c5cdd070b39f6",
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
@@ -381,7 +382,7 @@
     "fixtures/go-inventory-audit-v1/manifest.json": "9ff474190cc1756c66f2e693f0596a94a195b03cc53c554383c5489c8f195d22",
     "fixtures/go-inventory-audit-v1/qrels.json": "793cc291d86a912300ce9109e0673f28507af3637e0d6c3f03a08387bf76706c",
     "fixtures/go-inventory-audit-v1/truth.json": "360bb826fa4a1b2b4a0469e2a5c460d8e8487282e4b829b85ee89786cf4dfb79",
-    "fixtures/go-workflow-discovery-v1/README.md": "941302512533f835649591dcdf5cdc2e00261e4441a9be0864cadfaa1fe5f66e",
+    "fixtures/go-workflow-discovery-v1/README.md": "8f2aed0c4873ce34a7eebe32bc17f95f59c8f56ac5c7764b1ec148fa8eb57576",
     "fixtures/go-workflow-discovery-v1/go.mod": "c648eda40444b75722e05f9db739a79109464100d982db9265a786105bc4e6c9",
     "fixtures/go-workflow-discovery-v1/graph-truth.json": "8daa194e19664d95c906858e128997d0736e7d31c7404477a00f375b7c1e91f2",
     "fixtures/go-workflow-discovery-v1/internal/api/types.go": "61eebe88e6da9139677df2ae6eae46d0e92c788e7133fbd4347fc77bc8789b51",
