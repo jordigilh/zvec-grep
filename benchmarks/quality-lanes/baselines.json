@@ -2,8 +2,16 @@
   "schema": "quality-lanes-baselines-v1",
   "policy": "Strict acceptance: retrieval metrics must match within 2e-3 for cross-platform inference drift (observed 9.5e-4 in nDCG between macOS and Ubuntu for an identical ranked set); graph metrics remain byte-identical. Any other deviation - including improvements - fails the lane. Improvements and acknowledged regressions are re-baselined by a reviewed PR that edits this file.",
   "provenance": {
-    "binary_identities": [],
-    "identity_note": "Issue #127: the retrieval floors below are only evidence for runs from a binary whose sha256 is listed in binary_identities; the gate exits 3 with BUILD IDENTITY MISMATCH for any other artifact and skips the metric comparison. binary_identities is empty at the start of the build-identity change because the artifact that measured these floors is historical (see historical_floor_source), so the lane fails closed until the ubuntu-24.04 CI binary that reproduces the floors is added here from a pipeline run of this same change; that addition is part of this change's review, and an entry is added only for a binary whose full run against these floors has been reviewed.",
+    "binary_identities": [
+      {
+        "label": "ubuntu-24.04-ci-47363647372",
+        "binary_sha256": "6ead8311ac9706910170982b6005f4b7379bc8ec104e03932debe6dbf8166104",
+        "commit": "c4a35fa909df89b95143b0d437bfe76b96443b29",
+        "model": "auto",
+        "device": "cpu"
+      }
+    ],
+    "identity_note": "Issue #127: the retrieval floors below are only evidence for runs from a binary whose sha256 is listed in binary_identities; the gate exits 3 with BUILD IDENTITY MISMATCH for any other artifact and skips the metric comparison. The pinned identity is the ubuntu-24.04 CI binary of run 47363647372 (the build-identity change's own pipeline run), which reproduced the go-workflow-discovery-v1 floors exactly; the macOS artifact that originally measured the floors is named in historical_floor_source below and cannot be hash-pinned. An entry is added only for a binary whose full run against these floors has been reviewed.",
     "historical_floor_source": {
       "note": "The retrieval floors for both Go fixtures were measured at the PR #67 reviewed head (commit 35beb7d, merged as 8e26764) on macOS with binary sha256 starting eca0565e. The full hash was never recorded, so that artifact cannot be hash-pinned; per issue #127 it is also unreproducible (a same-commit rebuild with the ort-crate static ONNX Runtime yields different, deterministic metrics). The floors stand unchanged per the issue's non-goals; an entry is added to binary_identities only for a binary whose full run against these floors has been reviewed.",
       "commit": "35beb7d",
@@ -13,6 +21,7 @@
   "fixtures": {
     "go-workflow-discovery-v1": {
       "role": "tuning",
+      "resolved_model": "local/gte-modernbert-base",
       "retrieval": {
         "ndcg@10": 0.6461172177559741,
         "mrr@10": 0.84375,
@@ -343,11 +352,11 @@
   },
   "files": {
     "FUSION_RECALL_TRACE_2026-11-23.md": "68d2fad05abd3af3d1dceb9526fc69f8933a8cba2c85d4749d4aae323d444b24",
-    "README.md": "bd92eab657f8951d1c54f002312d6658990f5f0420626acdbe02b16754ff7830",
+    "README.md": "03cdb2de48b40415db6fdc864daa5050876b45f60cd264834532316d37062bbd",
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "eb79daa2b7044c6f737a6b5453be616eceee04b5b6b409bacb9451291a6f4dbd",
+    "baselines-multilanguage.json": "5ec938100d6986b839baaf636712f72be0453a29bec56cd90be30370c093bf9c",
     "build_identity.py": "36190570e4ba4d6e08353d743316ec50902eeac37cd592fb39dbe924b2a5f062",
     "check_baselines.py": "e8cfe58aaddb28070a3afe2281f0c14509b705dc2dd2170655619fa5f8853eb5",
     "check_baselines_multilanguage.py": "c636243a25ea75724593c0bea172feff123c3cc5e66b5fb4a6ce636561baf3c0",

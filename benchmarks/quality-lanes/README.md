@@ -165,9 +165,9 @@ re-measured numbers.
 
 `baselines.json`'s Go floors were measured at the PR #67 reviewed head on
 macOS (binary `eca0565e…`, full hash never recorded — see
-`provenance.historical_floor_source`); the ubuntu-24.04 CI binary that
-reproduces them is added to `binary_identities` from a pipeline run of the
-build-identity change itself (the lane fails closed until then).
+`provenance.historical_floor_source`); the pinned identity is instead the
+ubuntu-24.04 CI binary from the build-identity change's own pipeline run,
+which reproduced the go-workflow floors exactly.
 `baselines-multilanguage.json`'s floors were measured by the native macOS
 release binary of the #75 re-pin (`57568fb9…`, commit `5eb89ade`);
 `provenance_checks.ubuntu_24_04_multilanguage` is a **historical** record of

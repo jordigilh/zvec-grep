@@ -17,6 +17,13 @@
         "commit": "5eb89ade237cdc6a79e8c729d446c0f39ac5a9f8",
         "model": "auto",
         "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47363647372",
+        "binary_sha256": "6ead8311ac9706910170982b6005f4b7379bc8ec104e03932debe6dbf8166104",
+        "commit": "c4a35fa909df89b95143b0d437bfe76b96443b29",
+        "model": "auto",
+        "device": "cpu"
       }
     ],
     "identity_note": "Issue #127: the floors above are only evidence for runs from a binary whose sha256 is listed in binary_identities. The gate fails with BUILD IDENTITY MISMATCH (exit 3) for any other artifact and skips the metric comparison, so the 2e-3 nDCG tolerance can never absorb an artifact swap. Add a new identity only in a reviewed re-baseline change that also re-measures any drifted floor.",
@@ -28,6 +35,66 @@
       "result": "identical"
     },
     "repeats": "2 per lane, frozen index, identical normalized unit rankings",
+    "ubuntu_24_04_ci_rebaseline": {
+        "run": "47363647372",
+        "binary_sha256": "6ead8311ac9706910170982b6005f4b7379bc8ec104e03932debe6dbf8166104",
+        "commit": "c4a35fa909df89b95143b0d437bfe76b96443b29",
+        "note": "Build-identity re-pin run (issue #127): the ubuntu-24.04 CI binary was added to provenance.binary_identities from this run. Every fixture measures at or above its pinned floor; python/rust/java workflow-discovery measure above (printed as improvements, re-pin optional in a reviewed change). Per-fixture resolved_model pins were recorded from this run.",
+        "go-workflow-discovery-v1": {
+            "ndcg@10": 0.6461172177559741,
+            "mrr@10": 0.84375,
+            "recall@10": 0.7229166666666667,
+            "precision@10": 0.275
+        },
+        "java-inventory-audit-v1": {
+            "ndcg@10": 0.377189237834177,
+            "mrr@10": 0.4583333333333333,
+            "recall@10": 0.5708333333333333,
+            "precision@10": 0.21250000000000002
+        },
+        "java-workflow-discovery-v1": {
+            "ndcg@10": 0.5402721631882025,
+            "mrr@10": 0.65625,
+            "recall@10": 0.7401785714285714,
+            "precision@10": 0.2875
+        },
+        "python-inventory-audit-v1": {
+            "ndcg@10": 0.4291732713553583,
+            "mrr@10": 0.4791666666666667,
+            "recall@10": 0.5958333333333333,
+            "precision@10": 0.225
+        },
+        "python-workflow-discovery-v1": {
+            "ndcg@10": 0.7610554084575266,
+            "mrr@10": 0.90625,
+            "recall@10": 0.7851190476190476,
+            "precision@10": 0.325
+        },
+        "rust-inventory-audit-v1": {
+            "ndcg@10": 0.5019106704367707,
+            "mrr@10": 0.6458333333333334,
+            "recall@10": 0.6645833333333333,
+            "precision@10": 0.25
+        },
+        "rust-workflow-discovery-v1": {
+            "ndcg@10": 0.7307376976590998,
+            "mrr@10": 0.80625,
+            "recall@10": 0.8186011904761905,
+            "precision@10": 0.35
+        },
+        "typescript-inventory-audit-v1": {
+            "ndcg@10": 0.36839953570922057,
+            "mrr@10": 0.5,
+            "recall@10": 0.5854166666666667,
+            "precision@10": 0.225
+        },
+        "typescript-workflow-discovery-v1": {
+            "ndcg@10": 0.6689470327527128,
+            "mrr@10": 0.84375,
+            "recall@10": 0.7516369047619047,
+            "precision@10": 0.3
+        }
+    },
     "ubuntu_24_04_multilanguage": {
       "status": "historical",
       "run": "45060504745",
@@ -59,6 +126,7 @@
   "fixtures": {
     "go-workflow-discovery-v1": {
       "role": "tuning",
+      "resolved_model": "local/gte-modernbert-base",
       "retrieval": {
         "ndcg@10": 0.6461172177559741,
         "mrr@10": 0.84375,
@@ -69,6 +137,7 @@
     },
     "python-workflow-discovery-v1": {
       "role": "tuning",
+      "resolved_model": "local/multilingual-e5-small",
       "retrieval": {
         "ndcg@10": 0.628224020921027,
         "mrr@10": 0.6875,
@@ -79,6 +148,7 @@
     },
     "rust-workflow-discovery-v1": {
       "role": "tuning",
+      "resolved_model": "local/jina-embeddings-v2-base-code",
       "retrieval": {
         "ndcg@10": 0.6499673561837648,
         "mrr@10": 0.7916666666666666,
@@ -89,6 +159,7 @@
     },
     "typescript-workflow-discovery-v1": {
       "role": "tuning",
+      "resolved_model": "local/gte-modernbert-base",
       "retrieval": {
         "ndcg@10": 0.6689470327527128,
         "mrr@10": 0.84375,
@@ -99,6 +170,7 @@
     },
     "java-workflow-discovery-v1": {
       "role": "tuning",
+      "resolved_model": "local/qwen3-embedding-0.6b",
       "retrieval": {
         "ndcg@10": 0.4663275740118354,
         "mrr@10": 0.5491071428571429,
@@ -109,6 +181,7 @@
     },
     "python-inventory-audit-v1": {
       "role": "holdout",
+      "resolved_model": "local/multilingual-e5-small",
       "retrieval": {
         "ndcg@10": 0.4141852457068991,
         "mrr@10": 0.4791666666666667,
@@ -136,6 +209,7 @@
     },
     "rust-inventory-audit-v1": {
       "role": "holdout",
+      "resolved_model": "local/jina-embeddings-v2-base-code",
       "retrieval": {
         "ndcg@10": 0.497558,
         "mrr@10": 0.645833,
@@ -162,6 +236,7 @@
     },
     "typescript-inventory-audit-v1": {
       "role": "holdout",
+      "resolved_model": "local/gte-modernbert-base",
       "retrieval": {
         "ndcg@10": 0.36839953570922057,
         "mrr@10": 0.5,
@@ -172,6 +247,7 @@
     },
     "java-inventory-audit-v1": {
       "role": "holdout",
+      "resolved_model": "local/qwen3-embedding-0.6b",
       "retrieval": {
         "ndcg@10": 0.377189,
         "mrr@10": 0.458333,
