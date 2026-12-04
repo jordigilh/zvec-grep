@@ -177,6 +177,11 @@ def main():
                  "--out", str(out_dir / f"pool-{fx}.json")])
             print(f"collected {fx}")
 
+        # score.py reads fixtures/ and out/ relative to --eval-root; the
+        # regenerated candidates live in this tempdir, so link fixtures in
+        # and score from here
+        if not (Path(tmp) / "fixtures").exists():
+            (Path(tmp) / "fixtures").symlink_to(EVAL / "fixtures")
         # combine per-fixture pools into the single committed baseline
         pools_combined = {}
         for fx in args.fixtures:
@@ -188,7 +193,7 @@ def main():
             (out_dir / f"pool-{fx}.json").unlink()
         run([sys.executable, str(EVAL / "tools" / "score.py"),
              "--fixtures", *args.fixtures,
-             "--eval-root", str(EVAL), "--lanes-root", str(EVAL.parent / "quality-lanes"),
+             "--eval-root", str(tmp), "--lanes-root", str(EVAL.parent / "quality-lanes"),
              "--out", str(out_dir / "score-report.json")])
         if args.score_out:
             import shutil as _sh
