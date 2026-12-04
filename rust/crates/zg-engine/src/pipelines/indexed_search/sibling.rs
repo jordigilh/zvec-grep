@@ -118,6 +118,12 @@ pub(super) fn anchor_confident(fused: &[Candidate]) -> bool {
 /// The displaced head hits slide down behind the promotees — never out of a
 /// cut that still has room for them — and the anchor always survives.
 ///
+/// # Precondition
+///
+/// Callers must gate on [`applicable`] first: the fused list must hold more
+/// than `min(limit, PROMOTION_HEAD_LIMIT)` candidates, so the window always
+/// covers the head and the internal `split_off` cannot panic.
+///
 /// When the anchor is not confident, has no code metadata, or no sibling
 /// qualifies, the plain fused cut is returned — still with the window's loaded
 /// data, so the caller performs exactly one storage load either way.
@@ -660,23 +666,37 @@ mod tests {
     #[test]
     fn siblings_beyond_the_scan_window_are_ignored() {
         let limit = 15;
-        let (mut fused, storage) = multi_answer_fused(limit);
+        let (mut fused, mut storage) = multi_answer_fused(limit);
         let window = limit * super::SCAN_WINDOW_FACTOR;
-        let far_sibling = candidate("far_sibling", window + 1, window + 1, window + 1);
-        let far_id = far_sibling.id.clone();
-        let mut far_entities = vec![stored("far_sibling", Some(SymbolType::Function))];
-        let mut far_data = dataset(&far_entities);
-        far_entities.clear();
-        for (id, entity) in storage.data.entities {
-            far_data.entities.insert(id, entity);
+        // Pad the fused list past the scan window with hits that qualify by
+        // bars and symbol type, so only the window truncation can exclude the
+        // last one.
+        while fused.len() < window + 3 {
+            let rank = fused.len() + 1;
+            let name = format!("late{rank}");
+            let entity = stored(&name, Some(SymbolType::Function));
+            storage
+                .data
+                .entities
+                .insert(entity.entity.id.clone(), entity);
+            fused.push(candidate(&name, rank, 5, 5));
         }
-        let far_storage = WindowStorage {
-            data: far_data,
-            loads: std::sync::atomic::AtomicUsize::new(0),
-        };
-        fused.push(far_sibling);
-        let selection = expand(fused, limit, &far_storage).expect("expansion");
-        assert!(!selection.promoted.contains(&far_id));
+        let far_id = fused[window].id.clone();
+        let beyond_id = fused[window + 2].id.clone();
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        // The candidates at and beyond the window edge are never considered,
+        // even though their leg ranks and symbol type qualify.
+        assert!(
+            !selection.promoted.contains(&far_id),
+            "a sibling at the window edge is truncated away"
+        );
+        assert!(
+            !selection.promoted.contains(&beyond_id),
+            "a sibling beyond the window edge is truncated away"
+        );
+        // Siblings inside the window still promote, proving the padding did
+        // not disable expansion itself.
+        assert_eq!(selection.promoted.len(), 2);
     }
 
     #[test]
