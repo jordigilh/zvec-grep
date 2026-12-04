@@ -169,10 +169,11 @@ pub(super) fn expand(
         .count();
 
     // Displacement: walking the head tail from the bottom (weakest fused
-    // rank), only hits whose own evidence is weaker than the promotee bars
-    // are swapped out — a strongly corroborated head hit, the rank-10 answer
-    // a single-answer query already found, is never displaced — and only as
-    // many as there are siblings to promote.
+    // rank), a head hit is swapped out only when it is not itself sibling
+    // material — weaker than the promotee bars or of a different structural
+    // shape than the anchor — and only as many slots are displaced as there
+    // are siblings to promote. A head hit of the anchor's shape with evidence
+    // at the promotee bars is never displaced.
     let head_tail = selected.split_off(head - cap);
     let mut kept_tail = Vec::with_capacity(head_tail.len());
     let mut to_displace = Vec::new();
@@ -205,10 +206,10 @@ pub(super) fn expand(
     let mut promoted = HashSet::with_capacity(promoted_count);
     promoted.extend(promotees.iter().map(|candidate| candidate.id.clone()));
     selected.append(&mut promotees);
-    // The head tail follows in fused order: strongly corroborated hits first
-    // (never displaced), then the displaced weak ones — the sibling family
-    // joins the head, and everything the cut still has room for slides down
-    // behind it rather than being dropped.
+    // The head tail follows in fused order: sibling-material hits first
+    // (never displaced), then the displaced ones — the sibling family joins
+    // the head, and everything the cut still has room for slides down behind
+    // it rather than being dropped.
     selected.extend(kept_tail);
     selected.extend(to_displace);
     selected.extend(remaining);
@@ -766,6 +767,128 @@ mod tests {
             !selection.promoted.contains(&beyond_id),
             "a sibling beyond the window edge is truncated away"
         );
+    }
+
+    #[test]
+    fn displacement_follows_the_qualifying_sibling_count() {
+        // One qualifying sibling (cap 2): exactly one head-tail slot is
+        // displaced, and a sibling-material head hit stays inside the head.
+        let limit = 15;
+        let head = promotion_head(limit);
+        let anchor = candidate("anchor", 1, 1, 1);
+        let mut fused = vec![anchor];
+        let mut entities = vec![stored("anchor", Some(SymbolType::Function))];
+        let mut rank = 1;
+        // Ranks 2..=8: droppable classes.
+        while fused.len() < 8 {
+            rank += 1;
+            let name = format!("class{rank}");
+            entities.push(stored(&name, Some(SymbolType::Class)));
+            fused.push(class_candidate(&name, rank));
+        }
+        // Rank 9: a sibling-material function — must stay inside the head.
+        let strong = candidate("strong_head_tail", 9, 9, 9);
+        let strong_id = strong.id.clone();
+        entities.push(stored("strong_head_tail", Some(SymbolType::Function)));
+        fused.push(strong);
+        // Rank 10: a droppable class.
+        entities.push(stored("class10", Some(SymbolType::Class)));
+        fused.push(class_candidate("class10", 10));
+        // Rank 11: the single qualifying sibling.
+        let sibling = candidate("lone_sibling", 11, 11, 11);
+        entities.push(stored("lone_sibling", Some(SymbolType::Function)));
+        fused.push(sibling);
+        // Fill the rest of the cut with classes.
+        while fused.len() < limit {
+            rank += 1;
+            let name = format!("tail{rank}");
+            entities.push(stored(&name, Some(SymbolType::Class)));
+            fused.push(class_candidate(&name, rank));
+        }
+        let storage = WindowStorage {
+            data: dataset(&entities),
+            loads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        let positions = selection
+            .candidates
+            .iter()
+            .map(|candidate| candidate.id.clone())
+            .collect::<Vec<_>>();
+        let strong_position = positions
+            .iter()
+            .position(|id| id == &strong_id)
+            .expect("strong head-tail hit emitted");
+        assert!(
+            strong_position < head,
+            "a sibling-material head hit stays inside the head (position {})",
+            strong_position + 1
+        );
+        assert_eq!(selection.promoted.len(), 1);
+        assert_eq!(selection.candidates.len(), limit);
+    }
+
+    #[test]
+    fn without_qualifying_siblings_the_fused_order_is_untouched() {
+        // A confident anchor with a mixed head tail but no qualifying sibling
+        // beyond it: nothing is promoted, so nothing may be reordered — the
+        // displacement budget is zero when there is nothing to promote.
+        let limit = 15;
+        let anchor = candidate("anchor", 1, 1, 1);
+        let anchor_id = anchor.id.clone();
+        let mut fused = vec![anchor];
+        let mut entities = vec![stored("anchor", Some(SymbolType::Function))];
+        let mut rank = 1;
+        while fused.len() < 8 {
+            rank += 1;
+            let name = format!("class{rank}");
+            entities.push(stored(&name, Some(SymbolType::Class)));
+            fused.push(class_candidate(&name, rank));
+        }
+        // Rank 9: a droppable class; rank 10: a sibling-material function.
+        entities.push(stored("class9", Some(SymbolType::Class)));
+        fused.push(class_candidate("class9", 9));
+        let strong = candidate("strong_head_tail", 10, 10, 10);
+        let strong_id = strong.id.clone();
+        entities.push(stored("strong_head_tail", Some(SymbolType::Function)));
+        fused.push(strong);
+        // Beyond the head: only classes — no qualifying sibling exists.
+        while fused.len() < limit {
+            rank += 1;
+            let name = format!("tail{rank}");
+            entities.push(stored(&name, Some(SymbolType::Class)));
+            fused.push(class_candidate(&name, rank));
+        }
+        let storage = WindowStorage {
+            data: dataset(&entities),
+            loads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        assert!(selection.promoted.is_empty());
+        // The fused order is returned untouched: the anchor leads and the
+        // rank-9 class stays ahead of the rank-10 function.
+        let ids = selection
+            .candidates
+            .iter()
+            .map(|candidate| candidate.id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(ids.first(), Some(&anchor_id));
+        let class_position = storage
+            .data
+            .entities
+            .get(&ids[8])
+            .and_then(|stored| stored.entity.metadata.as_ref())
+            .and_then(|metadata| match metadata {
+                EntityMetadata::Code(code) => code.symbol_name.as_deref(),
+                EntityMetadata::Markdown(_) => None,
+            });
+        assert_eq!(
+            class_position,
+            Some("class9"),
+            "no promotion means no reordering of the head tail"
+        );
+        assert!(ids.contains(&strong_id));
+        assert_eq!(selection.candidates.len(), limit);
     }
 
     #[test]
