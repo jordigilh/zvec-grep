@@ -1,6 +1,9 @@
 {
   "fixture_id": "python-workflow-discovery-v1",
-  "reconciliations": [
+  "rules_applied": {
+    "raise-on-validation-failure": "R2 nesting clause for the Validator container; R3 for the guard-raise site (2, between the draft's 3 and the blind's 1)."
+  },
+  "disagreements": [
     {
       "query_id": "raise-on-validation-failure",
       "unit_id": "selection/validator.py::Validator",
@@ -18,7 +21,9 @@
       "rationale": "Raises KeyError on a failed catalog lookup — a genuine raise-on-failed-check, but a lookup guard adjacent to validation rather than validation itself (R3). Neither the sole site nor merely adjacent: grade 2."
     }
   ],
-  "rules_applied": {
-    "raise-on-validation-failure": "R2 nesting clause for the Validator container; R3 for the guard-raise site (2, between the draft's 3 and the blind's 1)."
+  "residual_draft_vs_final": {
+    "blind_to_final_exact_grade_deltas": 6,
+    "nature": "2<->3 grade adjustments (within-query uniformity for multi-site queries, per the documented grading policy)",
+    "note": "Final truth grades include sub-threshold uniformity adjustments beyond the itemized disagreement list; threshold agreement — the scored quantity — reconstructs exactly on all 10 fixtures."
   }
 }
