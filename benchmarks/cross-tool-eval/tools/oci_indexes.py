@@ -19,7 +19,7 @@ Contract notes:
 
 Usage:
   oci_indexes.py push  [--registry ghcr.io/jordigilh/zvec-eval] [--fixtures ...]
-  oci_indexes.py pull  --dest <dir> [--registry ...] [--fixtures ...]
+  oci_indexes.py pull  --dest <dir> [--fixtures ...] [--configs ...]
   oci_indexes.py list  [--registry ...]
 
 Reference model:
@@ -127,10 +127,21 @@ def normalized_tar(base: Path, src: Path, tar_path: Path):
             ti.uname = ""
             ti.gname = ""
             if p.is_symlink() or p.is_dir():
-                tf.addfile(ti)
+                try:
+                    tf.addfile(ti)
+                except ValueError as e:
+                    sys.exit(f"normalized_tar: member {rel!r} cannot be stored "
+                             f"in USTAR format ({e}); engine storage layout "
+                             f"changed — extend the archive format reviewed")
             else:
                 with p.open("rb") as f:
-                    tf.addfile(ti, f)
+                    try:
+                        tf.addfile(ti, f)
+                    except ValueError as e:
+                        sys.exit(f"normalized_tar: member {rel!r} cannot be "
+                                 f"stored in USTAR format ({e}); engine "
+                                 f"storage layout changed — extend the archive "
+                                 f"format reviewed")
 
 
 def build_index(zg, fixture, cfg_name, cfg, model_cache, work_root, ws_name):
@@ -198,10 +209,21 @@ def main():
             if not shutil.which("cargo"):
                 sys.exit("source-build mode requires cargo on PATH to rebuild "
                          "zg from the verified tree (fail closed)")
+            # remove any pre-existing binary so cargo cannot skip the build
+            # (a stale-fresh binary would otherwise be measured and pushed
+            # without ever being rebuilt from the verified tree)
+            if default_zg.exists():
+                default_zg.unlink()
             # exact CI build command (quality-lanes.yml): --locked so the
-            # binary provably corresponds to the verified tree's Cargo.lock
-            run(["cargo", "build", "--release", "--locked", "-p", "zg"],
+            # binary provably corresponds to the verified tree's Cargo.lock;
+            # explicit --target-dir so an exported CARGO_TARGET_DIR cannot
+            # divert the build away from the verified path
+            run(["cargo", "build", "--release", "--locked", "-p", "zg",
+                 "--target-dir", str(REPO / "rust" / "target")],
                 cwd=REPO / "rust")
+            if not default_zg.exists():
+                sys.exit("source-build mode: cargo build did not produce "
+                         f"{default_zg} (fail closed)")
         # verify AFTER any rebuild, so the recorded binary_sha/pin_mode
         # describe the bytes actually pushed (on the reference platform
         # the sha check then covers the freshly built binary)

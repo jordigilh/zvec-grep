@@ -118,8 +118,13 @@ def score_fixture(truth, qrels_c, ag_cand, zv_cands):
                     "p@10": None, "r@10": None,
                     "set_precision": setp, "set_recall": setr,
                     "mrr": None, "ndcg@10": None,
+                    "match_count": entry.get("match_count"),
                     "unmatched_count": entry.get("unmatched_count"),
                     "raw_match_count": entry.get("raw_match_count"),
+                    # original rg scan order (not a relevance ranking),
+                    # so order-only changes are visible to the drift
+                    # check even when the rounded metrics do not move
+                    "ranked_units": ranked,
                 }
             else:
                 p10, r10 = p_at_k(ranked, graded, 10), r_at_k(ranked, graded, 10)
@@ -128,8 +133,12 @@ def score_fixture(truth, qrels_c, ag_cand, zv_cands):
                     "set_precision": setp, "set_recall": setr,
                     "mrr": mrr(ranked, graded),
                     "ndcg@10": ndcg_binary(ranked, graded, 10),
+                    "match_count": entry.get("match_count"),
                     "unmatched_count": entry.get("unmatched_count"),
                     "raw_match_count": entry.get("raw_match_count"),
+                    # original ranking order, so a permutation that leaves
+                    # the rounded metrics unchanged still shows as drift
+                    "ranked_units": ranked,
                 }
 
     # category (c): existing qrels; ast-grep is a per-query lane gap
@@ -156,8 +165,12 @@ def score_fixture(truth, qrels_c, ag_cand, zv_cands):
                 "set_precision": setp, "set_recall": setr,
                 "mrr": mrr(ranked, graded),
                 "ndcg@10": ndcg_binary(ranked, graded, 10),
+                "match_count": entry.get("match_count"),
                 "unmatched_count": entry.get("unmatched_count"),
                 "raw_match_count": entry.get("raw_match_count"),
+                # original ranking order, so a permutation that leaves
+                # the rounded metrics unchanged still shows as drift
+                "ranked_units": ranked,
             }
 
     lane_gaps.append({"arm": "ast-grep", "kind": "metric-level",
