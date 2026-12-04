@@ -205,7 +205,9 @@ fn write_item_preview(
 ///
 /// Each sub-hit carries the member's own source span and the group's rank:
 /// a consumer mapping hits to declaration units resolves the member from its
-/// own span, never from the whole declaration.
+/// own span, never from the whole declaration. Sub-hit headers are emitted in
+/// every preview mode, including none — they are resolvability markers, not
+/// preview content.
 fn write_merged_members(
     mut writer: impl Write,
     item: &ContextItem,

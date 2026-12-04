@@ -83,7 +83,10 @@ pub(crate) struct SearchHit {
     pub rank: usize,
     pub score: f64,
     pub matched_by: MatchedBy,
-    /// Value members merged into this hit's declaration.
+    /// Value members merged into this hit's declaration. The hit's
+    /// `matched_by` describes the merged group — the union of the routes any
+    /// constituent matched — while `evidence` keeps only the declaration's
+    /// own fragments.
     pub merged_symbols: Vec<MergedMember>,
     pub trace: Option<SearchHitTrace>,
 }
@@ -598,9 +601,16 @@ fn fuse_candidates(
 /// routes, freeing the member's slot for the next declaration.
 ///
 /// The group score is the maximum of the constituents' scores, never a
-/// recomputation over the unioned recall: removals only vacate slots and the
-/// group inherits its best constituent's sort position, so every remaining
-/// candidate's rank is equal or better than before the merge.
+/// recomputation over the unioned recall. Survivors are re-sorted by score and
+/// then by the group's best pre-merge rank, so the survivor sequence is a
+/// subsequence of the pre-merge order: every remaining candidate's rank is
+/// equal or better than before the merge, including exact-score ties.
+///
+/// Above [`MEMBER_MERGE_MAX_CANDIDATES`] candidates the merge is skipped and
+/// results keep today's entity-granular shape. The adaptive-recall target
+/// (`limit * 5`, minimum 50) keeps default candidate sets far below the cap,
+/// but a user-requested limit of roughly 420 or more can exceed it — a safe
+/// cliff, not a correctness risk.
 fn merge_member_candidates(
     mut fused: Vec<Candidate>,
     storage: &dyn SearchStorage,
@@ -673,6 +683,7 @@ fn merge_member_candidates(
     let mut merged_away = vec![false; fused.len()];
     for (member_index, container_index) in merges {
         let member_score = fused[member_index].score;
+        let member_rank = fused[member_index].rank;
         let member_sources = fused[member_index].sources.clone();
         let member_recall = fused[member_index].recall.clone();
         let member_entity = entities.get(&fused[member_index].id);
@@ -687,6 +698,12 @@ fn merge_member_candidates(
         if container.score < member_score {
             container.score = member_score;
         }
+        // The group keeps its best constituent's pre-merge rank so the
+        // survivor order stays a subsequence of the fused order, including
+        // exact-score ties.
+        if container.rank > member_rank {
+            container.rank = member_rank;
+        }
         container.sources.extend(member_sources);
         for trace in member_recall {
             add_or_update_recall(&mut container.recall, trace);
@@ -700,7 +717,15 @@ fn merge_member_candidates(
         .zip(merged_away)
         .filter_map(|(candidate, away)| (!away).then_some(candidate))
         .collect::<Vec<_>>();
-    survivors.sort_by(compare_candidates);
+    // Score first, then the group's best pre-merge rank: equal scores keep
+    // the fused order exactly, so no survivor can be demoted by a merge.
+    survivors.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.rank.cmp(&right.rank))
+            .then_with(|| left.id.as_str().cmp(right.id.as_str()))
+    });
     for (index, candidate) in survivors.iter_mut().enumerate() {
         candidate.rank = index + 1;
     }
@@ -2031,6 +2056,188 @@ mod tests {
         let container_score =
             candidate_fusion_score(&[recall(SearchRouteMode::Fts, 2)], 2, &code_weights());
         assert!((result.hits[0].score - container_score).abs() < 1e-12);
+    }
+
+    #[tokio::test]
+    async fn exact_score_ties_keep_the_pre_merge_order_so_no_unit_is_dropped() {
+        // The #123 shape at its narrowest: a declaration X and a value member
+        // M produce exactly equal fusion scores, and the member's container
+        // sorts before X by entity id. Sorting survivors by score alone
+        // (id tie-break) would let the merged group overtake X at the limit
+        // and drop a resolved declaration; the pre-merge rank tie-break
+        // keeps X's slot.
+        let source = file(1, "src/ledger.ts", 200);
+        // Pick contents so the container's entity id sorts before X's, which
+        // sorts before the member's — the ordering that exposed the tie bug.
+        // Entity ids start with the owning file id, so all three entities
+        // share one file and the hash suffix decides the order.
+        let (container, member, declaration) = {
+            let span = |content: &str| {
+                Range::Text(
+                    TextRange::from_coordinates(0, content.len(), 1, 1, 0, content.len())
+                        .expect("source range"),
+                )
+            };
+            let id_for = |content: &str| {
+                EntityId::new(source.id, &Content::Text(content.to_owned()), span(content))
+                    .expect("entity id")
+            };
+            let mut suffix = 0;
+            loop {
+                suffix += 1;
+                let container_text = format!("class Ledger {{}} {suffix}");
+                let member_text = format!("records {suffix}");
+                let declaration_text = format!("process {suffix}");
+                let container_id = id_for(&container_text);
+                let member_id = id_for(&member_text);
+                let declaration_id = id_for(&declaration_text);
+                if container_id.as_str() < declaration_id.as_str()
+                    && declaration_id.as_str() < member_id.as_str()
+                {
+                    break (
+                        code_entity(
+                            &source,
+                            &container_text,
+                            (0, container_text.len()),
+                            SymbolType::Class,
+                            "Ledger",
+                            None,
+                        ),
+                        code_entity(
+                            &source,
+                            &member_text,
+                            (0, member_text.len()),
+                            SymbolType::Value,
+                            "records",
+                            Some("Ledger"),
+                        ),
+                        code_entity(
+                            &source,
+                            &declaration_text,
+                            (0, declaration_text.len()),
+                            SymbolType::Function,
+                            "process",
+                            None,
+                        ),
+                    );
+                }
+            }
+        };
+        let mut storage = pushdown_storage();
+        storage.files.push(source.clone());
+        for stored in [&container, &member, &declaration] {
+            storage
+                .entities
+                .insert(stored.entity.id.as_str().to_owned(), stored.clone());
+        }
+        // Two lexical routes with mirrored ranks: the declaration and the
+        // member produce exactly equal fusion scores (best rank per mode).
+        storage.fts.insert(
+            "alpha".to_owned(),
+            vec![
+                hit(&member, 0, StorageSearchPath::Fts, 9.0),
+                hit(&declaration, 0, StorageSearchPath::Fts, 8.0),
+                hit(&container, 0, StorageSearchPath::Fts, 7.0),
+            ],
+        );
+        storage.fts.insert(
+            "beta".to_owned(),
+            vec![
+                hit(&declaration, 1, StorageSearchPath::Fts, 9.0),
+                hit(&member, 1, StorageSearchPath::Fts, 8.0),
+                hit(&container, 1, StorageSearchPath::Fts, 7.0),
+            ],
+        );
+        let mut plan = plan(vec![
+            SearchRoute {
+                mode: SearchRouteMode::Fts,
+                query: "alpha".to_owned(),
+            },
+            SearchRoute {
+                mode: SearchRouteMode::Fts,
+                query: "beta".to_owned(),
+            },
+        ]);
+        plan.limit = Some(1);
+
+        let result = search_workspace_index(Path::new("/workspace"), plan, &storage, &[])
+            .await
+            .expect("hybrid search");
+
+        // The resolved declaration keeps the top slot; the merged group
+        // follows it, never ahead of it.
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].entity.id, declaration.entity.id);
+    }
+
+    #[tokio::test]
+    async fn a_worse_scoring_member_still_merges_and_never_lowers_the_group() {
+        let source = file(1, "src/state.ts", 100);
+        let container = code_entity(
+            &source,
+            "class AssetState {}",
+            (0, 100),
+            SymbolType::Class,
+            "AssetState",
+            None,
+        );
+        let member = code_entity(
+            &source,
+            "ids",
+            (10, 20),
+            SymbolType::Value,
+            "ids",
+            Some("AssetState"),
+        );
+        let declaration = code_entity(
+            &source,
+            "add()",
+            (30, 40),
+            SymbolType::Function,
+            "add",
+            Some("AssetState"),
+        );
+        let mut storage = pushdown_storage();
+        storage.files.push(source.clone());
+        for stored in [&container, &member, &declaration] {
+            storage
+                .entities
+                .insert(stored.entity.id.as_str().to_owned(), stored.clone());
+        }
+        storage.fts.insert(
+            "query".to_owned(),
+            vec![
+                hit(&container, 0, StorageSearchPath::Fts, 9.0),
+                hit(&declaration, 0, StorageSearchPath::Fts, 8.0),
+                hit(&member, 0, StorageSearchPath::Fts, 7.0),
+            ],
+        );
+        let mut plan = plan(vec![SearchRoute {
+            mode: SearchRouteMode::Fts,
+            query: "query".to_owned(),
+        }]);
+        plan.limit = Some(2);
+
+        let result = search_workspace_index(Path::new("/workspace"), plan, &storage, &[])
+            .await
+            .expect("hybrid search");
+
+        // The member merges away even though it scores worse: the group keeps
+        // the container's score and the freed slot returns the declaration.
+        assert_eq!(result.hits.len(), 2);
+        assert_eq!(result.hits[0].entity.id, container.entity.id);
+        let container_score =
+            candidate_fusion_score(&[recall(SearchRouteMode::Fts, 1)], 2, &code_weights());
+        assert!((result.hits[0].score - container_score).abs() < 1e-12);
+        assert_eq!(result.hits[1].entity.id, declaration.entity.id);
+        assert_eq!(
+            result.hits[0]
+                .merged_symbols
+                .iter()
+                .filter_map(|member| member.metadata.symbol_name.as_deref())
+                .collect::<Vec<_>>(),
+            ["ids"]
+        );
     }
 
     #[test]
