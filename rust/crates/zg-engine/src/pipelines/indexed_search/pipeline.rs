@@ -2596,24 +2596,56 @@ mod tests {
         // differently-shaped hits.
         let query = "methods that guard a nil receiver";
         let source = file(1, "src/guards.rs", 100);
-        let mut entities = Vec::new();
-        let mut fts_hits = Vec::new();
-        let mut vector_hits = Vec::new();
-        let mut add = |name: &str, symbol_type: SymbolType, rank: u32| {
-            let stored = code_entity(&source, name, symbol_type);
-            entities.push((stored.entity.id.as_str().to_owned(), stored.clone()));
-            fts_hits.push(hit(&stored, rank, StorageSearchPath::Fts, 1.0));
-            vector_hits.push(hit(&stored, rank, StorageSearchPath::Vector, 1.0));
-        };
-        add("guard_one", SymbolType::Function, 1);
-        for rank in 2u32..=10 {
-            add(&format!("container{rank}"), SymbolType::Class, rank);
+        // (name, symbol type, lexical recall rank, vector recall rank); rank 0
+        // means the leg never recalls the entity. Recall ranks come from list
+        // position, so both hit lists are assembled in rank order below.
+        //
+        // Containers carry a deep lexical leg so they fail the promotee
+        // evidence bars and stay displaceable; the siblings carry both legs
+        // inside the bars but fused below the containers.
+        let mut manifest: Vec<(String, SymbolType, u32, u32)> = Vec::new();
+        // Lexical-only filler classes hold the early lexical positions.
+        for index in 1..=16u32 {
+            manifest.push((format!("filler{index}"), SymbolType::Class, index + 1, 0));
         }
-        add("guard_two", SymbolType::Function, 11);
-        add("guard_three", SymbolType::Function, 12);
-        add("guard_four", SymbolType::Function, 13);
-        add("trailing_a", SymbolType::Class, 14);
-        add("trailing_b", SymbolType::Class, 15);
+        manifest.push(("guard_one".to_owned(), SymbolType::Function, 1, 1));
+        for rank in 2u32..=10 {
+            manifest.push((
+                format!("container{rank}"),
+                SymbolType::Class,
+                19 + rank,
+                rank,
+            ));
+        }
+        manifest.push(("guard_two".to_owned(), SymbolType::Function, 18, 11));
+        manifest.push(("guard_three".to_owned(), SymbolType::Function, 19, 12));
+        // A fourth sibling beyond the vector bar: recalled, never promoted.
+        manifest.push(("guard_four".to_owned(), SymbolType::Function, 20, 13));
+        manifest.push(("trailing_a".to_owned(), SymbolType::Class, 30, 14));
+        manifest.push(("trailing_b".to_owned(), SymbolType::Class, 31, 15));
+
+        let mut entities = Vec::new();
+        for (name, symbol_type, _, _) in &manifest {
+            let stored = code_entity(&source, name, *symbol_type);
+            entities.push((stored.entity.id.as_str().to_owned(), stored.clone()));
+        }
+        let mut ordered = manifest.clone();
+        let mut fts_hits = Vec::new();
+        ordered.sort_by_key(|(name, _, fts_rank, _)| (*fts_rank, name.clone()));
+        for (name, symbol_type, fts_rank, _) in &ordered {
+            if *fts_rank > 0 {
+                let stored = code_entity(&source, name, *symbol_type);
+                fts_hits.push(hit(&stored, *fts_rank, StorageSearchPath::Fts, 1.0));
+            }
+        }
+        let mut vector_hits = Vec::new();
+        ordered.sort_by_key(|(name, _, _, vector_rank)| (*vector_rank, name.clone()));
+        for (name, symbol_type, _, vector_rank) in &ordered {
+            if *vector_rank > 0 {
+                let stored = code_entity(&source, name, *symbol_type);
+                vector_hits.push(hit(&stored, *vector_rank, StorageSearchPath::Vector, 1.0));
+            }
+        }
 
         let storage = FixtureStorage {
             paths_only: false,
@@ -2673,27 +2705,59 @@ mod tests {
     #[tokio::test]
     async fn unconfident_anchors_keep_the_plain_fused_order() {
         use crate::domain::SymbolType;
-        // Applicable query shape, but the rank-1 hit is not corroborated at
-        // the confidence bar: the plain fused cut comes back in order, with
-        // no window load (the confidence check runs on recall traces first).
+        // Applicable query shape, but the fused rank-1 hit fails the anchor
+        // confidence bar on the lexical leg (recall rank 30 > 10). The plain
+        // fused cut comes back in order. The below-head sibling qualifies on
+        // both legs and shares the anchor's shape, so only the confidence
+        // gate — not the promotee checks — can keep the plain order.
         let query = "methods that guard a nil receiver";
         let source = file(1, "src/guards.rs", 100);
-        // The anchor leads the vector leg but the lexical leg ranks it far
-        // beyond the confidence bar, so it stays fused rank 1 without being
-        // corroborated.
-        let anchor = code_entity(&source, "weak_anchor", SymbolType::Function);
-        let fts_hits = vec![hit(&anchor, 43, StorageSearchPath::Fts, 1.0)];
-        let mut vector_hits = vec![hit(&anchor, 1, StorageSearchPath::Vector, 1.0)];
-        let mut entities = vec![(anchor.entity.id.as_str().to_owned(), anchor.clone())];
-        let mut add = |name: &str, symbol_type: SymbolType, vector_rank: u32| {
-            let stored = code_entity(&source, name, symbol_type);
-            entities.push((stored.entity.id.as_str().to_owned(), stored.clone()));
-            vector_hits.push(hit(&stored, vector_rank, StorageSearchPath::Vector, 1.0));
-        };
-        for rank in 2u32..=10 {
-            add(&format!("container{rank}"), SymbolType::Class, rank);
+        // (name, symbol type, lexical recall rank, vector recall rank); rank 0
+        // means the leg never recalls the entity. Recall ranks come from list
+        // position, so both hit lists are assembled in rank order below.
+        let mut manifest: Vec<(String, SymbolType, u32, u32)> = Vec::new();
+        for index in 1..=19u32 {
+            manifest.push((format!("filler{index}"), SymbolType::Class, index, 0));
         }
-        add("buried_sibling", SymbolType::Function, 11);
+        // The sibling: both legs inside the promotee bars, fused below the
+        // containers, same shape as the anchor.
+        manifest.push(("buried_sibling".to_owned(), SymbolType::Function, 20, 12));
+        for rank in 2u32..=10 {
+            manifest.push((
+                format!("container{rank}"),
+                SymbolType::Class,
+                19 + rank,
+                rank,
+            ));
+        }
+        // The anchor: vector rank 1 keeps it fused rank 1, lexical rank 30
+        // puts it beyond the confidence bar.
+        manifest.push(("weak_anchor".to_owned(), SymbolType::Function, 30, 1));
+        manifest.push(("trailing_a".to_owned(), SymbolType::Class, 0, 13));
+        manifest.push(("trailing_b".to_owned(), SymbolType::Class, 0, 11));
+
+        let mut entities = Vec::new();
+        for (name, symbol_type, _, _) in &manifest {
+            let stored = code_entity(&source, name, *symbol_type);
+            entities.push((stored.entity.id.as_str().to_owned(), stored.clone()));
+        }
+        let mut ordered = manifest.clone();
+        let mut fts_hits = Vec::new();
+        ordered.sort_by_key(|(name, _, fts_rank, _)| (*fts_rank, name.clone()));
+        for (name, symbol_type, fts_rank, _) in &ordered {
+            if *fts_rank > 0 {
+                let stored = code_entity(&source, name, *symbol_type);
+                fts_hits.push(hit(&stored, *fts_rank, StorageSearchPath::Fts, 1.0));
+            }
+        }
+        let mut vector_hits = Vec::new();
+        ordered.sort_by_key(|(name, _, _, vector_rank)| (*vector_rank, name.clone()));
+        for (name, symbol_type, _, vector_rank) in &ordered {
+            if *vector_rank > 0 {
+                let stored = code_entity(&source, name, *symbol_type);
+                vector_hits.push(hit(&stored, *vector_rank, StorageSearchPath::Vector, 1.0));
+            }
+        }
 
         let storage = FixtureStorage {
             paths_only: false,
@@ -2716,7 +2780,7 @@ mod tests {
                 query: query.to_owned(),
             },
         ]);
-        search.limit = Some(11);
+        search.limit = Some(12);
 
         let result = search_workspace_index(Path::new("/workspace"), search, &storage, &[&model])
             .await
@@ -2742,6 +2806,7 @@ mod tests {
                 "container9",
                 "container10",
                 "buried_sibling",
+                "trailing_b",
             ],
             "an unconfident anchor keeps the plain fused order"
         );

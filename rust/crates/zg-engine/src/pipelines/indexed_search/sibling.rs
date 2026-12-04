@@ -154,11 +154,14 @@ pub(super) fn expand(
     let cap = if limit > head { PROMOTION_CAP } else { 1 }.min(head.saturating_sub(1));
     let mut selected = window;
     let tail = selected.split_off(head);
-    // Flag every below-head candidate that qualifies as a sibling.
+    // Flag every below-head candidate that qualifies as a promotable sibling:
+    // the anchor's structural shape, plausible on both recall legs, and able
+    // to produce a hit from the loaded window data.
     let entries = tail
         .into_iter()
         .map(|candidate| {
-            let qualifying = promotes(&candidate, &data, anchor_type);
+            let qualifying =
+                sibling_material(&candidate, &data, anchor_type) && loadable(&candidate, &data);
             (candidate, qualifying)
         })
         .collect::<Vec<_>>();
@@ -169,16 +172,16 @@ pub(super) fn expand(
         .count();
 
     // Displacement: walking the head tail from the bottom (weakest fused
-    // rank), a head hit is swapped out only when it is not itself sibling
-    // material — weaker than the promotee bars or of a different structural
-    // shape than the anchor — and only as many slots are displaced as there
-    // are siblings to promote. A head hit of the anchor's shape with evidence
-    // at the promotee bars is never displaced.
+    // rank), a head hit is swapped out only when its own evidence is weaker
+    // than the promotee bars — regardless of structural shape, so the
+    // strongly corroborated rank-10 answer a single-answer query already
+    // found is never displaced — and only as many slots are displaced as
+    // there are siblings to promote.
     let head_tail = selected.split_off(head - cap);
     let mut kept_tail = Vec::with_capacity(head_tail.len());
     let mut to_displace = Vec::new();
     for candidate in head_tail.into_iter().rev() {
-        if to_displace.len() < qualifying_count && !promotes(&candidate, &data, anchor_type) {
+        if to_displace.len() < qualifying_count && !evidence_bars_met(&candidate) {
             to_displace.push(candidate);
         } else {
             kept_tail.push(candidate);
@@ -224,17 +227,37 @@ pub(super) fn expand(
     })
 }
 
-/// Whether a below-head candidate is a structural sibling worth promoting:
-/// same syntactic shape as the anchor, and itself plausible on both legs.
-fn promotes(candidate: &Candidate, data: &StoredSearchData, anchor_type: SymbolType) -> bool {
-    if symbol_type(data, &candidate.id) != Some(anchor_type) {
-        return false;
-    }
+/// Whether a below-head candidate is a promotable sibling: the anchor's
+/// structural shape, itself plausible on both recall legs, and able to
+/// produce a hit from the loaded window data.
+fn sibling_material(
+    candidate: &Candidate,
+    data: &StoredSearchData,
+    anchor_type: SymbolType,
+) -> bool {
+    symbol_type(data, &candidate.id) == Some(anchor_type) && evidence_bars_met(candidate)
+}
+
+/// Whether a candidate's own recall evidence meets both promotee bars,
+/// independent of its structural shape. A head hit that meets the bars is
+/// never displaced, whatever its symbol type.
+fn evidence_bars_met(candidate: &Candidate) -> bool {
     let vector_plausible = best_rank(candidate, SearchRouteMode::Vector)
         .is_some_and(|rank| rank <= PROMOTEE_VECTOR_RANK_BAR);
     let fts_plausible = best_rank(candidate, SearchRouteMode::Fts)
         .is_some_and(|rank| rank <= PROMOTEE_FTS_RANK_BAR);
     vector_plausible && fts_plausible
+}
+
+/// Whether at least one of the candidate's recalled fragments is present in
+/// the loaded window data, mirroring the condition `candidate_to_hit` needs
+/// to produce a hit. A promotee without loadable evidence would waste the
+/// slot of the head hit it displaced.
+fn loadable(candidate: &Candidate, data: &StoredSearchData) -> bool {
+    candidate
+        .evidence
+        .iter()
+        .any(|evidence| data.fragments.contains_key(&evidence.hit.document_id))
 }
 
 /// The plain fused cut, with the window data retained for hit construction.
@@ -337,7 +360,7 @@ mod tests {
             self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(StoredSearchData {
                 entities: self.data.entities.clone(),
-                fragments: HashMap::new(),
+                fragments: self.data.fragments.clone(),
             })
         }
         fn search_fts(
@@ -430,6 +453,12 @@ mod tests {
         candidate(name, rank, rank, rank)
     }
 
+    /// A class whose lexical leg is deep, so it fails the promotee evidence
+    /// bars and is displaceable despite its fused rank.
+    fn weak_lexical_class(name: &str, rank: usize) -> Candidate {
+        candidate(name, rank, PROMOTEE_FTS_RANK_BAR + 25, rank)
+    }
+
     fn dataset(entities: &[StoredEntity]) -> StoredSearchData {
         StoredSearchData {
             entities: entities
@@ -438,6 +467,25 @@ mod tests {
                 .collect(),
             fragments: HashMap::new(),
         }
+    }
+
+    /// Registers every candidate's recalled fragment in the dataset, the way
+    /// a real `load_search_hits` response would.
+    fn with_fragments(mut data: StoredSearchData, candidates: &[Candidate]) -> StoredSearchData {
+        for candidate in candidates {
+            for evidence in &candidate.evidence {
+                data.fragments.insert(
+                    evidence.hit.document_id.clone(),
+                    crate::domain::EntityFragment {
+                        id: crate::domain::FragmentId::from_string(
+                            evidence.hit.document_id.clone(),
+                        ),
+                        range: crate::domain::Range::Full,
+                    },
+                );
+            }
+        }
+        data
     }
 
     fn recall(path: SearchRouteMode, rank: usize, route_id: &str) -> SearchRecallTrace {
@@ -467,7 +515,7 @@ mod tests {
         for index in 2..=head {
             let name = format!("class{index}");
             entities.push(stored(&name, Some(SymbolType::Class)));
-            candidates.push(class_candidate(&name, index));
+            candidates.push(weak_lexical_class(&name, index));
         }
         for (index, name) in ["sibling_a", "sibling_b", "sibling_c"]
             .into_iter()
@@ -487,12 +535,13 @@ mod tests {
             let index = candidates.len() + 1;
             let name = format!("filler{index}");
             entities.push(stored(&name, Some(SymbolType::Class)));
-            candidates.push(class_candidate(&name, index));
+            candidates.push(weak_lexical_class(&name, index));
         }
+        let window_candidates = candidates.clone();
         (
             candidates,
             WindowStorage {
-                data: dataset(&entities),
+                data: with_fragments(dataset(&entities), &window_candidates),
                 loads: std::sync::atomic::AtomicUsize::new(0),
             },
         )
@@ -704,6 +753,86 @@ mod tests {
     }
 
     #[test]
+    fn siblings_without_loadable_fragments_are_skipped() {
+        // The entity survives a mid-query replacement, but its recalled
+        // fragments are gone from the loaded data: promoting it would waste
+        // the displaced head hit's slot, so it is skipped.
+        let limit = 15;
+        let (fused, mut storage) = multi_answer_fused(limit);
+        let head = promotion_head(limit);
+        let target = &fused[head];
+        let document = target.evidence[0].hit.document_id.clone();
+        let id = target.id.clone();
+        storage.data.fragments.remove(&document);
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        assert!(
+            !selection.promoted.contains(&id),
+            "a sibling whose recalled fragment is not loadable is skipped"
+        );
+        assert_eq!(selection.promoted.len(), 2);
+    }
+
+    #[test]
+    fn strongly_evidenced_head_hits_of_other_shapes_are_not_displaced() {
+        // A class at the bottom of the head with both legs well inside the
+        // promotee bars is never swapped out for a function sibling, even
+        // though it is not the anchor's shape.
+        let limit = 15;
+        let head = promotion_head(limit);
+        let anchor = candidate("anchor", 1, 1, 1);
+        let mut fused = vec![anchor];
+        let mut entities = vec![stored("anchor", Some(SymbolType::Function))];
+        let mut rank = 1;
+        // Ranks 2..=8: droppable classes with a deep lexical leg.
+        while fused.len() < 8 {
+            rank += 1;
+            let name = format!("class{rank}");
+            entities.push(stored(&name, Some(SymbolType::Class)));
+            fused.push(weak_lexical_class(&name, rank));
+        }
+        // Rank 9: a droppable class; rank 10: a strongly evidenced class.
+        entities.push(stored("class9", Some(SymbolType::Class)));
+        fused.push(weak_lexical_class("class9", 9));
+        let strong = class_candidate("strong_class_head_tail", 10);
+        let strong_id = strong.id.clone();
+        entities.push(stored("strong_class_head_tail", Some(SymbolType::Class)));
+        fused.push(strong);
+        // Two qualifying siblings beyond the head.
+        for name in ["sibling_a", "sibling_b"] {
+            rank += 1;
+            entities.push(stored(name, Some(SymbolType::Function)));
+            fused.push(candidate(
+                name,
+                rank,
+                rank.min(PROMOTEE_VECTOR_RANK_BAR),
+                rank.min(PROMOTEE_VECTOR_RANK_BAR),
+            ));
+        }
+        while fused.len() < limit {
+            rank += 1;
+            let name = format!("tail{rank}");
+            entities.push(stored(&name, Some(SymbolType::Class)));
+            fused.push(weak_lexical_class(&name, rank));
+        }
+        let storage = WindowStorage {
+            data: with_fragments(dataset(&entities), &fused),
+            loads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        let ids = selection
+            .candidates
+            .iter()
+            .map(|candidate| candidate.id.clone())
+            .collect::<Vec<_>>();
+        let position = ids.iter().position(|id| id == &strong_id).expect("emitted");
+        assert!(
+            position < head,
+            "a strongly evidenced class keeps its head slot (position {})",
+            position + 1
+        );
+    }
+
+    #[test]
     fn siblings_beyond_the_scan_window_are_ignored() {
         let limit = 15;
         let window = limit * super::SCAN_WINDOW_FACTOR;
@@ -721,7 +850,7 @@ mod tests {
             rank += 1;
             let name = format!("class{rank}");
             entities.push(stored(&name, Some(SymbolType::Class)));
-            fused.push(class_candidate(&name, rank));
+            fused.push(weak_lexical_class(&name, rank));
         }
         // The control sibling, inside the window: it must promote.
         rank += 1;
@@ -743,7 +872,7 @@ mod tests {
         fused.push(beyond);
 
         let storage = WindowStorage {
-            data: dataset(&entities),
+            data: with_fragments(dataset(&entities), &fused),
             loads: std::sync::atomic::AtomicUsize::new(0),
         };
         let selection = expand(fused, limit, &storage).expect("expansion");
@@ -785,11 +914,11 @@ mod tests {
             rank += 1;
             let name = format!("class{rank}");
             entities.push(stored(&name, Some(SymbolType::Class)));
-            fused.push(class_candidate(&name, rank));
+            fused.push(weak_lexical_class(&name, rank));
         }
         // Rank 10: a sibling-material function at the bottom of the head —
-        // the displacement walk reaches it first, so only the
-        // sibling-material guard can keep it in place.
+        // the displacement walk reaches it first, so only the evidence bars
+        // can keep it in place.
         let strong = candidate("strong_head_tail", 10, 10, 10);
         let strong_id = strong.id.clone();
         entities.push(stored("strong_head_tail", Some(SymbolType::Function)));
@@ -804,10 +933,10 @@ mod tests {
             rank += 1;
             let name = format!("tail{rank}");
             entities.push(stored(&name, Some(SymbolType::Class)));
-            fused.push(class_candidate(&name, rank));
+            fused.push(weak_lexical_class(&name, rank));
         }
         let storage = WindowStorage {
-            data: dataset(&entities),
+            data: with_fragments(dataset(&entities), &fused),
             loads: std::sync::atomic::AtomicUsize::new(0),
         };
         let selection = expand(fused, limit, &storage).expect("expansion");
@@ -884,7 +1013,7 @@ mod tests {
             fused.push(class_candidate(&name, rank));
         }
         let storage = WindowStorage {
-            data: dataset(&entities),
+            data: with_fragments(dataset(&entities), &fused),
             loads: std::sync::atomic::AtomicUsize::new(0),
         };
         let selection = expand(fused, limit, &storage).expect("expansion");
