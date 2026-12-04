@@ -172,6 +172,7 @@ struct RecallRoute {
     vector_route_id: Option<String>,
 }
 
+#[derive(Clone)]
 struct Candidate {
     id: EntityId,
     file_id: FileId,
@@ -192,6 +193,7 @@ pub(crate) struct MergedMember {
     pub range: Range,
 }
 
+#[derive(Clone)]
 struct InternalEvidence {
     hit: StorageSearchHit,
     path: SearchRouteMode,
@@ -239,23 +241,30 @@ pub(crate) async fn search_workspace_index(
 
     let recall_started = Instant::now();
     let mut candidates = HashMap::new();
+    let mut outcome = RecallOutcome::default();
+    let mut recall = AdaptiveRecall::new(&routes, filter.as_ref(), plan.prefer_symbol);
     if has_searchable_files && limit > 0 {
-        collect_adaptive_recall(
-            &routes,
-            filter.as_ref(),
-            plan.prefer_symbol,
-            &vectors,
-            limit,
-            storage,
-            &mut candidates,
-        )?;
+        outcome = collect_adaptive_recall(&mut recall, &vectors, limit, storage, &mut candidates)?;
     }
-    let recall_duration = recall_started.elapsed();
+    let mut recall_duration = recall_started.elapsed();
 
     let fusion_started = Instant::now();
     let weights = FusionWeights::for_routes(&routes);
-    let fused = fuse_candidates(candidates, limit, &weights);
-    let merged = merge_member_candidates(fused, storage)?;
+    let mut merged = fuse_and_merge(&candidates, limit, &weights, storage)?;
+    // Merging can collapse a saturated candidate set below the result budget
+    // — one declaration plus a page of its value members. While deeper
+    // matches may exist, resume the recall pagination so the freed budget
+    // fills with declarations instead of staying empty.
+    if has_searchable_files && limit > 0 && merged.len() < limit {
+        while merged.len() < limit && outcome.saturated && !outcome.at_max_depth {
+            let page_started = Instant::now();
+            recall.advance();
+            outcome.saturated = recall.collect_page(&vectors, storage, &mut candidates)?;
+            recall_duration += page_started.elapsed();
+            outcome.at_max_depth = recall.at_max_depth();
+            merged = fuse_and_merge(&candidates, limit, &weights, storage)?;
+        }
+    }
     let selected = merged.into_iter().take(limit).collect::<Vec<_>>();
     let fusion_duration = fusion_started.elapsed();
 
@@ -371,26 +380,51 @@ async fn embed_vector_routes(
     Ok(vectors)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_adaptive_recall(
-    routes: &[ResolvedSearchRoute],
-    filter: Option<&StorageSearchFilter>,
-    prefer_symbol: bool,
-    vectors: &HashMap<String, ModelQueryVector>,
-    limit: usize,
-    storage: &dyn SearchStorage,
-    candidates: &mut HashMap<EntityId, Candidate>,
-) -> Result<(), EngineError> {
-    let recall_routes = build_recall_routes(routes, filter, prefer_symbol);
-    let target = (limit * RECALL_TARGET_FACTOR).max(RECALL_MIN_TARGET_CANDIDATES);
-    let mut previous_depth = 0;
-    let mut depth = RECALL_INITIAL_DEPTH;
-    loop {
+/// The adaptive-recall pagination state, resumable across fuse/merge rounds.
+struct AdaptiveRecall {
+    recall_routes: Vec<RecallRoute>,
+    previous_depth: usize,
+    depth: usize,
+}
+
+/// How the last recall page ended.
+#[derive(Default)]
+struct RecallOutcome {
+    /// At least one route returned a full depth page, so deeper matches may
+    /// exist beyond the current depth.
+    saturated: bool,
+    /// The pagination reached its maximum depth.
+    at_max_depth: bool,
+}
+
+impl AdaptiveRecall {
+    fn new(
+        routes: &[ResolvedSearchRoute],
+        filter: Option<&StorageSearchFilter>,
+        prefer_symbol: bool,
+    ) -> Self {
+        Self {
+            recall_routes: build_recall_routes(routes, filter, prefer_symbol),
+            previous_depth: 0,
+            depth: RECALL_INITIAL_DEPTH,
+        }
+    }
+
+    /// Fetches one page at the current depth, adding new candidates.
+    ///
+    /// Returns whether any route saturated its page — deeper matches may
+    /// exist beyond the current depth.
+    fn collect_page(
+        &self,
+        vectors: &HashMap<String, ModelQueryVector>,
+        storage: &dyn SearchStorage,
+        candidates: &mut HashMap<EntityId, Candidate>,
+    ) -> Result<bool, EngineError> {
         let mut saturated = false;
-        for route in &recall_routes {
+        for route in &self.recall_routes {
             let hits = match route.route.mode {
                 SearchRouteMode::Fts => {
-                    storage.search_fts(&route.route.query, depth, route.filter.as_ref())?
+                    storage.search_fts(&route.route.query, self.depth, route.filter.as_ref())?
                 }
                 SearchRouteMode::Vector => vectors
                     .get(route.vector_route_id.as_deref().unwrap_or(&route.route.id))
@@ -400,20 +434,47 @@ fn collect_adaptive_recall(
                             storage.search_vector(
                                 &vector.model,
                                 &vector.values,
-                                depth,
+                                self.depth,
                                 route.filter.as_ref(),
                             )
                         },
                     )?,
             };
-            saturated |= hits.len() >= depth;
-            add_recall_hits(candidates, &hits, &route.route, previous_depth)?;
+            saturated |= hits.len() >= self.depth;
+            add_recall_hits(candidates, &hits, &route.route, self.previous_depth)?;
         }
-        if candidates.len() >= target || !saturated || depth >= RECALL_MAX_DEPTH {
-            return Ok(());
+        Ok(saturated)
+    }
+
+    fn at_max_depth(&self) -> bool {
+        self.depth >= RECALL_MAX_DEPTH
+    }
+
+    /// Doubles the page depth for the next page.
+    fn advance(&mut self) {
+        self.previous_depth = self.depth;
+        self.depth = (self.depth * RECALL_GROWTH_FACTOR).min(RECALL_MAX_DEPTH);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_adaptive_recall(
+    recall: &mut AdaptiveRecall,
+    vectors: &HashMap<String, ModelQueryVector>,
+    limit: usize,
+    storage: &dyn SearchStorage,
+    candidates: &mut HashMap<EntityId, Candidate>,
+) -> Result<RecallOutcome, EngineError> {
+    let target = (limit * RECALL_TARGET_FACTOR).max(RECALL_MIN_TARGET_CANDIDATES);
+    loop {
+        let more_may_exist = recall.collect_page(vectors, storage, candidates)?;
+        if candidates.len() >= target || !more_may_exist || recall.at_max_depth() {
+            return Ok(RecallOutcome {
+                saturated: more_may_exist,
+                at_max_depth: recall.at_max_depth(),
+            });
         }
-        previous_depth = depth;
-        depth = (depth * RECALL_GROWTH_FACTOR).min(RECALL_MAX_DEPTH);
+        recall.advance();
     }
 }
 
@@ -571,13 +632,27 @@ impl FusionWeights {
     }
 }
 
+/// Scores and ranks the recalled candidates, then merges value members into
+/// their declarations. Re-runnable on a growing candidate map: the map is
+/// only read, so a recall round can add candidates and re-run this.
+fn fuse_and_merge(
+    candidates: &HashMap<EntityId, Candidate>,
+    limit: usize,
+    weights: &FusionWeights,
+    storage: &dyn SearchStorage,
+) -> Result<Vec<Candidate>, EngineError> {
+    let fused = fuse_candidates(candidates, limit, weights);
+    merge_member_candidates(fused, storage)
+}
+
 fn fuse_candidates(
-    candidates: HashMap<EntityId, Candidate>,
+    candidates: &HashMap<EntityId, Candidate>,
     limit: usize,
     weights: &FusionWeights,
 ) -> Vec<Candidate> {
     let mut fused = candidates
-        .into_values()
+        .values()
+        .cloned()
         .map(|mut candidate| {
             candidate.score = candidate_fusion_score(&candidate.recall, limit, weights);
             candidate
@@ -2261,6 +2336,89 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["ids"]
         );
+    }
+
+    #[tokio::test]
+    async fn recall_resumes_when_merging_collapses_a_saturated_page() {
+        // The CodeRabbit scenario: the first recall page holds one
+        // declaration plus its 199 value members — enough candidates to stop
+        // the recall — and an independent declaration sits just beyond the
+        // page. Without resuming the pagination, the merge collapses the
+        // page to one group and the result budget stays empty.
+        let source = file(1, "src/ledger.ts", 4_000);
+        let container = code_entity(
+            &source,
+            "class Ledger { /* many members */ }",
+            (0, 2_000),
+            SymbolType::Class,
+            "Ledger",
+            None,
+        );
+        let members = (0..199)
+            .map(|index| {
+                code_entity(
+                    &source,
+                    &format!("records field {index}"),
+                    (10 + index, 11 + index),
+                    SymbolType::Value,
+                    &format!("records_{index}"),
+                    Some("Ledger"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let declaration = code_entity(
+            &source,
+            "function process()",
+            (3_000, 3_100),
+            SymbolType::Function,
+            "process",
+            None,
+        );
+        let mut storage = pushdown_storage();
+        storage.files.push(source.clone());
+        storage
+            .entities
+            .insert(container.entity.id.as_str().to_owned(), container.clone());
+        for member in &members {
+            storage
+                .entities
+                .insert(member.entity.id.as_str().to_owned(), member.clone());
+        }
+        storage.entities.insert(
+            declaration.entity.id.as_str().to_owned(),
+            declaration.clone(),
+        );
+        // Page one (depth 200): the members and the container fill the page;
+        // the independent declaration sits at rank 201, beyond it.
+        let mut fts = members
+            .iter()
+            .map(|member| hit(member, 0, StorageSearchPath::Fts, 9.0))
+            .collect::<Vec<_>>();
+        fts.push(hit(&container, 0, StorageSearchPath::Fts, 8.0));
+        fts.push(hit(&declaration, 0, StorageSearchPath::Fts, 7.0));
+        storage.fts.insert("query".to_owned(), fts);
+        let mut plan = plan(vec![SearchRoute {
+            mode: SearchRouteMode::Fts,
+            query: "query".to_owned(),
+        }]);
+        plan.limit = Some(2);
+
+        let result = search_workspace_index(Path::new("/workspace"), plan, &storage, &[])
+            .await
+            .expect("hybrid search");
+
+        // The merged group and the beyond-page declaration fill the budget.
+        assert_eq!(result.hits.len(), 2);
+        assert_eq!(result.hits[0].entity.id, container.entity.id);
+        assert_eq!(
+            result.hits[0]
+                .merged_symbols
+                .iter()
+                .filter_map(|member| member.metadata.symbol_name.as_deref())
+                .count(),
+            199
+        );
+        assert_eq!(result.hits[1].entity.id, declaration.entity.id);
     }
 
     #[test]
