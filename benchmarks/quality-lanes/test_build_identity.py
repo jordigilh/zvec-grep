@@ -630,6 +630,18 @@ class ModelCacheIdentityTest(unittest.TestCase):
             [a["path"] for a in identity["model_artifacts"]], ["rev/config.json"]
         )
 
+    def test_broken_symlink_matching_the_name_is_a_visible_miss(self) -> None:
+        # A dangling symlink whose name matches the bare model name must be
+        # a provenance miss, not an unhandled FileNotFoundError in the runner.
+        dangling = self.cache / "hf_Qwen_Qwen3-Embedding-0.6B-Q8_0.gguf"
+        dangling.symlink_to(self.cache / "nowhere")
+        identity = model_cache_identity(self.cache, "local/qwen3-embedding-0.6b")
+        self.assertNotIn("model_artifacts_sha256", identity)
+        self.assertEqual(
+            identity.get("model_artifacts_candidates"),
+            [{"path": "hf_Qwen_Qwen3-Embedding-0.6B-Q8_0.gguf", "kind": "file"}],
+        )
+
     def test_per_file_hash_is_content_addressed(self) -> None:
         self.write("Xenova/multilingual-e5-small/rev/tokenizer.json", b"payload")
         identity = model_cache_identity(self.cache, "local/multilingual-e5-small")
