@@ -152,6 +152,13 @@ pub(super) fn expand(
     // dropped outright, so expansion is more conservative there.
     let head = promotion_head(limit);
     let cap = if limit > head { PROMOTION_CAP } else { 1 }.min(head.saturating_sub(1));
+    // Displacement budget: when the cut has room behind the head, every
+    // displaced hit slides into it and is never dropped, so the budget is
+    // bounded by that room even though the head-tail scan still covers the
+    // full cap (a weak rank-9 behind a strong rank-10 must stay findable).
+    // When the cut ends at the head, the conservative single displacement is
+    // allowed and the displaced hit is dropped outright.
+    let room = limit.saturating_sub(head);
     let mut selected = window;
     let tail = selected.split_off(head);
     // Flag every below-head candidate that qualifies as a promotable sibling:
@@ -170,6 +177,17 @@ pub(super) fn expand(
         .filter(|(_, qualifying)| *qualifying)
         .take(cap)
         .count();
+    // Displacement budget: when the cut has room behind the head, every
+    // displaced hit slides into it and is never dropped, so the budget is
+    // bounded by that room even though the head-tail scan still covers the
+    // full cap (a weak rank-9 behind a strong rank-10 must stay findable).
+    // When the cut ends at the head, the conservative single displacement is
+    // allowed and the displaced hit is dropped outright.
+    let displacement_budget = if limit > head {
+        qualifying_count.min(room)
+    } else {
+        qualifying_count.min(cap)
+    };
 
     // Displacement: walking the head tail from the bottom (weakest fused
     // rank), a head hit is swapped out only when its own evidence is weaker
@@ -181,7 +199,7 @@ pub(super) fn expand(
     let mut kept_tail = Vec::with_capacity(head_tail.len());
     let mut to_displace = Vec::new();
     for candidate in head_tail.into_iter().rev() {
-        if to_displace.len() < qualifying_count && !evidence_bars_met(&candidate) {
+        if to_displace.len() < displacement_budget && !evidence_bars_met(&candidate) {
             to_displace.push(candidate);
         } else {
             kept_tail.push(candidate);
@@ -770,6 +788,79 @@ mod tests {
             "a sibling whose recalled fragment is not loadable is skipped"
         );
         assert_eq!(selection.promoted.len(), 2);
+    }
+
+    #[test]
+    fn displacement_respects_the_room_behind_the_head() {
+        // limit 11, head 10: one slot of room behind the head. Two siblings
+        // qualify, but only one head hit may be displaced — the second
+        // displaced hit would have nowhere to slide and be dropped, which the
+        // head-window contract forbids whenever the cut has room.
+        let limit = 11;
+        let head = promotion_head(limit);
+        assert_eq!(limit - head, 1);
+        let anchor = candidate("anchor", 1, 1, 1);
+        let mut fused = vec![anchor];
+        let mut entities = vec![stored("anchor", Some(SymbolType::Function))];
+        let mut rank = 1;
+        // Ranks 2..=8: droppable classes.
+        while fused.len() < 8 {
+            rank += 1;
+            let name = format!("class{rank}");
+            entities.push(stored(&name, Some(SymbolType::Class)));
+            fused.push(weak_lexical_class(&name, rank));
+        }
+        // Ranks 9 and 10: both droppable classes — the scan must still reach
+        // rank 9, but the budget only allows displacing one of them.
+        for name in ["class9", "class10"] {
+            rank += 1;
+            entities.push(stored(name, Some(SymbolType::Class)));
+            fused.push(weak_lexical_class(name, rank));
+        }
+        // Two qualifying siblings beyond the head.
+        for name in ["sibling_a", "sibling_b"] {
+            rank += 1;
+            entities.push(stored(name, Some(SymbolType::Function)));
+            fused.push(candidate(
+                name,
+                rank,
+                rank.min(PROMOTEE_VECTOR_RANK_BAR),
+                rank.min(PROMOTEE_VECTOR_RANK_BAR),
+            ));
+        }
+        while fused.len() < limit {
+            rank += 1;
+            let name = format!("tail{rank}");
+            entities.push(stored(&name, Some(SymbolType::Class)));
+            fused.push(weak_lexical_class(&name, rank));
+        }
+        let storage = WindowStorage {
+            data: with_fragments(dataset(&entities), &fused),
+            loads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let selection = expand(fused, limit, &storage).expect("expansion");
+        // Exactly one sibling promoted; both weak head hits are still
+        // emitted, the second sliding into the room behind the head.
+        assert_eq!(selection.promoted.len(), 1);
+        let names = selection
+            .candidates
+            .iter()
+            .map(|candidate| selection_promoted_name(&storage.data, candidate))
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), limit);
+        assert_eq!(
+            names[head - 1],
+            "class9",
+            "the first displaced class slides to the head edge"
+        );
+        assert_eq!(
+            names[head], "class10",
+            "the second weak class keeps its slot behind the head"
+        );
+        assert!(
+            names[..head - 1].contains(&"sibling_a"),
+            "one qualifying sibling joins the head"
+        );
     }
 
     #[test]
