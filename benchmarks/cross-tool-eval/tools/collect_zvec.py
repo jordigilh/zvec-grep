@@ -159,6 +159,15 @@ def run_zg(zg, work_root, args_list, direct=True):
     return proc.stdout
 
 
+def load_arm(arms_path, fixture_id):
+    """Load a fixture's section from the combined arm file."""
+    d = json.loads(Path(arms_path).read_text())
+    fx = d["fixtures"][fixture_id]
+    merged = {k: v for k, v in d.items() if k != "fixtures"}
+    merged.update(fx)
+    return merged
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--zg", default="rust/target/release/zg")
@@ -185,7 +194,7 @@ def main():
 
     fixture_root = Path(args.fixture_root).resolve()
     manifest = json.loads(Path(args.manifest).read_text())
-    arms = json.loads(Path(args.arms).read_text())
+    arms = load_arm(args.arms, manifest["fixture_id"])
     truth = json.loads(Path(args.truth).read_text())
     model_cache = Path(args.model_cache).expanduser().resolve()
 

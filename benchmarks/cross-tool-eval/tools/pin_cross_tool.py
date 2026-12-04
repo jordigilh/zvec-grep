@@ -22,10 +22,11 @@ BASELINES = ROOT / "baselines-cross-tool.json"
 
 PIN_GLOBS = [
     "fixtures/*/truth-cross-tool-v1.json",
-    "arms/*.json",
-    "blind/reconciliation-*.json",
-    "blind/grades-*.json",
-    "blind/report-*.json",
+    "arms/astgrep.json",
+    "arms/zvec.json",
+    "blind/grades.json",
+    "blind/reports.json",
+    "blind/reconciliations.json",
     "REPORT.md",
 ]
 

@@ -268,6 +268,6 @@
     "exact_agreement": 95.6,
     "quadratic_weighted_kappa": 0.952,
     "reconciled_disagreements": 2,
-    "reconciliation_file": "blind/reconciliation-python-workflow-discovery-v1.json"
+    "reconciliation_file": "blind/reconciliations.json"
   }
 }

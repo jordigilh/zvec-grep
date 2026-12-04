@@ -22,7 +22,11 @@ def main():
     args = ap.parse_args()
 
     fixture_root = Path(args.fixture_root).resolve()
-    base = json.loads(Path(args.zvec_arm).read_text())
+    base_all = json.loads(Path(args.zvec_arm).read_text())
+    fixture_id = json.loads((fixture_root / "manifest.json").read_text())["fixture_id"]
+    fx_section = base_all["fixtures"][fixture_id]
+    base = {k: v for k, v in base_all.items() if k != "fixtures"}
+    base.update(fx_section)
     truth = json.loads((fixture_root / "truth.json").read_text())
 
     expressions = []

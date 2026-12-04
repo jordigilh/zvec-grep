@@ -62,18 +62,32 @@ def verify_arm_pin(arms, ast_grep_arg):
     return computed_sha
 
 
+def load_arm(arms_path, fixture_id):
+    """Load a fixture's section from the combined arm file."""
+    d = json.loads(Path(arms_path).read_text())
+    fx = d["fixtures"][fixture_id]
+    merged = {k: v for k, v in d.items() if k != "fixtures"}
+    merged.update(fx)
+    return merged
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ast-grep", default="ast-grep")
     ap.add_argument("--fixture-root", required=True)
     ap.add_argument("--manifest", required=True)
-    ap.add_argument("--arms", required=True)
-    ap.add_argument("--lang", default="go")
+    ap.add_argument("--arms", required=True,
+                    help="combined arms/astgrep.json")
+    ap.add_argument("--lang", default=None,
+                    help="overrides the fixture section's language")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
     root = Path(args.fixture_root).resolve()
-    arms = json.loads(Path(args.arms).read_text())
+    manifest = json.loads(Path(args.manifest).read_text())
+    arms = load_arm(args.arms, manifest["fixture_id"])
+    if args.lang is None:
+        args.lang = arms["language"]
 
     # Verify the arm pin before any collection work: a missing or mismatched
     # pin must fail closed, before output exists.

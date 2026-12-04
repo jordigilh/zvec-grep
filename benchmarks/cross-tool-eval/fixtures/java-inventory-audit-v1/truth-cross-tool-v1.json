@@ -9,7 +9,7 @@
     "exact_agreement": 94.7,
     "quadratic_weighted_kappa": 0.89,
     "reconciled_disagreements": 6,
-    "reconciliation_file": "blind/reconciliation-java-inventory-audit-v1.json"
+    "reconciliation_file": "blind/reconciliations.json"
   },
   "description": "Cross-tool query suite (categories a and b) for the Java inventory-audit fixture, mirroring the Go inventory-audit intents in Java idioms (guarded set insertion, context-map plumbing, throw-on-enforcement, stream-filter skip, null guards; exact/regex for the state type, enforcement error text, permission literal, and context key). Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
   "queries": [

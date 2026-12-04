@@ -42,12 +42,16 @@ def quadratic_weighted_kappa(pairs):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--truth", required=True)
-    ap.add_argument("--blind", required=True)
+    ap.add_argument("--blind", required=True,
+                    help="combined blind/grades.json (fixture-keyed) or a "
+                         "single-fixture grades file")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
     truth = json.loads(Path(args.truth).read_text())
-    blind = json.loads(Path(args.blind).read_text())
+    blind_all = json.loads(Path(args.blind).read_text())
+    blind = (blind_all[truth["fixture_id"]]
+             if truth["fixture_id"] in blind_all else blind_all)
 
     draft = {}
     for q in truth["queries"]:

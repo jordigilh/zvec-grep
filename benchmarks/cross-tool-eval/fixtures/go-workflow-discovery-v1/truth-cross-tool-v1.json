@@ -233,6 +233,6 @@
     "exact_agreement": 96.8,
     "quadratic_weighted_kappa": 0.966,
     "reconciled_disagreements": 1,
-    "reconciliation_file": "blind/reconciliation-go-workflow-discovery-v1.json"
+    "reconciliation_file": "blind/reconciliations.json"
   }
 }
