@@ -26,7 +26,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build_identity import recorded_model_identity  # noqa: E402
+from build_identity import (  # noqa: E402
+    model_cache_identity,
+    recorded_model_identity,
+)
 from evaluate_semantic_search import evaluate  # noqa: E402
 from replay_normalization import (  # noqa: E402
     _unit_spans,
@@ -197,6 +200,16 @@ def main() -> None:
     # commit, so the checkout that ran the lane is recorded separately and
     # deliberately NOT called the binary's commit.
     checkout = Path(__file__).resolve().parent
+    manifest_identity = recorded_model_identity(
+        root / ".zvec-grep" / "manifest.json"
+    )
+    # Issue #127 item 3: the full artifact closure — binary hash, resolved
+    # model, ORT backend/version, dtype, and the model files' digest from
+    # the run's model cache — so a pin can name everything that produced
+    # the metrics.
+    model_identity = model_cache_identity(
+        model_cache, manifest_identity.get("resolved_model")
+    )
     provenance = {
         "binary": str(binary),
         "binary_sha256": binary_sha256,
@@ -204,7 +217,8 @@ def main() -> None:
         "checkout_branch": _git(checkout, "rev-parse", "--abbrev-ref", "HEAD"),
         "model": args.model or "auto",
         "device": args.device,
-        **recorded_model_identity(root / ".zvec-grep" / "manifest.json"),
+        **manifest_identity,
+        **model_identity,
     }
     metrics["provenance"] = provenance
 

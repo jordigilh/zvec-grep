@@ -7,6 +7,7 @@ on:
       - "rust/crates/zg-engine/**"
       - "rust/crates/zg-codegraph/**"
       - "rust/crates/zg-graph-projection/**"
+      - "rust/crates/zg-ort-version/**"
       - "rust/Cargo.lock"
       - "rust/rust-toolchain.toml"
       - "src/engine/**"
@@ -20,6 +21,7 @@ on:
       - "rust/crates/zg-engine/**"
       - "rust/crates/zg-codegraph/**"
       - "rust/crates/zg-graph-projection/**"
+      - "rust/crates/zg-ort-version/**"
       - "rust/Cargo.lock"
       - "rust/rust-toolchain.toml"
       - "src/engine/**"
@@ -88,7 +90,7 @@ jobs:
           while IFS= read -r path; do
             [ -n "$path" ] || continue
             case "$path" in
-              rust/crates/zg-engine/*|src/engine/*|src/index.ts|src/index-progress.ts|benchmarks/quality-lanes/*|.github/workflows/quality-lanes.yml|rust/Cargo.lock|rust/rust-toolchain.toml)
+              rust/crates/zg-engine/*|src/engine/*|src/index.ts|src/index-progress.ts|benchmarks/quality-lanes/*|.github/workflows/quality-lanes.yml|rust/Cargo.lock|rust/rust-toolchain.toml|rust/crates/zg-ort-version/*)
                 retrieval=true ;;
             esac
             case "$path" in
@@ -281,6 +283,143 @@ jobs:
         with:
           name: quality-lanes-multilanguage
           path: ${{ runner.temp }}/results-ml-*/metrics.json
+          if-no-files-found: warn
+
+  # Issue #127 item 2: build the same commit twice with two different ORT
+  # linkage modes and measure the ranked-set difference on one retrieval
+  # lane. Build A is the default crate-static build (ort crate
+  # download-binaries). Build B is built with ORT_LIB_PATH +
+  # ORT_PREFER_DYNAMIC_LINK=1, which makes the same pinned ort crate link
+  # libonnxruntime dynamically from the onnxruntime==1.28.0 PyPI wheel (the
+  # same version number as the pyke static dist). load-dynamic is NOT
+  # adopted. The job fails on any ranked-set reorder (compare_ranked_sets
+  # exit 1) and reports the measured difference.
+  rebuild-parity:
+    name: rebuild parity (static vs dynamic ORT)
+    needs: changes
+    if: needs.changes.outputs.retrieval == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        working-directory: rust
+        run: rustup show active-toolchain
+      - name: Restore Cargo cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/registry/git/db/
+            rust/target/
+          key: ${{ runner.os }}-${{ runner.arch }}-quality-lanes-rust-v1-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-quality-lanes-rust-v1-
+      - name: Build the zg CLI (crate-static ORT)
+        working-directory: rust
+        run: cargo build --release --locked -p zg
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build the zg CLI (dynamic ORT linkage)
+        working-directory: rust
+        env:
+          ORT_LIB_PATH: ${{ runner.temp }}/ort-dylib
+          ORT_PREFER_DYNAMIC_LINK: "1"
+          CARGO_TARGET_DIR: ../target-parity-dynamic
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/ortvenv"
+          "$RUNNER_TEMP/ortvenv/bin/pip" install --quiet onnxruntime==1.28.0
+          capi="$("$RUNNER_TEMP/ortvenv/bin/python" -c \
+            'import onnxruntime, pathlib; print(pathlib.Path(onnxruntime.__file__).parent / "capi")')"
+          mkdir -p "$ORT_LIB_PATH"
+          # -lonnxruntime resolves the plain name; the wheel ships the
+          # versioned file. The soname symlink is for the run step.
+          ln -sf "$capi"/libonnxruntime.so.* "$ORT_LIB_PATH/libonnxruntime.so"
+          ln -sf "$capi"/libonnxruntime.so.* "$ORT_LIB_PATH/libonnxruntime.so.1"
+          ls -la "$ORT_LIB_PATH"
+          cargo build --release --locked -p zg
+      - name: Verify the two builds differ in ORT linkage
+        run: |
+          python3 benchmarks/quality-lanes/verify_ort_linkage.py \
+            rust/target/release/zg target-parity-dynamic/release/zg
+      - name: Cache the built-in embedding models
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/model-cache
+          key: quality-lanes-builtin-models-v1-parity-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/crates/zg-engine/src/pipelines/indexing/language_profile.rs') }}
+      - name: Run one retrieval lane with each linkage mode
+        run: |
+          set -euo pipefail
+          lanes=benchmarks/quality-lanes
+          fixture=go-workflow-discovery-v1
+          for mode in static dynamic; do
+            if [ "$mode" = "dynamic" ]; then
+              # No rpath is emitted for the dynamic build; resolve the
+              # onnxruntime soname through the staged library directory.
+              export LD_LIBRARY_PATH="$RUNNER_TEMP/ort-dylib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              zg=target-parity-dynamic/release/zg
+            else
+              zg=rust/target/release/zg
+            fi
+            python3 "$lanes/run_qeval_multilanguage.py" \
+              --fixture "$lanes/fixtures/$fixture" \
+              --binary "$zg" \
+              --work-root "$RUNNER_TEMP/work-parity-$mode-$fixture" \
+              --output "$RUNNER_TEMP/results-parity-$mode" \
+              --model-cache "$RUNNER_TEMP/model-cache" \
+              --repeats 1 \
+              --model auto
+          done
+      - name: Guard against an ORT version confound
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/results-parity-static/metrics.json" \
+            "$RUNNER_TEMP/results-parity-dynamic/metrics.json" <<'PY'
+          import json, sys
+          def backend(path):
+              payload = json.load(open(path))
+              return payload.get("provenance", {}).get("model_backend")
+          static, dynamic = backend(sys.argv[1]), backend(sys.argv[2])
+          print(f"static model_backend:  {static!r}")
+          print(f"dynamic model_backend: {dynamic!r}")
+          if not static or not dynamic:
+              sys.exit(
+                  "ORT VERSION CONFOUND: a run recorded no model_backend; the "
+                  "parity comparison cannot verify both builds used the same "
+                  "ONNX Runtime version"
+              )
+          if static != dynamic:
+              sys.exit(
+                  f"ORT VERSION CONFOUND: the two builds report different ONNX "
+                  f"Runtime versions ({static!r} vs {dynamic!r}); a ranked-set "
+                  "difference would conflate version drift with linkage drift"
+              )
+          PY
+      - name: Compare the ranked sets of the two linkage modes
+        run: |
+          set -euo pipefail
+          {
+            echo "### Rebuild parity (static vs dynamic ORT)"
+            echo
+            echo '```'
+            python3 benchmarks/quality-lanes/compare_ranked_sets.py \
+              "$RUNNER_TEMP/results-parity-static/metrics.json" \
+              "$RUNNER_TEMP/results-parity-dynamic/metrics.json"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload rebuild-parity metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-lanes-rebuild-parity
+          path: ${{ runner.temp }}/results-parity-*/metrics.json
           if-no-files-found: warn
 
   graph-quality:

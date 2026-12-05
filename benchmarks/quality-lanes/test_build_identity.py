@@ -18,6 +18,7 @@ Run: python3 -m unittest discover -s benchmarks/quality-lanes -p 'test_*.py'
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import pathlib
 import subprocess
@@ -31,6 +32,7 @@ sys.path.insert(0, str(HERE))
 from build_identity import (  # noqa: E402
     identity_problems,
     is_sha256,
+    model_cache_identity,
     recorded_model_identity,
 )
 
@@ -395,20 +397,23 @@ class IdentityProblemsUnitTest(unittest.TestCase):
 
 
 class RecordedModelIdentityTest(unittest.TestCase):
-    def write_manifest(self, model: object) -> pathlib.Path:
+    def write_manifest(self, embedding: object) -> pathlib.Path:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         manifest = pathlib.Path(tmp.name) / "manifest.json"
         manifest.write_text(
-            json.dumps({"embeddings": [{"model": model}]}), encoding="utf-8"
+            json.dumps({"embeddings": [embedding]}), encoding="utf-8"
         )
         return manifest
 
     def test_full_identity_is_recorded(self) -> None:
+        # The real serialized shape: backend/dtype are siblings of model in
+        # embeddings[0] (workspace/manifest.rs round-trip test). Reading
+        # them from the model sub-dict is the bug that made ubuntu runs
+        # record model_backend: None.
         manifest = self.write_manifest(
             {
-                "provider": "local",
-                "name": "gte-modernbert-base",
+                "model": {"provider": "local", "name": "gte-modernbert-base"},
                 "backend": "onnx-cpu/ort-1.22.0",
                 "dtype": "q8",
             }
@@ -422,8 +427,39 @@ class RecordedModelIdentityTest(unittest.TestCase):
             },
         )
 
+    def test_backend_without_model_is_still_recorded(self) -> None:
+        # backend/dtype are read independently of the model sub-dict: a
+        # manifest missing the model block still names its runtime.
+        manifest = self.write_manifest(
+            {"backend": "llama-cpp-cpu", "dtype": "q8_0"}
+        )
+        self.assertEqual(
+            recorded_model_identity(manifest),
+            {"model_backend": "llama-cpp-cpu", "model_dtype": "q8_0"},
+        )
+
+    def test_legacy_shape_does_not_fabricate_backend(self) -> None:
+        # backend inside the model sub-dict is a shape the engine never
+        # writes; it must not be read (the round-1 review killed the
+        # fictional-shape fallback).
+        manifest = self.write_manifest(
+            {
+                "model": {
+                    "provider": "local",
+                    "name": "gte-modernbert-base",
+                    "backend": "onnx-cpu/ort-1.22.0",
+                }
+            }
+        )
+        self.assertEqual(
+            recorded_model_identity(manifest),
+            {"resolved_model": "local/gte-modernbert-base"},
+        )
+
     def test_name_without_provider(self) -> None:
-        manifest = self.write_manifest({"name": "solo"})
+        manifest = self.write_manifest(
+            {"model": {"name": "solo"}}
+        )
         self.assertEqual(
             recorded_model_identity(manifest), {"resolved_model": "solo"}
         )
@@ -433,16 +469,17 @@ class RecordedModelIdentityTest(unittest.TestCase):
         self.assertEqual(recorded_model_identity(missing), {})
 
     def test_malformed_embeddings_do_not_crash(self) -> None:
-        for model in (None, "a-string", 42):
+        for embedding in (None, "a-string", 42, [], {}):
             self.assertEqual(
-                recorded_model_identity(self.write_manifest(model)), {}
+                recorded_model_identity(self.write_manifest(embedding)), {}
             )
 
     def test_runners_record_the_keys_pins_can_enforce(self) -> None:
         # Parse the provenance dicts the two runners actually assemble from
         # their sources, so a runner regression (e.g. recording
-        # requested_device again, or dropping the manifest identity spread)
-        # fails here instead of first failing a pinned CI lane.
+        # requested_device again, dropping the manifest identity spread, or
+        # losing the model-cache closure) fails here instead of first
+        # failing a pinned CI lane.
         import re
 
         go = (HERE / "run_qeval.py").read_text(encoding="utf-8")
@@ -450,7 +487,8 @@ class RecordedModelIdentityTest(unittest.TestCase):
         self.assertIsNotNone(go_block)
         self.assertIn('"model": args.model or "auto"', go_block.group(1))
         self.assertIn('"device": args.device', go_block.group(1))
-        self.assertIn("**recorded_model_identity(", go_block.group(1))
+        self.assertIn("**manifest_identity,", go_block.group(1))
+        self.assertIn("**model_identity,", go_block.group(1))
 
         multi = (HERE / "run_qeval_multilanguage.py").read_text(encoding="utf-8")
         multi_block = re.search(r'"provenance": \{(.*?)\n        \}', multi, re.DOTALL)
@@ -459,6 +497,269 @@ class RecordedModelIdentityTest(unittest.TestCase):
         self.assertIn('"resolved_model": resolved_model(root)', multi_block.group(1))
         self.assertIn('"device": "cpu"', multi_block.group(1))
         self.assertIn("**model_identity,", multi_block.group(1))
+        self.assertIn("**cache_identity,", multi_block.group(1))
+
+
+class ModelCacheIdentityTest(unittest.TestCase):
+    """The model artifact closure (issue #127 item 3).
+
+    Business behavior: a pin can name the exact model files that produced
+    the floors. The matcher must find exactly one model-root candidate for
+    every layout the CI lanes resolve, never hash auxiliary state, and stay
+    absent (fail open, candidates recorded) when it cannot identify the
+    model uniquely.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache = pathlib.Path(self.tmp.name) / "model-cache"
+        self.cache.mkdir()
+
+    def write(self, relative: str, content: bytes = b"x") -> pathlib.Path:
+        path = self.cache / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    def test_transformers_layout_unique_match(self) -> None:
+        # The real transformers layout: <owner>/<repo>/<revision>/ with the
+        # onnx weights in a subdirectory that folds into the root digest.
+        self.write("Alibaba-NLP/gte-modernbert-base/e7f32e/config.json", b"c")
+        self.write("Alibaba-NLP/gte-modernbert-base/e7f32e/tokenizer.json", b"t")
+        self.write(
+            "Alibaba-NLP/gte-modernbert-base/e7f32e/onnx/model_q4.onnx", b"m"
+        )
+        self.write(
+            "Alibaba-NLP/gte-modernbert-base/e7f32e/.zvec-grep-artifacts-x.complete",
+            b"marker",
+        )
+        identity = model_cache_identity(self.cache, "local/gte-modernbert-base")
+        self.assertIn("model_artifacts_sha256", identity)
+        # The onnx/ subdirectory is part of the root's union digest (under
+        # the revision directory), and the dot-prefixed completion marker is
+        # never hashed.
+        self.assertEqual(
+            [a["path"] for a in identity["model_artifacts"]],
+            [
+                "e7f32e/config.json",
+                "e7f32e/onnx/model_q4.onnx",
+                "e7f32e/tokenizer.json",
+            ],
+        )
+        self.assertEqual(
+            identity["model_artifacts_sha256"],
+            hashlib.sha256(
+                json.dumps(
+                    identity["model_artifacts"],
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest(),
+        )
+
+    def test_flat_llama_cpp_file_matches_case_insensitively(self) -> None:
+        self.write("hf_Qwen_Qwen3-Embedding-0.6B-Q8_0.gguf", b"gguf")
+        identity = model_cache_identity(self.cache, "local/qwen3-embedding-0.6b")
+        self.assertIn("model_artifacts_sha256", identity)
+        self.assertEqual(len(identity["model_artifacts"]), 1)
+        self.assertEqual(
+            identity["model_artifacts"][0]["path"],
+            "hf_Qwen_Qwen3-Embedding-0.6B-Q8_0.gguf",
+        )
+
+    def test_model2vec_dashed_repo_matches(self) -> None:
+        self.write("model2vec/minishlab--potion-retrieval-32M/rev1/model.safetensors")
+        identity = model_cache_identity(self.cache, "local/potion-retrieval-32m")
+        self.assertIn("model_artifacts_sha256", identity)
+
+    def test_accumulated_four_model_cache_is_unambiguous(self) -> None:
+        # The CI multilanguage cache holds all four lane models; each bare
+        # name must match exactly its own artifacts.
+        self.write("Alibaba-NLP/gte-modernbert-base/rev/onnx/model_q4.onnx")
+        self.write("Xenova/multilingual-e5-small/rev/onnx/model_quantized.onnx")
+        self.write("jinaai/jina-embeddings-v2-base-code/rev/onnx/model.onnx")
+        self.write("hf_Qwen_Qwen3-Embedding-0.6B-Q8_0.gguf")
+        for name in (
+            "local/gte-modernbert-base",
+            "local/multilingual-e5-small",
+            "local/jina-embeddings-v2-base-code",
+            "local/qwen3-embedding-0.6b",
+        ):
+            with self.subTest(model=name):
+                identity = model_cache_identity(self.cache, name)
+                self.assertIn("model_artifacts_sha256", identity, identity)
+
+    def test_zero_match_records_candidates_and_stays_absent(self) -> None:
+        self.write("hotchpotch/bekko-static-embedding-v1/rev/onnx/model.onnx")
+        identity = model_cache_identity(self.cache, "local/bekko-256-int8")
+        self.assertNotIn("model_artifacts_sha256", identity)
+        self.assertEqual(identity.get("model_artifacts_candidates"), [])
+
+    def test_multiple_matches_stay_absent_with_candidates(self) -> None:
+        # A dev cache holding both MiniLM repos (or HF plus a ModelScope
+        # fallback for one model) is ambiguous: fail open, record why.
+        self.write("onnx-community/all-MiniLM-L6-v2-ONNX/rev/onnx/model.onnx")
+        self.write("sentence-transformers/all-MiniLM-L6-v2/rev/model.safetensors")
+        identity = model_cache_identity(self.cache, "local/all-minilm-l6-v2")
+        self.assertNotIn("model_artifacts_sha256", identity)
+        self.assertEqual(len(identity["model_artifacts_candidates"]), 2)
+
+    def test_modelscope_fallback_alone_matches(self) -> None:
+        self.write("modelscope/iic--gte-modernbert-base/rev/onnx/model.onnx")
+        identity = model_cache_identity(self.cache, "local/gte-modernbert-base")
+        self.assertIn("model_artifacts_sha256", identity)
+
+    def test_missing_cache_or_model_returns_empty(self) -> None:
+        self.assertEqual(model_cache_identity(self.cache, None), {})
+        # An existing but empty cache records that no candidate was found —
+        # the miss is visible, not guessed.
+        self.assertEqual(
+            model_cache_identity(self.cache, "local/gte-modernbert-base"),
+            {"model_artifacts_candidates": []},
+        )
+        missing = self.cache / "does-not-exist"
+        self.assertEqual(model_cache_identity(missing, "local/x"), {})
+
+    def test_dot_files_and_dirs_are_never_candidates_or_hashed(self) -> None:
+        self.write(".zvec-grep-artifacts-abc.lock/.owner-1", b"owner")
+        self.write("Alibaba-NLP/gte-modernbert-base/rev/config.json", b"c")
+        self.write("Alibaba-NLP/gte-modernbert-base/rev/.hidden", b"h")
+        identity = model_cache_identity(self.cache, "local/gte-modernbert-base")
+        self.assertEqual(
+            [a["path"] for a in identity["model_artifacts"]], ["rev/config.json"]
+        )
+
+    def test_files_under_dot_directories_are_not_hashed(self) -> None:
+        # Auxiliary state can sit in a dot-prefixed directory anywhere
+        # beneath the model root; only the basename filter would miss it.
+        self.write("Alibaba-NLP/gte-modernbert-base/rev/onnx/model_q4.onnx", b"m")
+        self.write("Alibaba-NLP/gte-modernbert-base/rev/.staging/model.onnx", b"s")
+        identity = model_cache_identity(self.cache, "local/gte-modernbert-base")
+        self.assertEqual(
+            [a["path"] for a in identity["model_artifacts"]],
+            ["rev/onnx/model_q4.onnx"],
+        )
+
+    def test_broken_symlink_matching_the_name_is_a_visible_miss(self) -> None:
+        # A dangling symlink whose name matches the bare model name must be
+        # a provenance miss, not an unhandled FileNotFoundError in the runner.
+        dangling = self.cache / "hf_Qwen_Qwen3-Embedding-0.6B-Q8_0.gguf"
+        dangling.symlink_to(self.cache / "nowhere")
+        identity = model_cache_identity(self.cache, "local/qwen3-embedding-0.6b")
+        self.assertNotIn("model_artifacts_sha256", identity)
+        self.assertEqual(
+            identity.get("model_artifacts_candidates"),
+            [{"path": "hf_Qwen_Qwen3-Embedding-0.6B-Q8_0.gguf", "kind": "file"}],
+        )
+
+    def test_per_file_hash_is_content_addressed(self) -> None:
+        self.write("Xenova/multilingual-e5-small/rev/tokenizer.json", b"payload")
+        identity = model_cache_identity(self.cache, "local/multilingual-e5-small")
+        artifact = identity["model_artifacts"][0]
+        self.assertEqual(
+            artifact["sha256"], hashlib.sha256(b"payload").hexdigest()
+        )
+        self.assertEqual(artifact["bytes"], 7)
+
+
+class FixturePinTest(GateCase):
+    """Per-fixture closure pins (issue #127 item 3, review rounds 1+2).
+
+    model_backend, model_dtype and model_artifacts_sha256 vary per fixture
+    under one binary, so they are pinned per fixture and fail as identity
+    (exit 3), never as a metric regression.
+    """
+
+    def gate(self, baselines: dict, results: dict):
+        return self.run_gate(
+            "check_baselines_multilanguage.py",
+            "--baselines", str(self.write("b.json", baselines)),
+            "--fixture", FIXTURE,
+            "--results", str(self.write("r.json", results)),
+        )
+
+    def pin(self, **pins) -> dict:
+        baselines = multilanguage_baselines()
+        baselines["fixtures"][FIXTURE].update(pins)
+        return baselines
+
+    def test_model_backend_pin_mismatch_fails_identity(self) -> None:
+        results = multilanguage_results()
+        results["provenance"]["model_backend"] = "llama-cpp-cpu"
+        completed = self.gate(
+            self.pin(model_backend="onnx-cpu/ort-1.28.0"), results
+        )
+        self.assertEqual(completed.returncode, 3)
+        self.assertIn("BUILD IDENTITY MISMATCH", completed.stderr)
+        self.assertIn("model_backend", completed.stderr)
+        self.assertNotIn("REGRESSION", completed.stderr)
+
+    def test_model_backend_pin_match_passes(self) -> None:
+        results = multilanguage_results()
+        results["provenance"]["model_backend"] = "onnx-cpu/ort-1.28.0"
+        completed = self.gate(
+            self.pin(model_backend="onnx-cpu/ort-1.28.0"), results
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_model_dtype_pin_mismatch_fails_identity(self) -> None:
+        results = multilanguage_results()
+        results["provenance"]["model_dtype"] = "q4"
+        completed = self.gate(self.pin(model_dtype="q8"), results)
+        self.assertEqual(completed.returncode, 3)
+        self.assertIn("model_dtype", completed.stderr)
+
+    def test_model_artifacts_pin_mismatch_fails_identity(self) -> None:
+        results = multilanguage_results()
+        results["provenance"]["model_artifacts_sha256"] = "f" * 64
+        completed = self.gate(self.pin(model_artifacts_sha256="a" * 64), results)
+        self.assertEqual(completed.returncode, 3)
+        self.assertIn("model_artifacts_sha256", completed.stderr)
+
+    def test_model_artifacts_pin_match_passes(self) -> None:
+        results = multilanguage_results()
+        results["provenance"]["model_artifacts_sha256"] = "f" * 64
+        completed = self.gate(self.pin(model_artifacts_sha256="f" * 64), results)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_pins_absent_on_fixture_are_provenance_only(self) -> None:
+        # A run recording new keys against fixture entries that pin none of
+        # them passes exactly as today (the normal path is unchanged).
+        results = multilanguage_results()
+        results["provenance"].update(
+            {
+                "model_backend": "onnx-cpu/ort-1.28.0",
+                "model_dtype": "q4",
+                "model_artifacts_sha256": "f" * 64,
+                "model_artifacts": [{"path": "m.onnx", "sha256": "0" * 64}],
+            }
+        )
+        completed = self.gate(multilanguage_baselines(), results)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_recorded_absence_fails_a_pin_that_expects_a_value(self) -> None:
+        # Fail closed: a pinned closure key the runner could not record
+        # (absent backend, unmatched model cache) is a mismatch, not a pass.
+        results = multilanguage_results()
+        completed = self.gate(self.pin(model_backend="onnx-cpu/ort-1.28.0"), results)
+        self.assertEqual(completed.returncode, 3)
+        self.assertIn("model_backend", completed.stderr)
+
+    def test_go_lane_enforces_the_same_per_fixture_pins(self) -> None:
+        baselines = go_baselines()
+        baselines["fixtures"][FIXTURE]["model_artifacts_sha256"] = "a" * 64
+        results = go_results()
+        results["provenance"]["model_artifacts_sha256"] = "f" * 64
+        completed = self.run_gate(
+            "check_baselines.py",
+            "--baselines", str(self.write("b.json", baselines)),
+            "--lane", "retrieval",
+            "--fixture", FIXTURE,
+            "--results", str(self.write("r.json", results)),
+        )
+        self.assertEqual(completed.returncode, 3)
+        self.assertIn("model_artifacts_sha256", completed.stderr)
 
 
 class CompareRankedSetsTest(GateCase):
@@ -616,6 +917,114 @@ class CompareRankedSetsTest(GateCase):
         one_side = self.compare(empty, self.payload({"q1": ["a.py::A"]}))
         self.assertEqual(one_side.returncode, 2)
         self.assertIn("one side has no queries", one_side.stderr)
+
+
+class VerifyOrtLinkageTest(GateCase):
+    """The parity job's honesty guard (issue #127 item 2).
+
+    Business behavior: the job must never report a two-linkage-mode
+    comparison when both builds are crate-static (or both dynamic, or the
+    same file twice) — that would measure one mode against itself.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.static = self.root / "zg-static"
+        self.static.write_bytes(b"static binary")
+        self.dynamic = self.root / "zg-dynamic"
+        self.dynamic.write_bytes(b"dynamic binary")
+
+    def verify(self, *args: str):
+        return self.run_gate("verify_ort_linkage.py", *args)
+
+    def test_same_file_twice_is_rejected(self) -> None:
+        completed = self.verify(str(self.static), str(self.static))
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("same binary", completed.stderr)
+
+    def test_missing_binary_is_an_input_error(self) -> None:
+        completed = self.verify(str(self.static), str(self.root / "nope"))
+        self.assertEqual(completed.returncode, 2)
+
+    def test_non_executable_files_never_report_linkage_ok(self) -> None:
+        # Text files are not loadable images. otool tolerates them (empty
+        # dependency list) and ldd errors — either way the guard must fail,
+        # never report a confirmed linkage difference from garbage input.
+        completed = self.verify(str(self.static), str(self.dynamic))
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertTrue(
+            "LINKAGE ERROR" in completed.stderr or "INPUT ERROR" in completed.stderr,
+            completed.stderr,
+        )
+
+    def test_ldd_lines_detect_the_dynamic_link(self) -> None:
+        from verify_ort_linkage import links_onnxruntime
+
+        self.assertTrue(
+            links_onnxruntime(
+                [
+                    "\tlinux-vdso.so.1 (0x00007ffd13c5b000)",
+                    "\tlibonnxruntime.so.1 => /lib/x86_64-linux-gnu/libonnxruntime.so.1 (0x00007f...)",
+                    "\tlibgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007f...)",
+                ]
+            )
+        )
+        self.assertFalse(
+            links_onnxruntime(
+                [
+                    "\tlinux-vdso.so.1 (0x00007ffd13c5b000)",
+                    "\tlibgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007f...)",
+                ]
+            )
+        )
+
+    def test_otool_lines_detect_the_dynamic_link(self) -> None:
+        from verify_ort_linkage import links_onnxruntime
+
+        self.assertTrue(
+            links_onnxruntime(
+                [
+                    "/path/to/zg:",
+                    "\t@rpath/libonnxruntime.1.dylib (compatibility version 1.0.0, current version 1.28.0)",
+                    "\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0)",
+                ]
+            )
+        )
+        self.assertFalse(
+            links_onnxruntime(
+                [
+                    "/path/to/zg:",
+                    "\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0)",
+                ]
+            )
+        )
+
+    def test_matching_is_case_insensitive(self) -> None:
+        from verify_ort_linkage import links_onnxruntime
+
+        self.assertTrue(links_onnxruntime(["\tlibONNXRuntime.so.1 => /lib (0x0)"]))
+
+    def test_inspected_binary_header_cannot_false_positive(self) -> None:
+        # otool's first line names the inspected binary; a binary whose own
+        # path contains "libonnxruntime" must not count as a dependency.
+        from verify_ort_linkage import links_onnxruntime
+
+        self.assertFalse(
+            links_onnxruntime(
+                [
+                    "/tmp/libonnxruntime-check/zg:",
+                    "\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0)",
+                ]
+            )
+        )
+        self.assertTrue(
+            links_onnxruntime(
+                [
+                    "/tmp/libonnxruntime-check/zg:",
+                    "\t@rpath/libonnxruntime.1.dylib (current version 1.28.0)",
+                ]
+            )
+        )
 
 
 if __name__ == "__main__":

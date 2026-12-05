@@ -182,7 +182,10 @@
             "fmt.Errorf"
           ]
         ]
-      }
+      },
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q4",
+      "model_artifacts_sha256": "dc1987ef464a7833b539b99d4973e526d05d8c5463c58127e578ab1051a83304"
     },
     "go-inventory-audit-v1": {
       "role": "holdout",
@@ -347,19 +350,22 @@
           ],
           [["internal/tools/select_asset.go", "authorizeAccess"], "errors.New"]
         ]
-      }
+      },
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q4",
+      "model_artifacts_sha256": "dc1987ef464a7833b539b99d4973e526d05d8c5463c58127e578ab1051a83304"
     }
   },
   "files": {
     "FUSION_RECALL_TRACE_2026-11-23.md": "68d2fad05abd3af3d1dceb9526fc69f8933a8cba2c85d4749d4aae323d444b24",
-    "README.md": "7ae2143130d3944700d19c67a4aa1c10d868f630e5cf73d41ce6895a8f898805",
+    "README.md": "39cdecbde01e79476ece77c741e01fc8d26de21d23c97aca562311e85e3a08a5",
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "f46ecf347698435d27cd076f8e48f3da9e846ebb712c1363f8f9c82c4ffe0393",
-    "build_identity.py": "86afe0e5a11223e5aa5e3bf44c63d4eea03272b48ec464142ead04315f16486d",
-    "check_baselines.py": "e8cfe58aaddb28070a3afe2281f0c14509b705dc2dd2170655619fa5f8853eb5",
-    "check_baselines_multilanguage.py": "c636243a25ea75724593c0bea172feff123c3cc5e66b5fb4a6ce636561baf3c0",
+    "baselines-multilanguage.json": "5dd92ca2085c60f9a1d15472037543e36b66a66c1f3b22ff048dd5cf3db4dbda",
+    "build_identity.py": "ee0e7ec6ff4de1b1b13e6571dde4be336536bcc54f36e2854f6c913c125498c9",
+    "check_baselines.py": "8de0f88f23f06bdd9f8206e61d9dd39dc92dd83daf2a3fb63608455582365916",
+    "check_baselines_multilanguage.py": "1d0e407bca3baced31303a107ae4740b5fb9657193e55466d320999f5a852f03",
     "check_fixture_hashes.py": "ad28dbaf87e4b7cb953e722722759cbb12b0d96b8d08e880e8562a7579f8275f",
     "check_multilanguage_fixtures.py": "0ae9414872f6526b53e4d7010b3e0a957a0089bdefdb0bba0edfe717830c65ab",
     "compare_ranked_sets.py": "f1858c74f39d02e7f16c961c1350172bad9ee950ac45adca5f4184a1d741c69c",
@@ -515,10 +521,10 @@
     "fixtures/typescript-workflow-discovery-v1/truth.json": "fc65b6904a2fc1abbb64c57480a5803febaf5d592a143ba3ef96859f499198cf",
     "replay_fusion.py": "ef00b2abca16b9e9e6db7343d5e86f248c4f8e2d37c069a9c2bbaf6ebbd0c641",
     "replay_normalization.py": "c8cf61bab1426c28b9a036fd21dd5ca8b9d87b5bb80ac383573713ee1c4e753a",
-    "run_qeval.py": "7e735ed09478150efed891dbec6fcdbd56a63c7bd0c3ed75485ebc122dce434f",
-    "run_qeval_multilanguage.py": "4f098cbc805b78698728adb50f17e340761326bcad942d4a10b0252a8f6fa43c",
+    "run_qeval.py": "0f4c410627ae41f991572577760dbde3752af9ed136a34e889537f75e7f02ef1",
+    "run_qeval_multilanguage.py": "c447a3314ce3a437dc46866ca49c4c14b194ada2456aac628c55e127a0fd0a3a",
     "summarize_multilanguage.py": "7ff8707f8ccb02aa6e3d0439e69c75fbcdd262a87e3a25f5a11fad446737f8b3",
-    "test_build_identity.py": "e9542a9f2b9697d8ac8986615cff1c88812c079ad1e0a460fb16d9ca2bdcee50",
+    "test_build_identity.py": "b66d1b7c80deaf650b32cad268382edcaf8f56f9cf8b867edf75f756c7f4b052",
     "test_build_synthetic_qrels.py": "f31beee198751923f9ef52e729730901ff2f925c334352738164419525fbd6a2",
     "test_multilanguage_checks.py": "187ab9469eadea0d1124c93bf7058350a00679a1a6b730c20420a056f97c61b6",
     "test_replay_fusion.py": "f533de2d8c20ab271fec8f7ffae733db392901fdee1d7054f2a6f51f57c15273",
@@ -528,6 +534,7 @@
     "tools/go-graph-truth/go.mod": "7f239967ac7899e29dc8a55b175938c8d383533f7b0d6e26e20e7d58687da170",
     "tools/go-graph-truth/go.sum": "7b37b969e6c069e2f58457fd2a810090582c045224f35294723de6ea5407282f",
     "tools/go-graph-truth/main.go": "234606dd063c73c9a7c688b2c1905067daa3d654660251f205794d41836dd8d2",
-    "trace_route_diff.py": "86145f09ea6e8eb25b9bd4f0ab09784844e97e23795ca5cd35ca9a72b41f2ed4"
+    "trace_route_diff.py": "86145f09ea6e8eb25b9bd4f0ab09784844e97e23795ca5cd35ca9a72b41f2ed4",
+    "verify_ort_linkage.py": "ce203a2c9d430fce97129af5c888d6782181ede683b695362a3a4165fe630055"
   }
 }
