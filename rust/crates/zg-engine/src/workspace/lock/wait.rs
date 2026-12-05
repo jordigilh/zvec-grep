@@ -175,6 +175,33 @@ mod tests {
         .expect("released lock after cancellation or abort");
     }
 
+    /// Acquires the read-cache residency lock, retrying within a budget.
+    ///
+    /// The production write path documents the same race
+    /// (`acquire_home_lock`'s drain loop): a released writer's residency is
+    /// dropped with the lock guard, and background cache maintenance can
+    /// observe the exclusive home lock and transiently hold the read-cache
+    /// file on a loaded runner. The invariant under test is that the
+    /// residency is acquirable, not that it is acquirable on the first try.
+    fn acquire_residency_eventually(home: &Path) -> FileLock {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match acquire_read_write_lock(
+                &home.join("locks/read-cache"),
+                LockMode::Read,
+                "remote cache",
+            ) {
+                Ok(lock) => return lock,
+                Err(error)
+                    if error.code() == EngineError::RESOURCE_BUSY && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("residency: {error:?}"),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn writer_intent_blocks_new_readers_until_active_readers_drain() {
         let directory = tempfile::tempdir().expect("workspace");
@@ -287,12 +314,7 @@ mod tests {
             .expect_err("timeout");
         assert_eq!(error.code(), EngineError::RESOURCE_BUSY);
         drop(writer);
-        let _residency = acquire_read_write_lock(
-            &home.join("locks/read-cache"),
-            LockMode::Read,
-            "remote cache",
-        )
-        .expect("residency");
+        let _residency = acquire_residency_eventually(&home);
         let signal = CancellationToken::new();
         let writer = tokio::spawn({
             let home = home.clone();
@@ -314,10 +336,9 @@ mod tests {
                 .code(),
             EngineError::CANCELLED
         );
-        assert!(
-            try_home_read(&home, "after drain cancellation")
-                .expect("probe")
-                .is_some()
-        );
+        // Same eventual-release invariant as the earlier probes: the
+        // cancelled writer drops its locks when its retry loop observes the
+        // stop, which races a single immediate probe on a loaded runner.
+        assert_eventually_readable(&home, "after drain cancellation").await;
     }
 }

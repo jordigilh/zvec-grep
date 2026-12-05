@@ -10,12 +10,12 @@ use crate::{
         result::{
             ContentRange, ContextContentRole, ContextCoverage, ContextDiagnostics,
             ContextGroupResult, ContextItem, ContextItemKind, ContextItemStatus,
-            ContextQueryGroupMatch, ContextQueryGroupRole, ContextSelectionReason, ContextSource,
-            ContextWorkspaceIndex, EmptyReason, IndexDiagnostics, IndexQueryGroupDiagnostics,
-            IndexRouteDiagnostics, MatchedBy,
+            ContextMergedSymbol, ContextQueryGroupMatch, ContextQueryGroupRole,
+            ContextSelectionReason, ContextSource, ContextWorkspaceIndex, EmptyReason,
+            IndexDiagnostics, IndexQueryGroupDiagnostics, IndexRouteDiagnostics, MatchedBy,
         },
     },
-    domain::{Content, FileRecord, Range, Workspace},
+    domain::{Content, EntityMetadata, FileRecord, Range, Workspace},
     utils::sha256_hex,
 };
 
@@ -303,6 +303,14 @@ fn search_plan_to_context_items(
                 score: Some(hit.score),
                 matched_by: hit.matched_by,
                 metadata: hit.entity.metadata.clone(),
+                merged_symbols: hit
+                    .merged_symbols
+                    .iter()
+                    .map(|member| ContextMergedSymbol {
+                        metadata: EntityMetadata::Code(member.metadata.clone()),
+                        range: member.range.into(),
+                    })
+                    .collect(),
                 entity_id: Some(hit.entity.id.as_str().to_owned()),
                 container: None,
                 trace: hit.trace.clone(),
@@ -333,6 +341,7 @@ fn select_and_rank_context_items(
         {
             merge_query_group_matches(&mut existing.query_groups, &item.query_groups);
             existing.matched_by = merged_matched_by(&existing.query_groups);
+            merge_merged_symbols(&mut existing.merged_symbols, &item.merged_symbols);
         } else {
             deduped.push(item);
         }
@@ -380,6 +389,19 @@ fn select_and_rank_context_items(
         item.rank = index + 1;
     }
     prioritized
+}
+
+/// Unions merged member symbols across query-group duplicates of one
+/// declaration, keeping a member returned by both groups exactly once.
+fn merge_merged_symbols(target: &mut Vec<ContextMergedSymbol>, additional: &[ContextMergedSymbol]) {
+    for member in additional {
+        if !target
+            .iter()
+            .any(|existing| existing.metadata == member.metadata && existing.range == member.range)
+        {
+            target.push(member.clone());
+        }
+    }
 }
 
 fn merge_query_group_matches(
@@ -619,8 +641,9 @@ mod tests {
         ContextOptions,
         options::{ContextRoute, ContextRouteMode},
         result::{
-            ContentRange, ContextContentRole, ContextItem, ContextItemKind, ContextItemStatus,
-            ContextQueryGroupMatch, ContextQueryGroupRole, ContextSelectionReason, MatchedBy,
+            CodeMetadata, ContentRange, ContextContentRole, ContextItem, ContextItemKind,
+            ContextItemStatus, ContextMergedSymbol, ContextQueryGroupMatch, ContextQueryGroupRole,
+            ContextSelectionReason, EntityMetadata, MatchedBy,
         },
     };
 
@@ -699,6 +722,7 @@ mod tests {
             range: Range::Full,
         };
         let mut hit = SearchHit {
+            merged_symbols: Vec::new(),
             entity: Entity {
                 id: entity_id,
                 file_id,
@@ -803,6 +827,7 @@ mod tests {
                 panic!("chunked source")
             };
             let hit = SearchHit {
+                merged_symbols: Vec::new(),
                 entity: Entity {
                     id,
                     file_id,
@@ -886,6 +911,7 @@ mod tests {
         let search = SearchPlanResult {
             routes: Vec::new(),
             hits: vec![SearchHit {
+                merged_symbols: Vec::new(),
                 entity: Entity {
                     id: EntityId::new(source.id, &content, source_range).expect("entity id"),
                     file_id: source.id,
@@ -1025,6 +1051,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cross_group_duplicates_union_their_merged_members() {
+        // The same declaration returned by two query groups, each merging a
+        // different value member plus one shared member: the deduplicated
+        // item keeps every distinct member exactly once.
+        let member = |name: &str, line: usize| ContextMergedSymbol {
+            metadata: EntityMetadata::Code(CodeMetadata {
+                symbol_type: Some(crate::api::context::options::SymbolType::Value),
+                symbol_name: Some(name.to_owned()),
+                scope: Some("Ledger".to_owned()),
+                signature: None,
+                documentation: None,
+            }),
+            range: ContentRange::Text {
+                start_line: line,
+                end_line: line,
+                start_byte_offset: line * 10,
+                end_byte_offset: line * 10 + 5,
+                start_byte_column: 2,
+                end_byte_column: 7,
+            },
+        };
+        let mut first = item("shared", group("Q1", 1, MatchedBy::Fts));
+        first.merged_symbols = vec![member("records", 10), member("entries", 12)];
+        let mut second = item("shared", group("Q2", 1, MatchedBy::Vector));
+        second.merged_symbols = vec![member("entries", 12), member("denied", 14)];
+
+        let selected = select_and_rank_context_items(vec![first, second], &["Q1".to_owned()]);
+
+        assert_eq!(selected.len(), 1);
+        let merged = &selected[0];
+        assert_eq!(merged.query_groups.len(), 2);
+        let names = merged
+            .merged_symbols
+            .iter()
+            .map(|member| {
+                match &member.metadata {
+                    EntityMetadata::Code(code) => code.symbol_name.as_deref(),
+                    EntityMetadata::Markdown(_) => None,
+                }
+                .unwrap_or_default()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["records", "entries", "denied"]);
+    }
+
     fn group(id: &str, rank: usize, matched_by: MatchedBy) -> ContextQueryGroupMatch {
         ContextQueryGroupMatch {
             id: id.to_owned(),
@@ -1065,6 +1137,7 @@ mod tests {
             score: Some(1.0),
             matched_by: query_group.matched_by,
             metadata: None,
+            merged_symbols: Vec::new(),
             entity_id: Some(id.to_owned()),
             container: None,
             trace: None,

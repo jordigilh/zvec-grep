@@ -453,12 +453,28 @@ pub mod result {
         pub score: Option<f64>,
         pub matched_by: MatchedBy,
         pub metadata: Option<EntityMetadata>,
+        /// Value members merged into this item's declaration during hybrid
+        /// result normalization. Each merged member matched inside the
+        /// declaration's span; it is rendered as a sub-hit carrying the
+        /// member's own span so downstream consumers can resolve it to its
+        /// own unit.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub merged_symbols: Vec<ContextMergedSymbol>,
         pub entity_id: Option<String>,
         pub container: Option<ContextContainer>,
         pub trace: Option<SearchHitTrace>,
         pub query_groups: Vec<ContextQueryGroupMatch>,
         pub selection_reason: Option<ContextSelectionReason>,
         pub coverage_group: Option<String>,
+    }
+
+    /// A value member merged into a declaration hit: the member's own symbol
+    /// metadata and source span, so structured consumers can resolve the
+    /// merged member to its own unit.
+    #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+    pub struct ContextMergedSymbol {
+        pub metadata: EntityMetadata,
+        pub range: ContentRange,
     }
 
     #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

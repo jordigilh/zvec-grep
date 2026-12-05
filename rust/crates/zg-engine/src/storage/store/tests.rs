@@ -66,6 +66,34 @@ fn file_at(storage: &IndexStore, path: &str) -> (FileRecord, FixtureEntity) {
 }
 
 #[test]
+fn load_entities_returns_stored_rows_and_tolerates_missing_ids() {
+    // The merge stage reads entity metadata before the result cut; a file
+    // replacement between that read and the result load must simply yield
+    // fewer entities, never an error.
+    let directory = tempfile::tempdir().expect("workspace");
+    let storage = open(directory.path(), false);
+    let (file, entry) = file_at(&storage, "src/ledger.rs");
+    storage
+        .replace_fixture_file(&file, std::slice::from_ref(&entry))
+        .expect("indexed fixture");
+    let missing = EntityId::new(
+        FileId::new(4_194_303),
+        &Content::Text("gone".to_owned()),
+        Range::Full,
+    )
+    .expect("entity id");
+
+    let loaded = storage
+        .load_entities(&[entry.entity.id.clone(), missing.clone()])
+        .expect("entity rows");
+
+    assert_eq!(loaded.len(), 1);
+    let entity = loaded.get(&entry.entity.id).expect("stored entity");
+    assert_eq!(entity.file_id, file.id);
+    assert!(!loaded.contains_key(&missing));
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "Compare FTS and ANN across the same complete metadata fixture"

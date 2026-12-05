@@ -4,7 +4,7 @@
   "provenance": {
     "measured_on": "macOS 27 arm64 (CLT SDK MacOSX27.2, no Xcode.app)",
     "binary_sha256": "57568fb9e44b6d65facb279e63e33957e2ddc9d3aba7bf1379006e8e617db840",
-    "commit": "5eb89ade237cdc6a79e8c729d446c0f39ac5a9f8",
+    "commit": "53cd9eb75848a1e5c9dfb04b8b43a5132a777c7a",
     "branch": "feat/native-macos-distribution",
     "fixture_source": "jordigilh/engram 9032f43 (rust/typescript), 7752ae9 (python), ca6231c (java)",
     "model": "auto (local model chosen from the repository dominant source language)",
@@ -22,6 +22,13 @@
         "label": "ubuntu-24.04-ci-47363647372",
         "binary_sha256": "6ead8311ac9706910170982b6005f4b7379bc8ec104e03932debe6dbf8166104",
         "commit": "c4a35fa909df89b95143b0d437bfe76b96443b29",
+        "model": "auto",
+        "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47482089642-pr124",
+        "binary_sha256": "aa6eb7f2a0d45ad7eb858d5e39fcf6e6be60e80e747dd8ab220d890ac96d8f75",
+        "commit": "53cd9eb758483069535559d0579237de79895eac",
         "model": "auto",
         "device": "cpu"
       }

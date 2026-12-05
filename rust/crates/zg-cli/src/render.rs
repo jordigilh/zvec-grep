@@ -6,7 +6,10 @@ use std::{
 use thiserror::Error;
 use zg_engine::api::context::{
     ContextResult,
-    result::{ContentRange, ContextItem, ContextItemStatus, EntityMetadata, MarkdownMetadata},
+    result::{
+        CodeMetadata, ContentRange, ContextItem, ContextItemStatus, EntityMetadata,
+        MarkdownMetadata,
+    },
 };
 
 const SHORT_DOCUMENTATION_LIMIT: usize = 320;
@@ -133,18 +136,7 @@ fn write_item_preview(
     if let Some(metadata) = &item.metadata {
         match metadata {
             EntityMetadata::Code(code) => {
-                if let Some(name) = code.symbol_name.as_deref() {
-                    write!(writer, "symbol: ")?;
-                    if let Some(symbol_type) = code.symbol_type {
-                        let kind = serde_json::to_value(symbol_type).map_err(io::Error::other)?;
-                        write!(writer, "{} ", kind.as_str().unwrap_or_default())?;
-                    }
-                    write!(writer, "{name}")?;
-                    if let Some(scope) = code.scope.as_deref() {
-                        write!(writer, " scope: {scope}")?;
-                    }
-                    writeln!(writer)?;
-                }
+                write_code_symbol_line(&mut writer, code)?;
                 if let Some(documentation) = code.documentation.as_deref() {
                     write_code_documentation(&mut writer, documentation, options.preview)?;
                 }
@@ -204,6 +196,22 @@ fn write_item_preview(
     }
     if options.preview == PreviewMode::Short && lines.len() > from + max_lines {
         writeln!(writer, "  …")?;
+    }
+    Ok(())
+}
+
+fn write_code_symbol_line(mut writer: impl Write, code: &CodeMetadata) -> io::Result<()> {
+    if let Some(name) = code.symbol_name.as_deref() {
+        write!(writer, "symbol: ")?;
+        if let Some(symbol_type) = code.symbol_type {
+            let kind = serde_json::to_value(symbol_type).map_err(io::Error::other)?;
+            write!(writer, "{} ", kind.as_str().unwrap_or_default())?;
+        }
+        write!(writer, "{name}")?;
+        if let Some(scope) = code.scope.as_deref() {
+            write!(writer, " scope: {scope}")?;
+        }
+        writeln!(writer)?;
     }
     Ok(())
 }
@@ -868,8 +876,8 @@ mod output_tests {
     use crate::{OutputOptions, PreviewMode};
     use zg_engine::api::context::result::CodeMetadata;
     use zg_engine::api::context::result::{
-        ContextContentRole, ContextCoverage, ContextDiagnostics, ContextItemKind, ContextSource,
-        MatchedBy,
+        ContextContentRole, ContextCoverage, ContextDiagnostics, ContextItemKind,
+        ContextMergedSymbol, ContextSource, MatchedBy,
     };
 
     fn indexed_item() -> ContextItem {
@@ -905,6 +913,7 @@ mod output_tests {
             score: Some(0.75),
             matched_by: MatchedBy::Fts,
             metadata: None,
+            merged_symbols: Vec::new(),
             entity_id: None,
             container: None,
             trace: None,
@@ -1032,6 +1041,70 @@ mod output_tests {
         let rendered = String::from_utf8(buffer).expect("UTF-8");
         assert!(rendered.contains("sample.rs:1-20"));
         assert!(!rendered.contains("sample.rs:1-21"));
+    }
+
+    #[test]
+    fn merged_member_symbols_do_not_render_as_text_sub_hits() {
+        // Merged value members stay in the structured result only: rendering
+        // them as text sub-hits inserts extra unit credits into consumers'
+        // line-ordered mappings (the java-inventory lane regression shape).
+        let mut item = indexed_item();
+        item.metadata = Some(EntityMetadata::Code(CodeMetadata {
+            symbol_type: Some(zg_engine::api::context::options::SymbolType::Class),
+            symbol_name: Some("Ledger".into()),
+            scope: None,
+            signature: None,
+            documentation: None,
+        }));
+        item.merged_symbols = vec![ContextMergedSymbol {
+            metadata: EntityMetadata::Code(CodeMetadata {
+                symbol_type: Some(zg_engine::api::context::options::SymbolType::Value),
+                symbol_name: Some("REVIEW_BUDGET".into()),
+                scope: Some("Ledger".into()),
+                signature: None,
+                documentation: None,
+            }),
+            range: ContentRange::Text {
+                start_line: 12,
+                end_line: 12,
+                start_byte_offset: 300,
+                end_byte_offset: 340,
+                start_byte_column: 2,
+                end_byte_column: 42,
+            },
+        }];
+        let result = ContextResult {
+            query: "needle".into(),
+            freshness: None,
+            background_refresh: None,
+            root: std::env::temp_dir(),
+            source: ContextSource::Index,
+            coverage: ContextCoverage::RankedSample,
+            workspace_index: None,
+            group_results: vec![],
+            diagnostics: ContextDiagnostics::default(),
+            items: vec![item],
+        };
+        let mut buffer = Vec::new();
+        write_context_with_options(&mut buffer, &result, OutputOptions::default(), false)
+            .expect("render merged member");
+        let rendered = String::from_utf8(buffer).expect("render merged member");
+        // Exactly one header and one symbol line: the declaration's own.
+        assert_eq!(
+            rendered
+                .lines()
+                .filter(|line| line.starts_with('#'))
+                .count(),
+            1
+        );
+        assert_eq!(
+            rendered
+                .lines()
+                .filter(|line| line.starts_with("symbol:"))
+                .count(),
+            1
+        );
+        assert!(rendered.contains("symbol: class Ledger"));
     }
 
     #[test]
