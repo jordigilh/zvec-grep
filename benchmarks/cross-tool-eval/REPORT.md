@@ -24,24 +24,55 @@ below 1.0 by convention.
 | Category | Queries | ast-grep SetP | ast-grep SetR | zvec best-of-configs P@10 | zvec best-of-configs R@10 | zvec best-of-configs MRR | zvec best-of-configs nDCG@10 |
 |---|---|---|---|---|---|---|---|
 | (a) exact-text/regex | 40 | 0.896 | 0.988 | — | 0.988* | — | — |
-| (b) structural | 50 | **0.987** | 0.786 | 0.246 | 0.737 | 0.850 | 0.660 |
-| (c) semantic | 80 | lane gap | lane gap | 0.244 | 0.626 | 0.708 | 0.541 |
+| (b) structural | 50 | **0.987** | 0.786 | 0.260 | 0.770 | 0.850 | 0.676 |
+| (c) semantic | 80 | lane gap | lane gap | 0.263 | 0.674 | 0.708 | 0.563 |
 
 Per-config zvec detail (macro-averages):
 
 | Category | Config | P@10 | R@10 | MRR | nDCG@10 |
 |---|---|---|---|---|---|
 | (a) | all three | — | — | — | — |
-| (b) | default (gte-modernbert) | 0.18 | 0.526 | 0.593 | 0.466 |
-| (b) | model2vec (potion-code) | **0.246** | **0.737** | **0.850** | **0.660** |
-| (b) | best-per-language (per-lang transformers) | 0.202 | 0.587 | 0.658 | 0.517 |
-| (c) | default | 0.244 | 0.626 | **0.708** | **0.541** |
-| (c) | model2vec | 0.231 | 0.581 | 0.589 | 0.484 |
-| (c) | best-per-language (per-lang transformers) | 0.241 | **0.629** | 0.685 | 0.541 |
+| (b) | default (gte-modernbert) | 0.198 | 0.583 | 0.595 | 0.489 |
+| (b) | model2vec (potion-code) | **0.260** | **0.770** | **0.850** | **0.676** |
+| (b) | best-per-language (per-lang transformers) | 0.218 | 0.638 | 0.659 | 0.537 |
+| (c) | default | 0.263 | 0.674 | **0.708** | **0.563** |
+| (c) | model2vec | 0.246 | 0.620 | 0.589 | 0.502 |
+| (c) | best-per-language (per-lang transformers) | 0.253 | **0.655** | 0.685 | 0.553 |
 
 Category (a) zvec numbers are identical across model configs because the
 exact/regex lane runs through managed ripgrep and never invokes the
 embedding model.
+
+## Sibling expansion (issue #118, PR #126) — before/after
+
+Post-ranking sibling expansion (confident-anchor gate, symbol-type
+sibling relation, both-leg promotee bars, evidence-based displacement
+guard) merged at `d38bcea` was re-evaluated on this lane (old
+`6952818`, new `d38bcea`, both reference-platform direct mode;
+category (a) rows are byte-identical — single-answer queries
+untouched, as verified independently on the multilanguage lanes):
+
+| Category | Config | R@10 before | R@10 after | nDCG@10 before | nDCG@10 after |
+|---|---|---|---|---|---|
+| (b) structural | model2vec (potion) | 0.737 | **0.770** | 0.660 | **0.676** |
+| (b) structural | default | 0.526 | **0.583** | 0.466 | **0.489** |
+| (b) structural | best-per-language | 0.587 | **0.638** | 0.517 | **0.537** |
+| (c) semantic | model2vec | 0.581 | **0.620** | 0.484 | **0.502** |
+| (c) semantic | default | 0.626 | **0.674** | 0.541 | **0.563** |
+| (c) semantic | best-per-language | 0.629 | **0.655** | 0.541 | **0.553** |
+
+Per-query (model2vec, structural): 7 wins / 1 loss / 42 unchanged on
+R@10; set recall unchanged on all 50. The one loss
+(java-inventory-audit `state-from-context`: R@10 1.0 → 0.5) is a
+graded unit displaced from the top-10 by a promoted sibling while
+remaining in the result set (set recall 1.0 preserved) — the
+displacement guard's bounded trade, not an unguarded regression. The
+cross-tool idiom query set shows a wider win/loss spread than the
+multilanguage-lane verification (9W/0L at limit 45, 3W/0L at limit 10)
+because these 50 structural queries are different (idiom-shaped,
+pooled-universe scoring at the exhaustive limit); the aggregate deltas
+reconcile (+0.033 R@10 here vs +0.017/+0.053 there, same direction,
+semantic +0.039 vs +0.044).
 
 ## Findings
 
@@ -56,8 +87,8 @@ embedding model.
    (innermost-span mapping credits the method, not the declaring type).
    zvec's structural numbers depend heavily on the embedding model: the
    code-domain Model2Vec potion beats BOTH the general-purpose default
-   (MRR 0.850 vs 0.589) AND the dedicated per-language transformers from
-   the #66 sweep routing (MRR 0.658) on structural natural-language
+   (MRR 0.850 vs 0.595) AND the dedicated per-language transformers from
+   the #66 sweep routing (MRR 0.659) on structural natural-language
    queries — confirmed with the corrected per-language configurations
    (e5-small/jina-code/qwen3/gte-modernbert, verified in provenance).
 3. **Semantic (c): zvec-only.** ast-grep cannot express natural-language
