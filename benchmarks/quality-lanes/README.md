@@ -3,13 +3,17 @@
 Retrieval-quality and graph-quality regression gates for the fork. Implements
 [jordigilh/zvec-grep#49](https://github.com/jordigilh/zvec-grep/issues/49).
 
-Three lanes run on every PR whose diff touches their trigger paths (see
+For evaluating zvec-grep against another tool (ast-grep, rgctl, CocoIndex, …),
+follow the [cross-tool evaluation standard](./CROSS_TOOL_EVALUATION.md).
+
+Four lanes run on every PR whose diff touches their trigger paths (see
 [`.github/workflows/quality-lanes.yml`](../../.github/workflows/quality-lanes.yml)):
 
 | Lane | Gates | Trigger paths (in addition to `benchmarks/quality-lanes/**`) |
 |---|---|---|
 | `retrieval-quality` | hybrid semantic-search retrieval metrics vs adjudicated qrels (Go; nDCG within cross-platform tolerance) | `rust/crates/zg-engine/**`, `src/engine/**`, `src/index.ts`, `src/index-progress.ts`, `rust/Cargo.lock`, `rust/rust-toolchain.toml` |
 | `retrieval-quality-multilanguage` | same metrics for Go, Python, Rust and TypeScript, equal-or-better per language and metric vs `baselines-multilanguage.json` | same as `retrieval-quality` |
+| `cross-tool-eval` | zvec-grep vs ast-grep evaluation (issue #116): rebuild + frozen-index passes, drift-checked, report-only | the zg build closure, `benchmarks/cross-tool-eval/**` |
 | `graph-quality` | native codegraph call-edge quality vs compiler truth | `rust/crates/zg-codegraph/**`, `rust/crates/zg-graph-projection/**`, `rust/Cargo.lock`, `rust/rust-toolchain.toml` |
 
 Beyond PR gating, the workflow also runs on **pushes to `main`** — this

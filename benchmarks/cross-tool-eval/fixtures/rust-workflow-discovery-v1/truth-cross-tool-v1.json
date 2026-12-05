@@ -1,0 +1,268 @@
+{
+  "schema_version": 1,
+  "suite_id": "cross-tool-rust-workflow-discovery",
+  "fixture_id": "rust-workflow-discovery-v1",
+  "judgment_status": "adjudicated",
+  "description": "Cross-tool query suite (categories a and b) for the Rust workflow-discovery fixture. Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here. Grading criterion (uniform, text-containment): 3 = declaration/core defining occurrence, 2 = same-file defining usage, 1 = qualifier-only or incidental occurrence.",
+  "queries": [
+    {
+      "id": "guarded-shared-state-mutation",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Impl methods that take &mut self and mutate the shared discovery state (the mutex-guarded-mutation analog in Go).",
+      "query": "impl methods that take a mutable self reference and mutate shared state",
+      "judgments": [
+        {
+          "unit_id": "src/discovery/state.rs::WorkflowState.add",
+          "grade": 3,
+          "rationale": "Takes &mut self and guards the shared set insertion: self.ids.extend(workflow_ids.iter().filter(|id| !id.is_empty()).cloned()) — empty ids are filtered before insertion."
+        },
+        {
+          "unit_id": "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+          "grade": 3,
+          "rationale": "Takes &mut self and writes the shared state field: self.workflow_state = Some(state)."
+        },
+        {
+          "unit_id": "src/discovery/state.rs::WorkflowState",
+          "grade": 2,
+          "rationale": "Declares the ids: HashSet<String> field the guarded insertion mutates."
+        },
+        {
+          "unit_id": "src/selection/validator.rs::WorkflowValidator",
+          "grade": 2,
+          "rationale": "Declares the workflow_state: Option<WorkflowState> field the mutator writes."
+        },
+        {
+          "unit_id": "src/tools/workflows.rs::list_workflows",
+          "grade": 1,
+          "rationale": "Free function forwarding its state: &mut WorkflowState to record_discovered_workflows without mutating state itself (workflows.rs:16-24); not an impl &mut self method. Adjacent exerciser of the guarded-mutation pattern, graded 1 per the adjudicated per-query rule."
+        },
+        {
+          "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
+          "grade": 1,
+          "rationale": "Free function delegating the mutation to state.add (workflows.rs:26-28); one-hop caller, not an impl &mut self method. Adjacent exerciser, graded 1 per the adjudicated per-query rule."
+        }
+      ]
+    },
+    {
+      "id": "context-state-extraction",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that read the workflow state back from a context-like map with a default fallback (the context.Value analog in Go).",
+      "query": "functions that read the workflow state out of a context map",
+      "judgments": [
+        {
+          "unit_id": "src/discovery/state.rs::state_from_context",
+          "grade": 3,
+          "rationale": "Reads the state via context.get(\"workflow_state\").cloned().unwrap_or_default()."
+        },
+        {
+          "unit_id": "src/discovery/state.rs::WorkflowState",
+          "grade": 2,
+          "rationale": "Declares the central type of the query: the WorkflowState stored as the context map's value type and returned by the extraction (state.rs:4-6, 19-21). Declaration-level relation to the query's central type grades 2 (adjudicated, R2)."
+        }
+      ]
+    },
+    {
+      "id": "error-returning-constructors",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions returning Result that construct a new error value on failure (Err(...), ok_or, or Err(format!(...))).",
+      "query": "functions that return a newly created error",
+      "judgments": [
+        {
+          "unit_id": "src/tools/workflows.rs::authorize_selection_driver",
+          "grade": 3,
+          "rationale": "Returns Err(\"workflow was not returned by discovery\") when the discovery check fails."
+        },
+        {
+          "unit_id": "src/tools/workflows.rs::handle_select_workflow",
+          "grade": 3,
+          "rationale": "Constructs an error via .ok_or(\"unknown workflow\")? on the catalog lookup and propagates it."
+        },
+        {
+          "unit_id": "src/execution/runner.rs::validate_workflow_parameters",
+          "grade": 3,
+          "rationale": "Returns Err(format!(\"invalid workflow parameters: missing={missing:?}, unknown={unknown:?}\")) on rejection."
+        },
+        {
+          "unit_id": "src/selection/validator.rs::WorkflowValidator.validate",
+          "grade": 3,
+          "rationale": "Returns Err(ValidationError { workflow_id: workflow_id.to_owned() }) on rejection."
+        },
+        {
+          "unit_id": "src/selection/validator.rs::ValidationError",
+          "grade": 2,
+          "rationale": "Declares the exception type newly constructed on failure by WorkflowValidator.validate: Err(ValidationError { workflow_id: ... }) (validator.rs:4-6, 37-39). Declaration-level relation to the constructed error type grades 2 (adjudicated, R2)."
+        },
+        {
+          "unit_id": "src/selection/retry.rs::self_correct_selection",
+          "grade": 1,
+          "rationale": "Propagates the validator's error via ? but constructs no new error (retry.rs:18). Propagation only, graded 1 per the adjudicated per-query rule."
+        },
+        {
+          "unit_id": "src/selection/retry.rs::select_with_retry",
+          "grade": 1,
+          "rationale": "Constructs no new error and does not propagate directly: delegates the Err arm to self_correct_selection (retry.rs:8-11). Propagation/delegation only, graded 1 per the adjudicated per-query rule."
+        }
+      ]
+    },
+    {
+      "id": "iterator-filter-collect",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Iterator chains that filter elements and collect the survivors (the stream-filter-toList analog in Java).",
+      "query": "iterator pipelines that filter and collect",
+      "judgments": [
+        {
+          "unit_id": "src/discovery/catalog.rs::WorkflowCatalog.list_workflows",
+          "grade": 3,
+          "rationale": "self.workflows.values().filter(|workflow| ...).cloned().collect() — filters by label match."
+        },
+        {
+          "unit_id": "src/discovery/filters.rs::apply_label_filters",
+          "grade": 3,
+          "rationale": "workflows.into_iter().filter(|workflow| ...).collect() — nested filter over non-empty label pairs."
+        },
+        {
+          "unit_id": "src/execution/runner.rs::validate_workflow_parameters",
+          "grade": 3,
+          "rationale": "Two filter-then-collect chains: required.iter().filter(...).cloned().collect::<Vec<_>>() and supplied.keys().filter(...).cloned().collect::<Vec<_>>()."
+        },
+        {
+          "unit_id": "src/discovery/state.rs::WorkflowState.add",
+          "grade": 2,
+          "rationale": "Filter chain consumed by extend instead of collect: workflow_ids.iter().filter(|id| !id.is_empty()).cloned() inside self.ids.extend(...) (state.rs:10-11). Satisfies the filter-and-materialize intent in substance, but is the extend analog, not a literal collect, and is one of four symmetric sites with no sole-site justification; graded 2 (adjudicated, R4)."
+        }
+      ]
+    },
+    {
+      "id": "slice-recorder-signature",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions accepting a slice of workflow ID strings used to record many IDs at once (the variadic-recorder analog in Go).",
+      "query": "functions that accept a slice of workflow id strings to record",
+      "judgments": [
+        {
+          "unit_id": "src/discovery/state.rs::WorkflowState.add",
+          "grade": 2,
+          "rationale": "Accepts workflow_ids: &[String] and records them into the state set (state.rs:9-11). Full intent match but one of two symmetric recorder sites; no sole-site or declaration-level justification for 3; graded 2 (adjudicated, R4)."
+        },
+        {
+          "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
+          "grade": 2,
+          "rationale": "Accepts workflow_ids: &[String] and forwards them to state.add (workflows.rs:26-28). One of two symmetric slice-accepting recorder sites; policy reserves 3 for declaration-level or sole-site justification; graded 2 (adjudicated, R4; both graders had awarded 3)."
+        }
+      ]
+    },
+    {
+      "id": "exact-state-type-name",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Locate the shared discovery-state type by its exact name.",
+      "query": "WorkflowState",
+      "judgments": [
+        {
+          "unit_id": "src/discovery/state.rs::WorkflowState",
+          "grade": 3,
+          "rationale": "The struct declaration (pub struct WorkflowState) and its impl block."
+        },
+        {
+          "unit_id": "src/discovery/state.rs::state_from_context",
+          "grade": 2,
+          "rationale": "Constructor-adjacent accessor returning the type; the name appears in the signature HashMap<String, WorkflowState> -> WorkflowState."
+        },
+        {
+          "unit_id": "src/selection/validator.rs::WorkflowValidator",
+          "grade": 2,
+          "rationale": "Uses WorkflowState in type position within its own span: workflow_state: Option<WorkflowState> (validator.rs:10). Type-position usage, not qualifier-only; graded 2 (adjudicated)."
+        },
+        {
+          "unit_id": "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+          "grade": 2,
+          "rationale": "Accepts the type as a parameter in type position — state: WorkflowState — and stores it (validator.rs:21-23). Type-position usage, not qualifier-only; graded 2 (adjudicated)."
+        },
+        {
+          "unit_id": "src/tools/workflows.rs::list_workflows",
+          "grade": 2,
+          "rationale": "Accepts the type as a parameter in type position — state: &mut WorkflowState (workflows.rs:16). Type-position usage, not qualifier-only; graded 2 (adjudicated)."
+        },
+        {
+          "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
+          "grade": 2,
+          "rationale": "Accepts the type as a parameter in type position — state: &mut WorkflowState (workflows.rs:26). Type-position usage, not qualifier-only; graded 2 (adjudicated)."
+        }
+      ]
+    },
+    {
+      "id": "regex-invalid-parameters-error",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the error message emitted when workflow parameters are missing or unknown.",
+      "query": "workflow parameters",
+      "judgments": [
+        {
+          "unit_id": "src/execution/runner.rs::validate_workflow_parameters",
+          "grade": 3,
+          "rationale": "Only unit whose source contains the message text: \"invalid workflow parameters: missing={missing:?}, unknown={unknown:?}\"."
+        }
+      ]
+    },
+    {
+      "id": "exact-recommended-source-tag",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find where the recommended-path parameter source tag is assigned.",
+      "query": "\"recommended\"",
+      "judgments": [
+        {
+          "unit_id": "src/tools/workflows.rs::lookup_discovered_parameters",
+          "grade": 3,
+          "rationale": "Only unit containing the quoted literal: let source = if workflow_id == result.recommended { \"recommended\" } else { \"alternative\" }."
+        }
+      ]
+    },
+    {
+      "id": "regex-context-key",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the context key string and the like-named validator state field and its users.",
+      "query": "workflow_state",
+      "judgments": [
+        {
+          "unit_id": "src/discovery/state.rs::state_from_context",
+          "grade": 3,
+          "rationale": "Reads the context via its key: context.get(\"workflow_state\")."
+        },
+        {
+          "unit_id": "src/selection/validator.rs::WorkflowValidator",
+          "grade": 3,
+          "rationale": "Declares the workflow_state: Option<WorkflowState> field."
+        },
+        {
+          "unit_id": "src/selection/validator.rs::WorkflowValidator.new",
+          "grade": 2,
+          "rationale": "Writes the field at construction: workflow_state: None (validator.rs:17). A field write in the unit's own span, symmetric with the setter write graded 2; graded 2 per the adjudicated per-query rule."
+        },
+        {
+          "unit_id": "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+          "grade": 2,
+          "rationale": "Writes the field: self.workflow_state = Some(state); the name also appears in the method name."
+        },
+        {
+          "unit_id": "src/selection/validator.rs::WorkflowValidator.is_allowed",
+          "grade": 2,
+          "rationale": "Reads the field: self.workflow_state.as_ref().is_none_or(|state| state.contains(workflow_id))."
+        }
+      ]
+    }
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "threshold_agreement": 67.6,
+    "exact_agreement": 90.3,
+    "quadratic_weighted_kappa": 0.884,
+    "reconciled_disagreements": 11,
+    "reconciliation_file": "blind/reconciliations.json"
+  }
+}

@@ -1,0 +1,65 @@
+name: zg-linux-build
+
+# Builds the release zg binary for linux/amd64 at a given ref and uploads
+# it as an artifact. Used to produce pinned-source linux builds for hosts
+# that cannot build zg themselves (helios08 is blocked by the ort-sys
+# prebuilt CDN) — see issue #116 M4.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "git ref (SHA or branch) to build"
+        required: true
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+        working-directory: rust
+
+      - name: Rust cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: ${{ runner.os }}-${{ runner.arch }}-zg-linux-build-v1-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-zg-linux-build-v1-
+
+      - name: Build zg
+        run: cargo build --release --locked -p zg
+        working-directory: rust
+
+      - name: Resolve build SHA
+        id: resolve
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Record provenance
+        run: |
+          cd rust
+          echo "ref: $(git rev-parse HEAD)" > target/release/zg-build-provenance.txt
+          sha256sum target/release/zg >> target/release/zg-build-provenance.txt
+          rustc --version >> target/release/zg-build-provenance.txt
+          cat target/release/zg-build-provenance.txt
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: zg-linux-${{ steps.resolve.outputs.sha }}
+          path: |
+            rust/target/release/zg
+            rust/target/release/zg-build-provenance.txt
