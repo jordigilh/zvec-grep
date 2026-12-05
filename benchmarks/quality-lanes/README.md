@@ -274,10 +274,17 @@ A manual two-linkage run mirrors the CI job:
 # Build A (crate-static ORT)
 cargo build --manifest-path rust/Cargo.toml --release --locked -p zg
 
-# Build B (dynamic ORT): stage the wheel's library under a plain name
+# Build B (dynamic ORT): stage the wheel's library under the plain name
 python3 -m venv /tmp/ortvenv && /tmp/ortvenv/bin/pip install onnxruntime==1.28.0
 mkdir /tmp/ortlib
-ln -sf /tmp/ortvenv/lib/python3.12/site-packages/onnxruntime/capi/libonnxruntime.* /tmp/ortlib/
+CAPI=$(/tmp/ortvenv/bin/python -c \
+  'import onnxruntime, pathlib; print(pathlib.Path(onnxruntime.__file__).parent / "capi")')
+# Linux: the wheel ships libonnxruntime.so.1.28.0
+ln -sf "$CAPI"/libonnxruntime.so.* /tmp/ortlib/libonnxruntime.so
+ln -sf "$CAPI"/libonnxruntime.so.* /tmp/ortlib/libonnxruntime.so.1
+# macOS: the wheel ships libonnxruntime.1.28.0.dylib — stage instead
+#   ln -sf "$CAPI"/libonnxruntime.1.28.0.dylib /tmp/ortlib/libonnxruntime.dylib
+#   ln -sf "$CAPI"/libonnxruntime.1.28.0.dylib /tmp/ortlib/libonnxruntime.1.dylib
 ORT_LIB_PATH=/tmp/ortlib ORT_PREFER_DYNAMIC_LINK=1 \
   CARGO_TARGET_DIR=target-parity-dynamic \
   cargo build --manifest-path rust/Cargo.toml --release --locked -p zg

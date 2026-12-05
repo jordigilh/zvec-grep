@@ -358,12 +358,12 @@
   },
   "files": {
     "FUSION_RECALL_TRACE_2026-11-23.md": "68d2fad05abd3af3d1dceb9526fc69f8933a8cba2c85d4749d4aae323d444b24",
-    "README.md": "83f12108b22d0a48ae547c1a7b2518d8ab516cde3ad2c10181d033662c1c263c",
+    "README.md": "39cdecbde01e79476ece77c741e01fc8d26de21d23c97aca562311e85e3a08a5",
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
     "baselines-multilanguage.json": "5dd92ca2085c60f9a1d15472037543e36b66a66c1f3b22ff048dd5cf3db4dbda",
-    "build_identity.py": "80743275b4331e3b8673068f9af3f7ad3beabceb37a80781f00a295453c3df1a",
+    "build_identity.py": "ee0e7ec6ff4de1b1b13e6571dde4be336536bcc54f36e2854f6c913c125498c9",
     "check_baselines.py": "8de0f88f23f06bdd9f8206e61d9dd39dc92dd83daf2a3fb63608455582365916",
     "check_baselines_multilanguage.py": "1d0e407bca3baced31303a107ae4740b5fb9657193e55466d320999f5a852f03",
     "check_fixture_hashes.py": "ad28dbaf87e4b7cb953e722722759cbb12b0d96b8d08e880e8562a7579f8275f",
@@ -524,7 +524,7 @@
     "run_qeval.py": "0f4c410627ae41f991572577760dbde3752af9ed136a34e889537f75e7f02ef1",
     "run_qeval_multilanguage.py": "c447a3314ce3a437dc46866ca49c4c14b194ada2456aac628c55e127a0fd0a3a",
     "summarize_multilanguage.py": "7ff8707f8ccb02aa6e3d0439e69c75fbcdd262a87e3a25f5a11fad446737f8b3",
-    "test_build_identity.py": "94d18c93aa08b69a8a1c73d5c2ccdec6ae2cbf2ed2fec4756a58d43888b70979",
+    "test_build_identity.py": "b66d1b7c80deaf650b32cad268382edcaf8f56f9cf8b867edf75f756c7f4b052",
     "test_build_synthetic_qrels.py": "f31beee198751923f9ef52e729730901ff2f925c334352738164419525fbd6a2",
     "test_multilanguage_checks.py": "187ab9469eadea0d1124c93bf7058350a00679a1a6b730c20420a056f97c61b6",
     "test_replay_fusion.py": "f533de2d8c20ab271fec8f7ffae733db392901fdee1d7054f2a6f51f57c15273",
@@ -535,6 +535,6 @@
     "tools/go-graph-truth/go.sum": "7b37b969e6c069e2f58457fd2a810090582c045224f35294723de6ea5407282f",
     "tools/go-graph-truth/main.go": "234606dd063c73c9a7c688b2c1905067daa3d654660251f205794d41836dd8d2",
     "trace_route_diff.py": "86145f09ea6e8eb25b9bd4f0ab09784844e97e23795ca5cd35ca9a72b41f2ed4",
-    "verify_ort_linkage.py": "8fbf1318e9b3c697994b60ead6061db879e5c5c4c122928a9d3ad0bef8f231ec"
+    "verify_ort_linkage.py": "ce203a2c9d430fce97129af5c888d6782181ede683b695362a3a4165fe630055"
   }
 }

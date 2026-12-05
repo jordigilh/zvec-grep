@@ -57,12 +57,22 @@ def dynamic_dependencies(binary: Path) -> list[str]:
 def links_onnxruntime(dependency_lines: list[str]) -> bool:
     """True when the dependency list names an onnxruntime shared library.
 
-    ldd prints ``libonnxruntime.so.1 => ...``; otool prints an install-name
-    line like ``@rpath/libonnxruntime.1.dylib`` (its first line names the
-    binary itself and never matches). Matching the library name, not the
-    full path, keeps both formats one rule.
+    ldd prints ``libonnxruntime.so.1 => ...``; otool prints install-name
+    lines like ``@rpath/libonnxruntime.1.dylib`` and its first line names
+    the inspected binary itself (ending in ``:``). The match is on the
+    dependency's **basename** — the first whitespace-delimited token of a
+    non-header line — so a binary whose own path contains
+    ``libonnxruntime`` cannot false-positive via the header, and both
+    tool formats share one rule.
     """
-    return any("libonnxruntime" in line.lower() for line in dependency_lines)
+    for line in dependency_lines:
+        stripped = line.strip()
+        if not stripped or stripped.endswith(":"):
+            continue  # empty or the inspected-binary header
+        token = stripped.split()[0]
+        if "libonnxruntime" in Path(token).name.lower():
+            return True
+    return False
 
 
 def main() -> int:

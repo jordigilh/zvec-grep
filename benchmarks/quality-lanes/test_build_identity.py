@@ -630,6 +630,17 @@ class ModelCacheIdentityTest(unittest.TestCase):
             [a["path"] for a in identity["model_artifacts"]], ["rev/config.json"]
         )
 
+    def test_files_under_dot_directories_are_not_hashed(self) -> None:
+        # Auxiliary state can sit in a dot-prefixed directory anywhere
+        # beneath the model root; only the basename filter would miss it.
+        self.write("Alibaba-NLP/gte-modernbert-base/rev/onnx/model_q4.onnx", b"m")
+        self.write("Alibaba-NLP/gte-modernbert-base/rev/.staging/model.onnx", b"s")
+        identity = model_cache_identity(self.cache, "local/gte-modernbert-base")
+        self.assertEqual(
+            [a["path"] for a in identity["model_artifacts"]],
+            ["rev/onnx/model_q4.onnx"],
+        )
+
     def test_broken_symlink_matching_the_name_is_a_visible_miss(self) -> None:
         # A dangling symlink whose name matches the bare model name must be
         # a provenance miss, not an unhandled FileNotFoundError in the runner.
@@ -992,6 +1003,28 @@ class VerifyOrtLinkageTest(GateCase):
         from verify_ort_linkage import links_onnxruntime
 
         self.assertTrue(links_onnxruntime(["\tlibONNXRuntime.so.1 => /lib (0x0)"]))
+
+    def test_inspected_binary_header_cannot_false_positive(self) -> None:
+        # otool's first line names the inspected binary; a binary whose own
+        # path contains "libonnxruntime" must not count as a dependency.
+        from verify_ort_linkage import links_onnxruntime
+
+        self.assertFalse(
+            links_onnxruntime(
+                [
+                    "/tmp/libonnxruntime-check/zg:",
+                    "\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0)",
+                ]
+            )
+        )
+        self.assertTrue(
+            links_onnxruntime(
+                [
+                    "/tmp/libonnxruntime-check/zg:",
+                    "\t@rpath/libonnxruntime.1.dylib (current version 1.28.0)",
+                ]
+            )
+        )
 
 
 if __name__ == "__main__":

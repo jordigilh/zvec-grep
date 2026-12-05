@@ -278,10 +278,15 @@ def model_cache_identity(cache_dir, resolved_model: str | None) -> dict:
 
     root = cache / candidates[0][0]
     if candidates[0][1] == "dir":
-        files = sorted(
-            path for path in root.rglob("*")
-            if path.is_file() and not path.name.startswith(".")
-        )
+        # Files beneath a dot-prefixed directory component are auxiliary
+        # state (lock staging, markers), wherever they sit — exclude any
+        # relative path with a dot-prefixed part, not just the basename.
+        def visible(path: Path) -> bool:
+            return path.is_file() and not any(
+                part.startswith(".") for part in path.relative_to(root).parts
+            )
+
+        files = sorted(path for path in root.rglob("*") if visible(path))
         artifacts = [
             {
                 "path": str(path.relative_to(root)),
