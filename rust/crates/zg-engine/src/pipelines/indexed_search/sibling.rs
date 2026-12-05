@@ -1089,9 +1089,10 @@ mod tests {
             entities.push(stored(&name, Some(SymbolType::Class)));
             fused.push(class_candidate(&name, rank));
         }
-        // Rank 9: a droppable class; rank 10: a sibling-material function.
+        // Rank 9: a droppable class (deep lexical leg, so the evidence bars
+        // alone do not protect it); rank 10: a sibling-material function.
         entities.push(stored("class9", Some(SymbolType::Class)));
-        fused.push(class_candidate("class9", 9));
+        fused.push(weak_lexical_class("class9", 9));
         let strong = candidate("strong_head_tail", 10, 10, 10);
         let strong_id = strong.id.clone();
         entities.push(stored("strong_head_tail", Some(SymbolType::Function)));
