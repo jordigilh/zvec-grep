@@ -24,6 +24,20 @@
         "commit": "c4a35fa909df89b95143b0d437bfe76b96443b29",
         "model": "auto",
         "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47440529328",
+        "binary_sha256": "834acb71270c24b3eb85e01ace5e798b90a4131d048ab7b92a5b17ca24c59927",
+        "commit": "be36bcfd2cd78fa80223a24bdad952e7c9139cca",
+        "model": "auto",
+        "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47467789353",
+        "binary_sha256": "8c2834cec1328a4086e76af788a6b3d8406ee185c6d1466ff2989867f91b89ca",
+        "commit": "9ff8a1f35b8270644b5475ecf563e29b53f58a4f",
+        "model": "auto",
+        "device": "cpu"
       }
     ],
     "identity_note": "Issue #127: the floors above are only evidence for runs from a binary whose sha256 is listed in binary_identities. The gate fails with BUILD IDENTITY MISMATCH (exit 3) for any other artifact and skips the metric comparison, so the 2e-3 nDCG tolerance can never absorb an artifact swap. Add a new identity only in a reviewed re-baseline change that also re-measures any drifted floor.",
