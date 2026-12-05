@@ -16,6 +16,20 @@
         "commit": "53cd9eb758483069535559d0579237de79895eac",
         "model": "auto",
         "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47440529328",
+        "binary_sha256": "834acb71270c24b3eb85e01ace5e798b90a4131d048ab7b92a5b17ca24c59927",
+        "commit": "be36bcfd2cd78fa80223a24bdad952e7c9139cca",
+        "model": "auto",
+        "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47467789353",
+        "binary_sha256": "8c2834cec1328a4086e76af788a6b3d8406ee185c6d1466ff2989867f91b89ca",
+        "commit": "9ff8a1f35b8270644b5475ecf563e29b53f58a4f",
+        "model": "auto",
+        "device": "cpu"
       }
     ],
     "identity_note": "Issue #127: the retrieval floors below are only evidence for runs from a binary whose sha256 is listed in binary_identities; the gate exits 3 with BUILD IDENTITY MISMATCH for any other artifact and skips the metric comparison. The pinned identity is the ubuntu-24.04 CI binary of run 47363647372 (the build-identity change's own pipeline run), which reproduced the go-workflow-discovery-v1 floors exactly; the macOS artifact that originally measured the floors is named in historical_floor_source below and cannot be hash-pinned. An entry is added only for a binary whose full run against these floors has been reviewed.",
@@ -369,7 +383,7 @@
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "ead1a5e068e54ce123b00b8613b6cf3a4ba5cccbb3ff36daaf0577963f49ecb5",
+    "baselines-multilanguage.json": "a9a9c32367e84b03eb92e4d19d3d829ee114b3b0cd6aaff266a49ae97ec6f305",
     "build_identity.py": "ee0e7ec6ff4de1b1b13e6571dde4be336536bcc54f36e2854f6c913c125498c9",
     "check_baselines.py": "8de0f88f23f06bdd9f8206e61d9dd39dc92dd83daf2a3fb63608455582365916",
     "check_baselines_multilanguage.py": "1d0e407bca3baced31303a107ae4740b5fb9657193e55466d320999f5a852f03",
