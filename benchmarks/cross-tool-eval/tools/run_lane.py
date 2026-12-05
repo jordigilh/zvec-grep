@@ -88,6 +88,218 @@ def drift_check(path: Path, committed_root: Path, failures: list):
         failures.append(f"out/{path.name}: drift vs committed (excluding provenance.host)")
 
 
+# --------------------------------------------------------------------------
+# CI drift scope
+#
+# The committed out/ baselines are reference-platform (macos-arm64)
+# artifacts. CI runners re-embed every collection, and cross-platform
+# inference differences make some fields unstable there (measured
+# ubuntu-vs-reference, PR #121): candidate order everywhere (near-tie
+# permutations with identical rounded metrics), and best-per-language
+# rank metrics (per-language transformer models; single-query MRR flips
+# up to 0.875, per-fixture summary deltas up to 0.175, rollup up to
+# 0.027). Everything else — ast-grep rows, default/model2vec metrics,
+# set metrics, counts, summaries, rollups — measured byte-identical
+# cross-platform and is compared byte-exact.
+#
+# Consequence, stated plainly: best-per-language per-query rank metrics
+# and candidate order have NO CI gate; the local reference-scope run
+# (the default, byte-exact) is the only gate for them.
+#
+# Unclassified fields are compared byte-exact and reported — a
+# difference is a drift failure, never a silent skip.
+# --------------------------------------------------------------------------
+
+BPL = "best-per-language"
+RANK_METRICS = ("p@10", "r@10", "mrr", "ndcg@10")
+CI_TOL_QUERY_SET = 0.01      # bpl per-query set_precision/set_recall (observed max 0.004)
+CI_TOL_QUERY_COUNT = 1       # bpl per-query match_count (observed max 1)
+CI_TOL_FIXTURE_SUMMARY = 0.2  # bpl per-fixture summary metrics (observed max 0.175)
+CI_TOL_ROLLUP = 0.05          # bpl rollup metrics (observed max 0.027)
+
+
+def _num(a, b):
+    return isinstance(a, (int, float)) and isinstance(b, (int, float))
+
+
+def _ci_zvec_row_diffs(path, cfg, a, b):
+    """Rules 2-3: per-query zvec rows, by config."""
+    for k in sorted(set(a) | set(b)):
+        here = f"{path}/{k}"
+        if k not in a or k not in b:
+            yield f"{here}: present on only one side"
+        elif k == "ranked_units":
+            continue  # candidate order is a same-platform signal (reference scope gates it)
+        elif cfg == BPL and k in RANK_METRICS:
+            continue  # documented: no CI gate for bpl rank metrics
+        elif cfg == BPL and k in ("set_precision", "set_recall"):
+            if not (_num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_SET):
+                yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {CI_TOL_QUERY_SET})"
+        elif cfg == BPL and k == "match_count":
+            if not (_num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_COUNT):
+                yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {CI_TOL_QUERY_COUNT})"
+        elif a[k] != b[k]:
+            yield f"{here}: {a[k]!r} vs {b[k]!r}"
+
+
+def _ci_metric_dict_diffs(path, a, b, tol):
+    """A summary/rollup metric cell dict; tolerance only for bpl contexts."""
+    for k in sorted(set(a) | set(b)):
+        here = f"{path}/{k}"
+        if k not in a or k not in b:
+            yield f"{here}: present on only one side"
+        elif a[k] == b[k]:
+            continue
+        elif _num(a[k], b[k]) and abs(a[k] - b[k]) <= tol:
+            continue
+        else:
+            yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {tol})"
+
+
+def _ci_score_diffs(a, b):
+    """Rules 1-5, 7 for score-report.json (already strip_volatile'd)."""
+    for fx in sorted(set(a.get("fixtures", {})) | set(b.get("fixtures", {}))):
+        if fx not in a.get("fixtures", {}) or fx not in b.get("fixtures", {}):
+            yield f"fixtures/{fx}: present on only one side"
+            continue
+        fa, fb = a["fixtures"][fx], b["fixtures"][fx]
+        for section in sorted(set(fa) | set(fb)):
+            if section not in fa or section not in fb:
+                yield f"fixtures/{fx}/{section}: present on only one side"
+                continue
+            sa, sb = fa[section], fb[section]
+            if section == "rows":
+                for cat in sorted(set(sa) | set(sb)):
+                    if cat not in sa or cat not in sb or len(sa[cat]) != len(sb[cat]):
+                        yield f"fixtures/{fx}/rows/{cat}: shape mismatch"
+                        continue
+                    for i, (ra, rb) in enumerate(zip(sa[cat], sb[cat])):
+                        base = f"fixtures/{fx}/rows/{cat}[{i}]"
+                        # row meta + ast_grep: byte-exact; "zvec" is handled
+                        # by the per-config rules below
+                        for k in sorted(set(ra) | set(rb)):
+                            if k == "zvec":
+                                continue
+                            if k not in ra or k not in rb:
+                                yield f"{base}/{k}: present on only one side"
+                            elif ra[k] != rb[k]:
+                                yield f"{base}/{k}: {ra[k]!r} vs {rb[k]!r}"
+                        za = ra.get("zvec", {})
+                        zb = rb.get("zvec", {})
+                        for cfg in sorted(set(za) | set(zb)):
+                            if cfg not in za or cfg not in zb:
+                                yield f"{base}/zvec/{cfg}: present on only one side"
+                            else:
+                                yield from _ci_zvec_row_diffs(
+                                    f"{base}/zvec/{cfg}", cfg, za[cfg], zb[cfg])
+            elif section == "summary":
+                for cat in sorted(set(sa) | set(sb)):
+                    if cat not in sa or cat not in sb:
+                        yield f"fixtures/{fx}/summary/{cat}: present on only one side"
+                        continue
+                    for tool in sorted(set(sa[cat]) | set(sb[cat])):
+                        if tool not in sa[cat] or tool not in sb[cat]:
+                            yield f"fixtures/{fx}/summary/{cat}/{tool}: present on only one side"
+                            continue
+                        ta, tb = sa[cat][tool], sb[cat][tool]
+                        if tool == "zvec":
+                            for cfg in sorted(set(ta) | set(tb)):
+                                if cfg not in ta or cfg not in tb:
+                                    yield f"fixtures/{fx}/summary/{cat}/zvec/{cfg}: present on only one side"
+                                elif cfg == BPL:
+                                    yield from _ci_metric_dict_diffs(
+                                        f"fixtures/{fx}/summary/{cat}/zvec/{cfg}",
+                                        ta[cfg], tb[cfg], CI_TOL_FIXTURE_SUMMARY)
+                                elif ta[cfg] != tb[cfg]:
+                                    yield (f"fixtures/{fx}/summary/{cat}/zvec/{cfg}: "
+                                           f"{ta[cfg]!r} vs {tb[cfg]!r}")
+                        elif ta != tb:
+                            yield f"fixtures/{fx}/summary/{cat}/{tool}: {ta!r} vs {tb!r}"
+            else:
+                # lane_gaps, adjudication, row meta catch-alls: byte-exact
+                if sa != sb:
+                    yield f"fixtures/{fx}/{section}: differs"
+    ra, rb = a.get("rollup", {}), b.get("rollup", {})
+    for cat in sorted(set(ra) | set(rb)):
+        if cat not in ra or cat not in rb:
+            yield f"rollup/{cat}: present on only one side"
+            continue
+        for tool in sorted(set(ra[cat]) | set(rb[cat])):
+            if tool not in ra[cat] or tool not in rb[cat]:
+                yield f"rollup/{cat}/{tool}: present on only one side"
+                continue
+            ta, tb = ra[cat][tool], rb[cat][tool]
+            if tool == "zvec":
+                for cfg in sorted(set(ta) | set(tb)):
+                    if cfg not in ta or cfg not in tb:
+                        yield f"rollup/{cat}/zvec/{cfg}: present on only one side"
+                    elif cfg == BPL:
+                        yield from _ci_metric_dict_diffs(
+                            f"rollup/{cat}/zvec/{cfg}", ta[cfg], tb[cfg], CI_TOL_ROLLUP)
+                    elif ta[cfg] != tb[cfg]:
+                        yield f"rollup/{cat}/zvec/{cfg}: {ta[cfg]!r} vs {tb[cfg]!r}"
+            elif ta != tb:
+                yield f"rollup/{cat}/{tool}: {ta!r} vs {tb!r}"
+
+
+def _ci_pools_diffs(a, b):
+    """Rule 6 for pools.json: ast-grep arms byte-exact; zvec-derived
+    pool membership excluded (re-embedding-dependent cross-platform)."""
+    for fx in sorted(set(a) | set(b)):
+        if fx not in a or fx not in b:
+            yield f"fixtures/{fx}: present on only one side"
+            continue
+        fa, fb = a[fx], b[fx]
+        for k in sorted(set(fa) | set(fb)):
+            if k == "queries":
+                qa, qb = fa.get("queries", {}), fb.get("queries", {})
+                for qid in sorted(set(qa) | set(qb)):
+                    if qid not in qa or qid not in qb:
+                        yield f"{fx}/queries/{qid}: present on only one side"
+                        continue
+                    # every per-query key outside the excluded set is
+                    # compared byte-exact — future merge_pool additions
+                    # fail closed, never silently skip
+                    excluded = {"arms", "pool", "pool_size",
+                                "candidate_pool_complete"}
+                    for qk in sorted(set(qa[qid]) | set(qb[qid])):
+                        if qk in excluded:
+                            continue
+                        if qk not in qa[qid] or qk not in qb[qid]:
+                            yield f"{fx}/queries/{qid}/{qk}: present on only one side"
+                        elif qa[qid][qk] != qb[qid][qk]:
+                            yield f"{fx}/queries/{qid}/{qk}: differs"
+                    ha, hb = qa[qid].get("arms", {}), qb[qid].get("arms", {})
+                    for arm in sorted(set(ha) | set(hb)):
+                        if arm not in ha or arm not in hb:
+                            yield f"{fx}/queries/{qid}/arms/{arm}: present on only one side"
+                        elif arm == "ast-grep":
+                            if ha[arm] != hb[arm]:
+                                yield f"{fx}/queries/{qid}/arms/ast-grep: differs"
+                        # zvec arms: structural presence only (membership +
+                        # order are re-embedding-dependent cross-platform;
+                        # the score-report set metrics gate the collapses)
+            elif fa.get(k) != fb.get(k):
+                yield f"{fx}/{k}: differs"
+
+
+def ci_drift_check(path: Path, committed_root: Path, failures: list):
+    if not is_baseline(path.name):
+        return
+    committed = committed_root / "out" / path.name
+    if not committed.exists():
+        failures.append(f"out/{path.name}: baseline missing from the committed tree")
+        return
+    a = strip_volatile(json.loads(committed.read_text()))
+    b = strip_volatile(json.loads(path.read_text()))
+    if path.name == "pools.json":
+        diffs = _ci_pools_diffs(a, b)
+    else:
+        diffs = _ci_score_diffs(a, b)
+    for d in diffs:
+        failures.append(f"out/{path.name}: {d}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ast-grep", default=str(EVAL / "bin" / "ast-grep"))
@@ -116,6 +328,15 @@ def main():
     ap.add_argument("--skip-drift", action="store_true",
                     help="skip the drift comparison; regenerated artifacts "
                          "are still discarded (outputs go to a tempdir)")
+    ap.add_argument("--drift-scope", choices=["reference", "ci"], default="reference",
+                    help="drift comparison scope: 'reference' (default) is the "
+                         "byte-exact same-platform regeneration gate; 'ci' "
+                         "compares cross-platform-stable fields byte-exact "
+                         "and applies measured tolerances only where "
+                         "cross-platform re-embedding instability is "
+                         "documented (best-per-language rank metrics, "
+                         "candidate order). Unclassified fields stay "
+                         "byte-exact — differences fail, never skip")
     args = ap.parse_args()
 
     # 1. input pins
@@ -223,10 +444,13 @@ def main():
         # 2. drift check (report-only quality; drift in artifacts fails).
         # Both directions: regenerated files must match committed, and
         # committed files the lane no longer regenerates are orphans.
+        # Scope: 'reference' (default) is the byte-exact same-platform
+        # gate; 'ci' applies the cross-platform rule table above.
         if not args.skip_drift:
+            checker = ci_drift_check if args.drift_scope == "ci" else drift_check
             regenerated = {p.name for p in out_dir.glob("*.json")}
             for p in sorted(out_dir.glob("*.json")):
-                drift_check(p, EVAL, failures)
+                checker(p, EVAL, failures)
             for p in sorted((EVAL / "out").glob("*.json")):
                 if is_baseline(p.name) and p.name not in regenerated:
                     failures.append(f"out/{p.name}: baseline committed but not "
@@ -237,7 +461,9 @@ def main():
         for f in failures:
             print(f"  {f}")
         sys.exit(1)
-    print("CROSS-TOOL LANE OK (report-only; pins verified, artifacts reproducible)")
+    scope_note = ("cross-platform scope" if args.drift_scope == "ci"
+                  else "reference scope (byte-exact)")
+    print(f"CROSS-TOOL LANE OK (report-only; pins verified, {scope_note})")
 
 
 if __name__ == "__main__":

@@ -580,6 +580,7 @@ jobs:
             --ast-grep benchmarks/cross-tool-eval/bin/ast-grep \
             --zg rust/target/release/zg \
             --zg-source-build \
+            --drift-scope ci \
             --score-out /tmp/cross-tool-out/score-report.json
 
       - name: Run the frozen-index pass (query-path degradation)
@@ -588,6 +589,7 @@ jobs:
             --ast-grep benchmarks/cross-tool-eval/bin/ast-grep \
             --zg rust/target/release/zg \
             --zg-source-build \
+            --drift-scope ci \
             --score-out /tmp/cross-tool-out/frozen-score-report.json
 
       - name: Upload score report

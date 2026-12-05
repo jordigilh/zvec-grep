@@ -18,9 +18,26 @@ Judgments follow one uniform criterion across all fixtures:
 ## Provenance note
 
 The quality artifacts were collected on macOS/arm64 (disclosed per
-artifact in `provenance.host`); the ubuntu CI lane regenerates and
-drift-checks them (JSON equality, platform-dependent provenance excluded), which is what makes them
-CI-referenceable under the standard's reproducibility principle.
+artifact in `provenance.host`) — they are reference-platform artifacts.
+CI regenerates them on ubuntu and drift-checks under a two-scope rule
+(`run_lane.py --drift-scope`):
+
+- **reference scope** (default; the local regeneration gate): byte-exact
+  JSON equality, platform-dependent provenance excluded. This is the
+  only gate for candidate order (`ranked_units`) and for
+  best-per-language per-query rank metrics.
+- **ci scope** (what the workflow passes): byte-exact everywhere the
+  ubuntu-vs-reference diff proved stability (ast-grep rows, all
+  default/model2vec metrics, set metrics, counts, non-bpl summaries and
+  rollups); measured tolerances only where cross-platform re-embedding
+  instability is documented (best-per-language rank metrics, candidate
+  order). Unclassified fields are compared byte-exact — differences
+  fail, never silently skip.
+
+Stated plainly: best-per-language per-query rank metrics and candidate
+order have no CI gate; the reference-scope run is the gate for them.
+See the CI drift-scope comment block in `run_lane.py` for the measured
+deltas behind each tolerance.
 
 ## Adjudication outcome (M2)
 
