@@ -381,6 +381,17 @@ mod tests {
                 fragments: self.data.fragments.clone(),
             })
         }
+        fn load_entities(&self, ids: &[EntityId]) -> EngineResult<HashMap<EntityId, Entity>> {
+            Ok(ids
+                .iter()
+                .filter_map(|id| {
+                    self.data
+                        .entities
+                        .get(id)
+                        .map(|stored| (id.clone(), stored.entity.clone()))
+                })
+                .collect())
+        }
         fn search_fts(
             &self,
             _query: &str,
@@ -464,6 +475,7 @@ mod tests {
             evidence: vec![evidence],
             score: 1.0 / f64::from(u32::try_from(rank).unwrap_or(u32::MAX)),
             rank,
+            merged_members: Vec::new(),
         }
     }
 

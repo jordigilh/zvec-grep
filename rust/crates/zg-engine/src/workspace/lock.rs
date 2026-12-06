@@ -67,6 +67,29 @@ pub(crate) fn acquire_home_lock(
     Ok(lock)
 }
 
+/// Test-only acquisition with the production drain loop's tolerance: a lock
+/// just released by an async task or background cache maintenance is
+/// eventually available, not instantly available, on a loaded runner.
+#[cfg(test)]
+pub(crate) fn acquire_home_lock_eventually(
+    home: &Path,
+    mode: LockMode,
+    operation: &str,
+) -> FileLock {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match acquire_home_lock(home, mode, operation) {
+            Ok(lock) => return lock,
+            Err(error)
+                if error.code() == EngineError::RESOURCE_BUSY && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("{operation}: {error:?}"),
+        }
+    }
+}
+
 fn check_home_parent(home: &Path, operation: &str) -> Result<(), EngineError> {
     let error = |source| {
         EngineError::from_io(

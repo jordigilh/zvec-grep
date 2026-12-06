@@ -3606,12 +3606,11 @@ mod tests {
         rewritten.workspace.index =
             IndexState::Enabled(crate::domain::IndexDescriptor::single(embedding));
         let home = &manifest.path;
-        let _writer = crate::workspace::lock::acquire_home_lock(
+        let _writer = crate::workspace::lock::acquire_home_lock_eventually(
             home,
             crate::workspace::lock::LockMode::Write,
             "test.rewrite",
-        )
-        .expect("writer");
+        );
         super::write_workspace_manifest(home, &rewritten).expect("rewrite manifest");
     }
 
@@ -3781,12 +3780,11 @@ mod tests {
         rewritten.workspace.index =
             IndexState::Enabled(crate::domain::IndexDescriptor::single(unknown_model));
         {
-            let _writer = crate::workspace::lock::acquire_home_lock(
+            let _writer = crate::workspace::lock::acquire_home_lock_eventually(
                 &home,
                 crate::workspace::lock::LockMode::Write,
                 "test.rewrite",
-            )
-            .expect("writer");
+            );
             super::write_workspace_manifest(&home, &rewritten).expect("rewrite manifest");
         }
         let error = run_context_query(
@@ -4564,12 +4562,11 @@ mod tests {
         let mut manifest = super::read_workspace_manifest(&home)
             .expect("manifest read")
             .expect("manifest");
-        let _writer = crate::workspace::lock::acquire_home_lock(
+        let _writer = crate::workspace::lock::acquire_home_lock_eventually(
             &home,
             crate::workspace::lock::LockMode::Write,
             "test.set_epoch",
-        )
-        .expect("writer");
+        );
         manifest.workspace.updated_epoch_ms = epoch_ms;
         super::write_workspace_manifest(&home, &manifest).expect("set epoch");
     }
@@ -5988,12 +5985,11 @@ mod tests {
         let mut rewritten = donor.clone();
         rewritten.workspace.index =
             IndexState::Enabled(crate::domain::IndexDescriptor::single(embedding));
-        let _writer = crate::workspace::lock::acquire_home_lock(
+        let _writer = crate::workspace::lock::acquire_home_lock_eventually(
             &donor.path,
             LockMode::Write,
             "test.rewrite_model",
-        )
-        .expect("writer");
+        );
         super::write_workspace_manifest(&donor.path, &rewritten).expect("rewrite donor model");
         // The worktree shares the donor's file, so selection offers the
         // donor's (remote) model — which an implicit build must refuse.
