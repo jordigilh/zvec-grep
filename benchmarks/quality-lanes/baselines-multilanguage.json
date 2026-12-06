@@ -40,9 +40,9 @@
         "device": "cpu"
       },
       {
-        "label": "ubuntu-24.04-ci-47482089642-pr124",
-        "binary_sha256": "aa6eb7f2a0d45ad7eb858d5e39fcf6e6be60e80e747dd8ab220d890ac96d8f75",
-        "commit": "53cd9eb758483069535559d0579237de79895eac",
+        "label": "ubuntu-24.04-ci-47582620095-pr124",
+        "binary_sha256": "33b6a7b4b3bd5c20f2ac9381c719533a3d76765f41cd6e9d7c69da03376cde71",
+        "commit": "0c96b4b2cd222fb4efe1346111c9f8006fd8cee3",
         "model": "auto",
         "device": "cpu"
       }
