@@ -1,0 +1,429 @@
+{
+  "schema": "zvec-grep.codegraph-relations-v2",
+  "language": "java",
+  "source_files": [
+    "com/example/adapter/Ambiguous.java",
+    "com/example/adapter/Api.java",
+    "com/example/adapter/Base.java",
+    "com/example/adapter/Child.java",
+    "com/example/adapter/First.java",
+    "com/example/adapter/Second.java",
+    "com/example/adapter/Tests.java",
+    "com/example/adapter/core/Helper.java",
+    "com/example/adapter/runtime/AuthCallback.java",
+    "com/example/adapter/runtime/AuthProxyFactory.java",
+    "com/example/adapter/runtime/Container.java",
+    "com/example/adapter/runtime/Handler.java",
+    "com/example/adapter/runtime/HandlerImplA.java",
+    "com/example/adapter/runtime/HandlerImplB.java",
+    "com/example/adapter/runtime/Invoker.java"
+  ],
+  "context_files": [
+    "pom.xml"
+  ],
+  "source_sha256": {
+    "com/example/adapter/Ambiguous.java": "16e13bbe7309a7b22abd99a50da3106f51c673ace76cc8df2d2a1e8fc034fc7f",
+    "com/example/adapter/Api.java": "9886b8d6d30558ad152622d0d8d7b8ec2e96040db4c1797d6d2ed5fc586033d4",
+    "com/example/adapter/Base.java": "d3daeb47fa171696748c6b37cef433a33597983d253980741bb6d4216237c69d",
+    "com/example/adapter/Child.java": "82a071dbbf3ea71b08371c0197f8458c19fa1c6a42fe4d0ae92249f013dc7366",
+    "com/example/adapter/First.java": "ebddd5e4e72cac1044d4518a4c0672976016c8df61d210cfc9cc0f6b3fa7a18a",
+    "com/example/adapter/Second.java": "17b140731f5c3a16d3187be5e4258c8465eebbca81b51bfe62639e058636aa1a",
+    "com/example/adapter/Tests.java": "900b0327a88d7a40eb64422f8b2addff8166ccc94ab69e147fa1f897b0d4bb29",
+    "com/example/adapter/core/Helper.java": "2e6b401ee30478759f73de186d8ca66ab27e82486bc4e9cec44ecac73a1c55af",
+    "com/example/adapter/runtime/AuthCallback.java": "e957ba679ebadcd9ee6c3ead86fc235e912f3c159199e10d7cf34e3923e791f5",
+    "com/example/adapter/runtime/AuthProxyFactory.java": "4fa7222fbb13fa12f3e85e9a297e8acf8cac8ba80f8fedf7abd22ba28cf9d7bc",
+    "com/example/adapter/runtime/Container.java": "b030f8b61ab4ec58e6bfa98722c3e9072c9e39ff936cb4e4e16a06284f76ba46",
+    "com/example/adapter/runtime/Handler.java": "f62c457da5d8b86d4714b04d53e7e2a4a51b575cb5a18fe47daac7e9751b1d53",
+    "com/example/adapter/runtime/HandlerImplA.java": "35659a50d612add5daebc9c4a93d5cb17aca89eaed3a914b40759b0add3bc36d",
+    "com/example/adapter/runtime/HandlerImplB.java": "cdfbbca16e29d0ef7e304c33259d12834f9cb2f693206458f31c0d85f81d8880",
+    "com/example/adapter/runtime/Invoker.java": "07cb56f72bdf55f2c8fa73696b96164c65b2133f8a5e9f5cec293b9c40b08228",
+    "pom.xml": "99c3a2fb136eed0f0c55e27803dd8a968c62fba19b1bade0b9154db3f3ec9539"
+  },
+  "relations": [
+    {
+      "kind": "contains",
+      "source": "com/example/adapter/Child.java",
+      "target": "Child"
+    },
+    {
+      "kind": "contains",
+      "source": "com/example/adapter/core/Helper.java",
+      "target": "Helper"
+    },
+    {
+      "kind": "contains",
+      "source": "com/example/adapter/runtime/HandlerImplA.java",
+      "target": "HandlerImplA"
+    },
+    {
+      "kind": "inherits",
+      "source": "Child",
+      "target": "Base"
+    },
+    {
+      "kind": "implements",
+      "source": "Child",
+      "target": "Api"
+    },
+    {
+      "kind": "implements",
+      "source": "HandlerImplA",
+      "target": "Handler"
+    },
+    {
+      "kind": "implements",
+      "source": "HandlerImplB",
+      "target": "Handler"
+    },
+    {
+      "kind": "references",
+      "source": "Ambiguous",
+      "target": "First"
+    },
+    {
+      "kind": "references",
+      "source": "Ambiguous",
+      "target": "Second"
+    },
+    {
+      "kind": "references",
+      "source": "importedUser",
+      "target": "Helper"
+    },
+    {
+      "kind": "references",
+      "source": "Container",
+      "target": "Handler"
+    },
+    {
+      "kind": "references",
+      "source": "reflective",
+      "target": "Handler"
+    },
+    {
+      "kind": "calls",
+      "source": "describe",
+      "target": "helper.label"
+    },
+    {
+      "kind": "calls",
+      "source": "importedUser",
+      "target": "helper.make"
+    },
+    {
+      "kind": "calls",
+      "source": "checkChild",
+      "target": "child.describe"
+    },
+    {
+      "kind": "calls",
+      "source": "helper",
+      "target": "Base"
+    },
+    {
+      "kind": "tests",
+      "source": "checkChild",
+      "target": "child.describe"
+    },
+    {
+      "kind": "tests",
+      "source": "checkChild",
+      "target": "Child"
+    },
+    {
+      "kind": "imports_from",
+      "source": "com/example/adapter/Ambiguous.java",
+      "target": "com.example.adapter.core.Helper"
+    },
+    {
+      "kind": "imports_from",
+      "source": "com/example/adapter/Ambiguous.java",
+      "target": "com.example.adapter.core.Helper.make"
+    },
+    {
+      "kind": "imports",
+      "source": "com/example/adapter/Ambiguous.java",
+      "target": "Helper"
+    },
+    {
+      "kind": "imports",
+      "source": "com/example/adapter/Ambiguous.java",
+      "target": "com.example.adapter.core.Helper"
+    },
+    {
+      "kind": "imports",
+      "source": "com/example/adapter/Tests.java",
+      "target": "org.junit.jupiter.api.Test"
+    },
+    {
+      "kind": "imports_from",
+      "source": "com/example/adapter/Tests.java",
+      "target": "org.junit.jupiter.api.Test"
+    },
+    {
+      "kind": "imports_from",
+      "source": "com/example/adapter/runtime/Container.java",
+      "target": "java.util.ServiceLoader"
+    },
+    {
+      "kind": "depends_on",
+      "source": "com.example:adapter",
+      "target": "com.google.guava:guava"
+    },
+    {
+      "kind": "depends_on",
+      "source": "com.example:adapter",
+      "target": "org.junit.jupiter:junit-jupiter"
+    },
+    {
+      "kind": "contains",
+      "source": "com/example/adapter/runtime/Invoker.java",
+      "target": "Invoker"
+    },
+    {
+      "kind": "references",
+      "source": "wrap",
+      "target": "AuthCallback"
+    },
+    {
+      "kind": "calls",
+      "source": "checkInvoker",
+      "target": "invoker.invoke"
+    },
+    {
+      "kind": "tests",
+      "source": "checkInvoker",
+      "target": "invoker.invoke"
+    },
+    {
+      "kind": "imports_from",
+      "source": "com/example/adapter/runtime/AuthProxyFactory.java",
+      "target": "java.lang.reflect.Proxy"
+    },
+    {
+      "kind": "imports_from",
+      "source": "com/example/adapter/Tests.java",
+      "target": "com.example.adapter.runtime.Invoker"
+    }
+  ],
+  "absent_relations": [
+    {
+      "kind": "depends_on",
+      "source": "com.example:adapter",
+      "target": "com.example:managed-dep"
+    },
+    {
+      "kind": "depends_on",
+      "source": "com.example:adapter",
+      "target": "org.apache.maven.plugins:maven-compiler-plugin"
+    },
+    {
+      "kind": "implements",
+      "source": "Base",
+      "target": "Api"
+    },
+    {
+      "kind": "inherits",
+      "source": "Child",
+      "target": "Api"
+    },
+    {
+      "kind": "re_exports",
+      "source": "com/example/adapter/Ambiguous.java",
+      "target": "com.example.adapter.core.Helper"
+    }
+  ],
+  "call_qrels": [
+    {
+      "caller": "ambiguousCall",
+      "target_name": "first.fetch",
+      "resolution": "ambiguous",
+      "candidate_nodes": [
+        "com/example/adapter/First.java::fetch",
+        "com/example/adapter/Second.java::fetch"
+      ]
+    },
+    {
+      "caller": "negativeCall",
+      "target_name": "missing",
+      "resolution": "unresolved",
+      "candidate_nodes": []
+    },
+    {
+      "caller": "dispatch",
+      "target_name": "handler.handle",
+      "resolution": "ambiguous",
+      "candidate_nodes": [
+        "com/example/adapter/runtime/Handler.java::handle",
+        "com/example/adapter/runtime/HandlerImplA.java::handle",
+        "com/example/adapter/runtime/HandlerImplB.java::handle"
+      ]
+    },
+    {
+      "caller": "reflective",
+      "target_name": "Class.forName",
+      "resolution": "unresolved",
+      "candidate_nodes": [],
+      "late_bound": true
+    },
+    {
+      "caller": "reflective",
+      "target_name": "type.getDeclaredConstructor().newInstance",
+      "resolution": "unresolved",
+      "candidate_nodes": [],
+      "late_bound": true
+    },
+    {
+      "caller": "reflective",
+      "target_name": "method.invoke",
+      "resolution": "unresolved",
+      "candidate_nodes": [],
+      "late_bound": true
+    },
+    {
+      "caller": "discovered",
+      "target_name": "ServiceLoader.load",
+      "resolution": "unresolved",
+      "candidate_nodes": [],
+      "late_bound": true
+    },
+    {
+      "caller": "wrap",
+      "target_name": "method.invoke",
+      "resolution": "unresolved",
+      "candidate_nodes": [],
+      "late_bound": true
+    },
+    {
+      "caller": "wrap",
+      "target_name": "Proxy.newProxyInstance",
+      "resolution": "unresolved",
+      "candidate_nodes": [],
+      "late_bound": true
+    }
+  ],
+  "topology_qrels": {
+    "neighbors": [
+      {
+        "query": "com/example/adapter/Ambiguous.java",
+        "relations": [
+          "imports_from"
+        ],
+        "outgoing": [
+          {
+            "node": "com.example.adapter.core.Helper.make",
+            "kind": "imports_from",
+            "target_name": "com.example.adapter.core.Helper.make"
+          },
+          {
+            "node": "com/example/adapter/core/Helper.java::com/example/adapter/core/Helper.java",
+            "kind": "imports_from",
+            "target_name": "com.example.adapter.core.Helper"
+          }
+        ],
+        "incoming": []
+      }
+    ],
+    "paths": [
+      {
+        "source": "com/example/adapter/Ambiguous.java",
+        "target": "com/example/adapter/core/Helper.java",
+        "relations": [
+          "imports_from"
+        ],
+        "path": [
+          "com/example/adapter/Ambiguous.java::com/example/adapter/Ambiguous.java",
+          "com/example/adapter/core/Helper.java::com/example/adapter/core/Helper.java"
+        ],
+        "edge_kinds": [
+          "imports_from"
+        ],
+        "possible": false
+      }
+    ]
+  },
+  "affected_qrels": [
+    {
+      "query": "com/example/adapter/core/Helper.java",
+      "depth": 1,
+      "relations": [
+        "imports_from"
+      ],
+      "include_possible": false,
+      "definite": [
+        [
+          {
+            "node": "com/example/adapter/Ambiguous.java::com/example/adapter/Ambiguous.java",
+            "kind": "imports_from"
+          }
+        ]
+      ],
+      "possible": [
+        []
+      ]
+    }
+  ],
+  "community_qrels": {
+    "community_count": 18,
+    "communities": [
+      [
+        "com/example/adapter/Ambiguous.java::ambiguousCall"
+      ],
+      [
+        "com/example/adapter/Ambiguous.java::importedUser",
+        "com/example/adapter/core/Helper.java::make"
+      ],
+      [
+        "com/example/adapter/Ambiguous.java::negativeCall"
+      ],
+      [
+        "com/example/adapter/Api.java::serve"
+      ],
+      [
+        "com/example/adapter/Base.java::Base"
+      ],
+      [
+        "com/example/adapter/Base.java::label",
+        "com/example/adapter/Child.java::describe",
+        "com/example/adapter/Tests.java::checkChild"
+      ],
+      [
+        "com/example/adapter/Child.java::serve"
+      ],
+      [
+        "com/example/adapter/First.java::fetch"
+      ],
+      [
+        "com/example/adapter/Second.java::fetch"
+      ],
+      [
+        "com/example/adapter/Tests.java::checkInvoker",
+        "com/example/adapter/runtime/Invoker.java::invoke"
+      ],
+      [
+        "com/example/adapter/runtime/AuthCallback.java::call"
+      ],
+      [
+        "com/example/adapter/runtime/AuthProxyFactory.java::wrap"
+      ],
+      [
+        "com/example/adapter/runtime/Container.java::discovered"
+      ],
+      [
+        "com/example/adapter/runtime/Container.java::dispatch"
+      ],
+      [
+        "com/example/adapter/runtime/Container.java::reflective"
+      ],
+      [
+        "com/example/adapter/runtime/Handler.java::handle"
+      ],
+      [
+        "com/example/adapter/runtime/HandlerImplA.java::handle"
+      ],
+      [
+        "com/example/adapter/runtime/HandlerImplB.java::handle"
+      ]
+    ]
+  }
+}

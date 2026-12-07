@@ -49,8 +49,9 @@ pub const CODEGRAPH_RELATION_VERSION: u32 = 2;
 ///
 /// This is intentionally separate from the artifact schema version so future
 /// relation-extractor changes can require regeneration without changing the
-/// relation vocabulary itself.
-pub const CODEGRAPH_RELATION_GENERATION: u32 = 4;
+/// relation vocabulary itself. Generation 5 adds explicit late-bound call
+/// marking for Java reflection, dynamic-proxy, and `ServiceLoader` dispatch.
+pub const CODEGRAPH_RELATION_GENERATION: u32 = 5;
 pub const GO_CALLFACTS_SCHEMA: &str = "zvec-grep.go-callfacts";
 pub const GO_CALLFACTS_VERSION: u32 = 2;
 pub const GO_CALLFACTS_FILE: &str = "go-callfacts-v2.json";
@@ -423,6 +424,7 @@ enum SourceLanguage {
     TypeScript,
     Tsx,
     Python,
+    Java,
 }
 
 impl SourceLanguage {
@@ -433,6 +435,7 @@ impl SourceLanguage {
             "ts" => Some(Self::TypeScript),
             "tsx" => Some(Self::Tsx),
             "py" => Some(Self::Python),
+            "java" => Some(Self::Java),
             _ => None,
         }
     }
@@ -444,6 +447,7 @@ impl SourceLanguage {
             Self::TypeScript => "typescript",
             Self::Tsx => "tsx",
             Self::Python => "python",
+            Self::Java => "java",
         }
     }
 
@@ -454,6 +458,7 @@ impl SourceLanguage {
             Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
             Self::Python => tree_sitter_python::LANGUAGE.into(),
+            Self::Java => tree_sitter_java::LANGUAGE.into(),
         }
     }
 }
@@ -486,7 +491,18 @@ pub struct CodeGraphEdge {
     /// do not carry a certainty classification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<String>,
+    /// True when syntax itself proves the callee is chosen at runtime
+    /// (Java reflection, dynamic proxies, `ServiceLoader`). Such call edges
+    /// keep their site and target text as evidence but are never resolved.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub late_bound: bool,
     pub range: Option<CodeGraphRange>,
+}
+
+// serde's `skip_serializing_if` requires a `&bool` receiver.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -596,8 +612,15 @@ impl<'source> LanguageCollector<'source> {
             self.import_sites.push(dynamic_import);
         }
         if let Some(call) = language_call_site(node, self.source, self.language) {
-            if let Some(source_id) =
-                test_owner_id(node, &self.scopes, self.language, self.path, self.source)
+            let mut call = call;
+            if self.language == SourceLanguage::Java
+                && java_late_bound_invocation(node, &call, self.source, &self.imports)
+            {
+                call.late_bound = true;
+            }
+            if !call.late_bound
+                && let Some(source_id) =
+                    test_owner_id(node, &self.scopes, self.language, self.path, self.source)
             {
                 self.relations.push(StructuralRelation {
                     kind: "tests".to_owned(),
@@ -633,6 +656,7 @@ struct CallSite {
     end_byte: usize,
     target_name: String,
     qualified_target: Option<String>,
+    late_bound: bool,
     range: CodeGraphRange,
 }
 
@@ -1001,6 +1025,7 @@ fn refresh_import_symbol_edges(
                     target: Some(target.id.clone()),
                     target_name: Some(symbol_name.clone()),
                     resolved: true,
+                    late_bound: false,
                     ambiguous_candidates: Vec::new(),
                     resolution: Some("syntax".to_owned()),
                     range: Some(import.range.clone()),
@@ -1150,6 +1175,7 @@ fn structural_graph(
                 target: Some(definition.node.id.clone()),
                 target_name: Some(definition.qualified_name.clone()),
                 resolved: true,
+                late_bound: false,
                 ambiguous_candidates: Vec::new(),
                 resolution: Some("structural".to_owned()),
                 range: definition.node.range.clone(),
@@ -1164,6 +1190,7 @@ fn structural_graph(
                 target: Some(package_id),
                 target_name: Some(import.clone()),
                 resolved: true,
+                late_bound: false,
                 ambiguous_candidates: Vec::new(),
                 resolution: Some("structural".to_owned()),
                 range: None,
@@ -1179,6 +1206,7 @@ fn structural_graph(
                 target: Some(local_target.as_deref().map_or(package_id, file_node_id)),
                 target_name: Some(import.target_name.clone()),
                 resolved: true,
+                late_bound: false,
                 ambiguous_candidates: Vec::new(),
                 resolution: Some("syntax".to_owned()),
                 range: Some(import.range.clone()),
@@ -1200,6 +1228,7 @@ fn structural_graph(
                         target: Some(target.node.id.clone()),
                         target_name: Some(symbol_name.clone()),
                         resolved: true,
+                        late_bound: false,
                         ambiguous_candidates: Vec::new(),
                         resolution: Some("syntax".to_owned()),
                         range: Some(import.range.clone()),
@@ -1214,6 +1243,7 @@ fn structural_graph(
                 target: None,
                 target_name: Some(relation.target_name.clone()),
                 resolved: false,
+                late_bound: false,
                 ambiguous_candidates: Vec::new(),
                 resolution: Some("syntax".to_owned()),
                 range: Some(relation.range.clone()),
@@ -1244,6 +1274,7 @@ fn structural_graph(
                 target: Some(dependency_id),
                 target_name: Some(dependency.clone()),
                 resolved: true,
+                late_bound: false,
                 ambiguous_candidates: Vec::new(),
                 resolution: Some("manifest".to_owned()),
                 range: None,
@@ -1267,6 +1298,7 @@ fn append_containment_edges(parsed: &[ParsedFile], edges: &mut Vec<CodeGraphEdge
                 target: Some(definition.node.id.clone()),
                 target_name: Some(definition.qualified_name.clone()),
                 resolved: true,
+                late_bound: false,
                 ambiguous_candidates: Vec::new(),
                 resolution: Some("structural".to_owned()),
                 range: definition.node.range.clone(),
@@ -1367,6 +1399,7 @@ fn resolve_local_import_target(
         "rust" => resolve_rust_import(file, &import.target_name, parsed, package_manifests),
         "typescript" | "tsx" => resolve_typescript_import(file, &import.target_name, parsed),
         "python" => resolve_python_import(file, &import.target_name, parsed),
+        "java" => resolve_java_import(&import.target_name, parsed),
         _ => None,
     }?;
     parsed
@@ -1429,6 +1462,34 @@ fn resolve_python_import(file: &ParsedFile, target: &str, parsed: &[ParsedFile])
             candidate_file.file.language == "python" && candidate_file.file.path == *candidate
         })
     })
+}
+
+/// Resolves a single-type Java import to the local file that declares the
+/// type. Resolution is deliberately metadata-based — declared package plus
+/// file stem — so it behaves identically for freshly parsed files and for
+/// synthetic refresh entries that carry only persisted file metadata. Only
+/// the Java convention of one public top-level type per file is assumed;
+/// wildcard imports stay package-level edges and never resolve to a file.
+fn resolve_java_import(target: &str, parsed: &[ParsedFile]) -> Option<String> {
+    let target = target.trim();
+    if target.is_empty() || target.ends_with(".*") {
+        return None;
+    }
+    let (package, type_name) = target.rsplit_once('.')?;
+    if package.is_empty() || type_name.is_empty() {
+        return None;
+    }
+    parsed
+        .iter()
+        .filter(|candidate| candidate.file.language == "java")
+        .find(|candidate| {
+            candidate.file.package.as_deref() == Some(package)
+                && Path::new(&candidate.file.path)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(|stem| stem == type_name)
+        })
+        .map(|candidate| candidate.file.path.clone())
 }
 
 fn resolve_rust_import(
@@ -1687,8 +1748,13 @@ fn append_call_edges(parsed: &[ParsedFile], edges: &mut Vec<CodeGraphEdge>) {
                         .unwrap_or_else(|| call.target_name.clone()),
                 ),
                 resolved: false,
+                late_bound: call.late_bound,
                 ambiguous_candidates: Vec::new(),
-                resolution: Some("syntax".to_owned()),
+                resolution: Some(if call.late_bound {
+                    "unresolved".to_owned()
+                } else {
+                    "syntax".to_owned()
+                }),
                 range: Some(call.range.clone()),
             });
             if owner_definition.is_some_and(|definition| is_test_name(&definition.simple_name)) {
@@ -1702,6 +1768,7 @@ fn append_call_edges(parsed: &[ParsedFile], edges: &mut Vec<CodeGraphEdge>) {
                             .unwrap_or_else(|| call.target_name.clone()),
                     ),
                     resolved: false,
+                    late_bound: false,
                     ambiguous_candidates: Vec::new(),
                     resolution: Some("syntax".to_owned()),
                     range: Some(call.range.clone()),
@@ -1775,7 +1842,10 @@ fn resolve_call_edges(
         .map(|(path, source)| (path.as_str(), source.as_str()))
         .collect();
 
-    for edge in edges.iter_mut().filter(|edge| edge.kind == "calls") {
+    for edge in edges
+        .iter_mut()
+        .filter(|edge| edge.kind == "calls" && !edge.late_bound)
+    {
         let Some(target_name) = edge.target_name.as_deref() else {
             edge.target = None;
             edge.resolved = false;
@@ -1794,6 +1864,7 @@ fn resolve_call_edges(
             end_byte: edge.range.as_ref().map_or(0, |range| range.end_byte),
             target_name: simple_name.to_owned(),
             qualified_target: target_name.contains('.').then(|| target_name.to_owned()),
+            late_bound: edge.late_bound,
             range: edge.range.clone().unwrap_or(CodeGraphRange {
                 start_byte: 0,
                 end_byte: 0,
@@ -3002,6 +3073,7 @@ fn rust_callfact_edge(
             target,
             target_name: Some(fact.target_name.clone()),
             resolved,
+            late_bound: false,
             ambiguous_candidates: candidates,
             resolution: Some(fact.resolution.clone()),
             range: Some(fact_range),
@@ -3346,6 +3418,7 @@ fn external_callfact_edge(
             target,
             target_name: Some(fact.target_name.clone()),
             resolved,
+            late_bound: false,
             ambiguous_candidates: candidates,
             resolution: Some(fact.resolution.clone()),
             range: Some(fact_range),
@@ -3931,6 +4004,7 @@ fn go_callfact_edge(
             target,
             target_name: Some(fact.target_name.clone()),
             resolved,
+            late_bound: false,
             ambiguous_candidates: candidates,
             resolution: Some(fact.resolution.clone()),
             range: Some(CodeGraphRange {
@@ -5006,6 +5080,7 @@ fn package_manifest_ecosystem(path: &Path) -> Option<&'static str> {
         "cargo.toml" => Some("rust"),
         "pyproject.toml" => Some("python"),
         "package.json" => Some("typescript"),
+        "pom.xml" => Some("java"),
         _ => None,
     }
 }
@@ -5025,6 +5100,10 @@ fn parse_package_manifest(ecosystem: &str, bytes: &[u8]) -> (Option<String>, Vec
             Err(_) => return (None, Vec::new()),
         },
         "typescript" => parse_package_json_manifest(bytes),
+        "java" => match std::str::from_utf8(bytes) {
+            Ok(text) => parse_pom_manifest(text),
+            Err(_) => return (None, Vec::new()),
+        },
         _ => (None, Vec::new()),
     };
     let dependencies = dependencies
@@ -5146,6 +5225,115 @@ fn parse_package_json_manifest(bytes: &[u8]) -> (Option<String>, Vec<String>) {
         .flat_map(|dependencies| dependencies.keys().cloned())
         .collect();
     (name, dependencies)
+}
+
+/// Extracts project identity and direct dependencies from a Maven `pom.xml`.
+///
+/// The scanner is intentionally strict: project coordinates come only from
+/// `groupId`/`artifactId` elements that are direct children of the root
+/// `<project>` element, and dependencies only from the direct
+/// `<project><dependencies><dependency>` path. `dependencyManagement`,
+/// plugin, and profile dependency blocks are excluded so managed-only
+/// coordinates never become `depends_on` edges. Malformed XML yields no
+/// identity and no dependencies.
+fn parse_pom_manifest(text: &str) -> (Option<String>, Vec<String>) {
+    let mut stack: Vec<String> = Vec::new();
+    let mut project_group: Option<String> = None;
+    let mut project_artifact: Option<String> = None;
+    let mut dependencies = Vec::new();
+    let mut dependency_group: Option<String> = None;
+    let mut dependency_artifact: Option<String> = None;
+
+    let bytes = text.as_bytes();
+    let mut position = 0;
+    while let Some(tag_start) = bytes[position..].iter().position(|byte| *byte == b'<') {
+        let tag_start = position + tag_start;
+        let content = text[position..tag_start].trim();
+        if let Some(tag_end) = bytes[tag_start..].iter().position(|byte| *byte == b'>') {
+            position = tag_start + tag_end + 1;
+        } else {
+            return (None, Vec::new());
+        }
+        let tag = text[tag_start + 1..position - 1].trim();
+        if tag.starts_with('?') {
+            continue;
+        }
+        if let Some(comment) = tag.strip_prefix("!--") {
+            if !comment.ends_with("--") {
+                if let Some(end) = text[position..].find("-->") {
+                    position += end + 3;
+                } else {
+                    return (None, Vec::new());
+                }
+            }
+            continue;
+        }
+        if tag.starts_with('!') {
+            // DOCTYPE and other declarations contribute no coordinates.
+            continue;
+        }
+        if let Some(name) = tag.strip_prefix('/') {
+            let Some(open) = stack.pop() else {
+                return (None, Vec::new());
+            };
+            if open != name {
+                return (None, Vec::new());
+            }
+            let path = stack.iter().map(String::as_str).collect::<Vec<_>>();
+            match (name, path.as_slice()) {
+                ("groupId", ["project"]) => project_group = xml_text(content),
+                ("artifactId", ["project"]) => project_artifact = xml_text(content),
+                ("groupId", ["project", "dependencies", "dependency"]) => {
+                    dependency_group = xml_text(content);
+                }
+                ("artifactId", ["project", "dependencies", "dependency"]) => {
+                    dependency_artifact = xml_text(content);
+                }
+                ("dependency", ["project", "dependencies"]) => {
+                    if let (Some(group), Some(artifact)) =
+                        (dependency_group.take(), dependency_artifact.take())
+                    {
+                        dependencies.push(format!("{group}:{artifact}"));
+                    } else {
+                        dependency_group = None;
+                        dependency_artifact = None;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if tag.ends_with('/') {
+            continue;
+        }
+        let name = tag.split_whitespace().next().unwrap_or_default();
+        if name.is_empty() {
+            return (None, Vec::new());
+        }
+        stack.push(name.to_owned());
+    }
+    if !stack.is_empty() {
+        return (None, Vec::new());
+    }
+    let name = match (project_group, project_artifact) {
+        (Some(group), Some(artifact)) => Some(format!("{group}:{artifact}")),
+        _ => None,
+    };
+    (name, dependencies)
+}
+
+/// Decodes the five predefined XML entities in element text.
+fn xml_text(raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    let decoded = raw
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    (!decoded.trim().is_empty()).then_some(decoded.trim().to_owned())
 }
 
 fn toml_assignments(text: &str) -> Option<Vec<(String, String, String)>> {
@@ -5816,6 +6004,8 @@ fn parse_file(root: &Path, path: &Path) -> CodeGraphResult<ParsedFile> {
         .ok_or_else(|| CodeGraphError::Parse(path.display().to_string()))?;
     let package = if language == SourceLanguage::Go {
         package_name(tree.root_node(), text.as_bytes())
+    } else if language == SourceLanguage::Java {
+        java_package_name(tree.root_node(), text.as_bytes())
     } else {
         Some(module_name(&relative_path))
     };
@@ -5977,6 +6167,7 @@ fn module_name(path: &str) -> String {
         .join(".")
 }
 
+#[allow(clippy::match_same_arms, clippy::too_many_lines)]
 fn language_definition(
     node: Node<'_>,
     source: &[u8],
@@ -6036,6 +6227,24 @@ fn language_definition(
             },
             node.child_by_field_name("name")?,
         ),
+        (SourceLanguage::Java, "class_declaration" | "record_declaration") => {
+            ("class", node.child_by_field_name("name")?)
+        }
+        (SourceLanguage::Java, "interface_declaration" | "annotation_type_declaration") => {
+            ("interface", node.child_by_field_name("name")?)
+        }
+        (SourceLanguage::Java, "enum_declaration") => ("enum", node.child_by_field_name("name")?),
+        (SourceLanguage::Java, "enum_constant") => ("constant", node.child_by_field_name("name")?),
+        (SourceLanguage::Java, "method_declaration" | "constructor_declaration") => {
+            ("method", node.child_by_field_name("name")?)
+        }
+        (SourceLanguage::Java, "variable_declarator")
+            if node
+                .parent()
+                .is_some_and(|parent| parent.kind() == "field_declaration") =>
+        {
+            ("variable", node.child_by_field_name("name")?)
+        }
         _ => return None,
     };
     let name = node_text(name, source)
@@ -6231,7 +6440,200 @@ fn language_relations(
             };
             relations.extend(type_field_references(node, source, definition));
         }
+        (SourceLanguage::Java, "class_declaration" | "record_declaration" | "enum_declaration") => {
+            let Some(definition) = definition else {
+                return relations;
+            };
+            if let Some(superclass) = node.child_by_field_name("superclass") {
+                // The `superclass` field wraps the type in an `extends`
+                // keyword node; the type itself is its first named child.
+                let type_node = if superclass.kind() == "superclass" {
+                    named_children(superclass).into_iter().next()
+                } else {
+                    Some(superclass)
+                };
+                if let Some(type_node) = type_node
+                    && let Some(target_name) =
+                        non_empty_relation_target(node_text(type_node, source))
+                {
+                    relations.push(StructuralRelation {
+                        kind: "inherits".to_owned(),
+                        source: definition.node.id.clone(),
+                        target_name,
+                        range: graph_range(type_node),
+                    });
+                }
+            }
+            if let Some(interfaces) = java_implements_type_list(node) {
+                for (target_name, range) in java_type_list_targets(interfaces, source) {
+                    relations.push(StructuralRelation {
+                        kind: "implements".to_owned(),
+                        source: definition.node.id.clone(),
+                        target_name,
+                        range,
+                    });
+                }
+            }
+            relations.extend(java_field_type_references(node, source, definition));
+        }
+        (SourceLanguage::Java, "interface_declaration") => {
+            let Some(definition) = definition else {
+                return relations;
+            };
+            // `extends_interfaces` is a positional child of an interface
+            // declaration and wraps the interface list in an `extends`
+            // keyword node.
+            if let Some(extensions) = named_children(node)
+                .into_iter()
+                .find(|child| child.kind() == "extends_interfaces")
+                .and_then(java_type_list_node)
+            {
+                for (target_name, range) in java_type_list_targets(extensions, source) {
+                    relations.push(StructuralRelation {
+                        kind: "inherits".to_owned(),
+                        source: definition.node.id.clone(),
+                        target_name,
+                        range,
+                    });
+                }
+            }
+            relations.extend(java_field_type_references(node, source, definition));
+        }
+        (SourceLanguage::Java, "method_declaration" | "constructor_declaration") => {
+            let Some(definition) = definition else {
+                return relations;
+            };
+            relations.extend(java_signature_type_references(node, source, definition));
+        }
         _ => {}
+    }
+    relations
+}
+
+/// Returns the `type_list` of implemented interfaces for a Java class-like
+/// declaration. Classes expose it through the `interfaces` field while
+/// records and enums wrap it in a `super_interfaces` node.
+fn java_implements_type_list(node: Node<'_>) -> Option<Node<'_>> {
+    let interfaces = node
+        .child_by_field_name("interfaces")
+        .or_else(|| node.child_by_field_name("super_interfaces"))?;
+    java_type_list_node(interfaces)
+}
+
+/// Unwraps an `extends_interfaces`/`super_interfaces` wrapper to its
+/// `type_list`, or returns the node itself when it already is one.
+fn java_type_list_node(node: Node<'_>) -> Option<Node<'_>> {
+    if node.kind() == "type_list" {
+        Some(node)
+    } else {
+        named_children(node)
+            .into_iter()
+            .find(|child| child.kind() == "type_list")
+    }
+}
+
+/// Extracts one cleaned target per type in a Java `type_list` such as an
+/// `interfaces` or interface `extends` clause. Scoped and generic type names
+/// are reduced to their full dotted base name so they stay single targets.
+fn java_type_list_targets(node: Node<'_>, source: &[u8]) -> Vec<(String, CodeGraphRange)> {
+    named_children(node)
+        .into_iter()
+        .filter(|child| !matches!(child.kind(), "type_arguments" | "type_parameters"))
+        .filter_map(|child| {
+            java_type_target(node_text(child, source)).map(|target| (target, graph_range(child)))
+        })
+        .collect()
+}
+
+/// Java primitive and `void` type names carry no reference information.
+const JAVA_PRIMITIVE_TYPES: &[&str] = &[
+    "void", "int", "long", "short", "byte", "char", "float", "double", "boolean", "var",
+];
+
+/// Cleans one Java type reference text into a single dotted target name.
+fn java_type_target(raw: &str) -> Option<String> {
+    let target = raw
+        .trim()
+        .trim_end_matches("[]")
+        .trim()
+        .trim_matches(['"', '\'', '`', '(', ')', ',', ';'])
+        .trim();
+    let target = target
+        .split_once('<')
+        .map_or(target, |(prefix, _)| prefix.trim());
+    let target = target.trim();
+    if target.is_empty() || target.contains(char::is_whitespace) {
+        return None;
+    }
+    (!JAVA_PRIMITIVE_TYPES.contains(&target)).then(|| target.to_owned())
+}
+
+/// Field-type references for a Java class-like declaration. Only directly
+/// declared fields contribute; method signatures are attributed to their own
+/// definitions by `java_signature_type_references`.
+fn java_field_type_references(
+    node: Node<'_>,
+    source: &[u8],
+    definition: &Definition,
+) -> Vec<StructuralRelation> {
+    let mut relations = Vec::new();
+    let Some(body) = node.child_by_field_name("body") else {
+        return relations;
+    };
+    for field in named_children(body) {
+        if field.kind() != "field_declaration" {
+            continue;
+        }
+        let Some(type_node) = field.child_by_field_name("type") else {
+            continue;
+        };
+        if let Some(target_name) = java_type_target(node_text(type_node, source)) {
+            relations.push(StructuralRelation {
+                kind: "references".to_owned(),
+                source: definition.node.id.clone(),
+                target_name,
+                range: graph_range(type_node),
+            });
+        }
+    }
+    relations
+}
+
+/// Parameter and return-type references for a Java method or constructor.
+fn java_signature_type_references(
+    node: Node<'_>,
+    source: &[u8],
+    definition: &Definition,
+) -> Vec<StructuralRelation> {
+    let mut relations = Vec::new();
+    if let Some(return_type) = node.child_by_field_name("type")
+        && let Some(target_name) = java_type_target(node_text(return_type, source))
+    {
+        relations.push(StructuralRelation {
+            kind: "references".to_owned(),
+            source: definition.node.id.clone(),
+            target_name,
+            range: graph_range(return_type),
+        });
+    }
+    let Some(parameters) = node.child_by_field_name("parameters") else {
+        return relations;
+    };
+    for parameter in named_children(parameters) {
+        if !matches!(parameter.kind(), "formal_parameter" | "spread_parameter") {
+            continue;
+        }
+        let Some(type_node) = parameter.child_by_field_name("type") else {
+            continue;
+        };
+        if let Some(target_name) = java_type_target(node_text(type_node, source)) {
+            relations.push(StructuralRelation {
+                kind: "references".to_owned(),
+                source: definition.node.id.clone(),
+                target_name,
+                range: graph_range(type_node),
+            });
+        }
     }
     relations
 }
@@ -6422,6 +6824,15 @@ fn language_scope(
             ("name", false)
         }
         (SourceLanguage::Python, "function_definition") => ("name", false),
+        (
+            SourceLanguage::Java,
+            "class_declaration"
+            | "interface_declaration"
+            | "record_declaration"
+            | "annotation_type_declaration"
+            | "enum_declaration",
+        ) => ("name", true),
+        (SourceLanguage::Java, "method_declaration" | "constructor_declaration") => ("name", false),
         _ => return None,
     };
     let name = node.child_by_field_name(field).map(|name| {
@@ -6447,6 +6858,7 @@ fn test_owner_id(
     if !is_test_name(&owner.1.0)
         && !rust_test_attribute(node, language, source)
         && !python_test_decorator(node, language, source)
+        && !java_test_annotation(node, language, source)
     {
         return None;
     }
@@ -6519,6 +6931,147 @@ fn python_test_decorator(node: Node<'_>, language: SourceLanguage, source: &[u8]
     false
 }
 
+/// JUnit-family method annotations that mark a Java method as a test owner.
+const JAVA_TEST_ANNOTATIONS: &[&str] = &[
+    "Test",
+    "ParameterizedTest",
+    "RepeatedTest",
+    "TestFactory",
+    "TestTemplate",
+];
+
+fn java_test_annotation(node: Node<'_>, language: SourceLanguage, source: &[u8]) -> bool {
+    if language != SourceLanguage::Java {
+        return false;
+    }
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        if parent.kind() == "method_declaration" {
+            // `modifiers` is a positional child of `method_declaration`, and
+            // JUnit annotations appear as `marker_annotation`/`annotation`
+            // nodes inside it.
+            let Some(modifiers) = named_children(parent)
+                .into_iter()
+                .find(|child| child.kind() == "modifiers")
+            else {
+                return false;
+            };
+            return named_children(modifiers).into_iter().any(|modifier| {
+                if !matches!(modifier.kind(), "marker_annotation" | "annotation") {
+                    return false;
+                }
+                modifier
+                    .child_by_field_name("name")
+                    .or_else(|| named_children(modifier).into_iter().next())
+                    .is_some_and(|name| {
+                        JAVA_TEST_ANNOTATIONS.contains(&node_text(name, source).trim())
+                    })
+            });
+        }
+        current = parent;
+    }
+    false
+}
+
+/// Invocation names that are runtime reflection or proxy entry points when
+/// they appear with a receiver. Statically evident Java does not use these
+/// names for ordinary direct calls on a local receiver.
+const JAVA_REFLECTION_ENTRY_NAMES: &[&str] = &[
+    "forName",
+    "newInstance",
+    "getDeclaredConstructor",
+    "getConstructor",
+    "getMethod",
+    "getDeclaredMethod",
+    "getMethods",
+    "newProxyInstance",
+    "getBean",
+];
+
+/// Java reflection imports that mark a file as engaging the dynamic proxy or
+/// reflective invocation machinery.
+const JAVA_REFLECTION_IMPORTS: &[&str] = &[
+    "java.lang.reflect.Method",
+    "java.lang.reflect.InvocationHandler",
+    "java.lang.reflect.Proxy",
+];
+
+/// Decides whether a Java call site is late-bound: the callee is chosen at
+/// runtime by reflection, a dynamic proxy, or a service loader, so no name
+/// match may ever resolve it to a definite target.
+fn java_late_bound_invocation(
+    node: Node<'_>,
+    call: &CallSite,
+    source: &[u8],
+    imports: &BTreeSet<String>,
+) -> bool {
+    let Some(qualified) = call.qualified_target.as_deref() else {
+        return false;
+    };
+    let Some((receiver, name)) = qualified.rsplit_once('.') else {
+        return false;
+    };
+    if JAVA_REFLECTION_ENTRY_NAMES.contains(&name) {
+        return true;
+    }
+    if receiver == "ServiceLoader" && name == "load" {
+        return true;
+    }
+    if name != "invoke" || receiver.contains(['(', ')']) {
+        return false;
+    }
+    // `Method.invoke` through a reflection-typed receiver: the enclosing
+    // method declares a `java.lang.reflect.Method` parameter carrying the
+    // receiver's name.
+    if java_enclosing_method_has_method_parameter(node, source, receiver) {
+        return true;
+    }
+    // Dynamic proxies: the file explicitly imports the reflective proxy
+    // machinery, so `.invoke(` on a simple receiver is treated as late-bound
+    // rather than guessed. This is deliberately conservative: a business
+    // `invoke` call in such a file stays unresolved instead of becoming a
+    // false definite edge.
+    imports
+        .iter()
+        .any(|import| JAVA_REFLECTION_IMPORTS.contains(&import.as_str()))
+}
+
+fn java_enclosing_method_has_method_parameter(
+    node: Node<'_>,
+    source: &[u8],
+    receiver: &str,
+) -> bool {
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        if matches!(
+            parent.kind(),
+            "method_declaration" | "constructor_declaration"
+        ) {
+            let Some(parameters) = parent.child_by_field_name("parameters") else {
+                return false;
+            };
+            return named_children(parameters)
+                .into_iter()
+                .filter(|parameter| parameter.kind() == "formal_parameter")
+                .any(|parameter| {
+                    let type_text = parameter
+                        .child_by_field_name("type")
+                        .map(|type_node| node_text(type_node, source).trim())
+                        .unwrap_or_default();
+                    let name_text = parameter
+                        .child_by_field_name("name")
+                        .or_else(|| named_children(parameter).into_iter().last())
+                        .map(|name| node_text(name, source).trim())
+                        .unwrap_or_default();
+                    matches!(type_text, "Method" | "java.lang.reflect.Method")
+                        && name_text == receiver
+                });
+        }
+        current = parent;
+    }
+    false
+}
+
 fn is_test_name(name: &str) -> bool {
     name == "test"
         || name.starts_with("test_")
@@ -6568,6 +7121,9 @@ fn language_imports(node: Node<'_>, source: &[u8], language: SourceLanguage) -> 
             })
             .filter(|module| !module.is_empty())
             .collect(),
+        (SourceLanguage::Java, "import_declaration") => {
+            java_import_target(node, source).into_iter().collect()
+        }
         _ => Vec::new(),
     };
 
@@ -6586,6 +7142,9 @@ fn language_imports(node: Node<'_>, source: &[u8], language: SourceLanguage) -> 
                 SourceLanguage::Python if node.kind() == "import_from_statement" => {
                     python_import_symbols(node, source)
                 }
+                SourceLanguage::Java if node.kind() == "import_declaration" => {
+                    java_import_symbols(node, source)
+                }
                 _ => Vec::new(),
             };
             ImportSite {
@@ -6603,6 +7162,37 @@ fn language_imports(node: Node<'_>, source: &[u8], language: SourceLanguage) -> 
             }
         })
         .collect()
+}
+
+fn java_import_target(node: Node<'_>, source: &[u8]) -> Option<String> {
+    let raw = java_import_clause_text(node, source)?;
+    let target = raw.strip_suffix(".*").unwrap_or(&raw);
+    (!target.is_empty()).then(|| target.to_owned())
+}
+
+fn java_import_symbols(node: Node<'_>, source: &[u8]) -> Vec<String> {
+    let Some(raw) = java_import_clause_text(node, source) else {
+        return Vec::new();
+    };
+    if raw.ends_with(".*") {
+        return Vec::new();
+    }
+    raw.rsplit('.')
+        .next()
+        .and_then(|name| import_symbol_name(name, None))
+        .into_iter()
+        .collect()
+}
+
+/// Returns the clause between the `import` keyword and the terminating
+/// semicolon, with a leading `static` modifier removed. Wildcard imports keep
+/// their `.*` suffix so callers can distinguish them.
+fn java_import_clause_text(node: Node<'_>, source: &[u8]) -> Option<String> {
+    let raw = node_text(node, source).trim();
+    let raw = raw.strip_prefix("import").unwrap_or(raw).trim_start();
+    let raw = raw.strip_prefix("static ").unwrap_or(raw);
+    let raw = raw.trim_end_matches(';').trim();
+    (!raw.is_empty()).then(|| raw.to_owned())
 }
 
 fn rust_use_target(node: Node<'_>, source: &[u8]) -> Option<String> {
@@ -6821,6 +7411,20 @@ fn language_call_site(node: Node<'_>, source: &[u8], language: SourceLanguage) -
             let function = node.child_by_field_name("function")?;
             node_text(function, source).to_owned()
         }
+        (SourceLanguage::Java, "method_invocation") => {
+            let name = node.child_by_field_name("name")?;
+            match node.child_by_field_name("object") {
+                Some(receiver) => format!(
+                    "{}.{}",
+                    node_text(receiver, source),
+                    node_text(name, source)
+                ),
+                None => node_text(name, source).to_owned(),
+            }
+        }
+        (SourceLanguage::Java, "object_creation_expression") => {
+            node_text(node.child_by_field_name("type")?, source).to_owned()
+        }
         _ => return None,
     };
     let target = target.trim();
@@ -6847,6 +7451,7 @@ fn language_call_site(node: Node<'_>, source: &[u8], language: SourceLanguage) -
         end_byte: node.end_byte(),
         target_name: simple_name.clone(),
         qualified_target: (target != simple_name).then(|| target.to_owned()),
+        late_bound: false,
         range: graph_range(node),
     })
 }
@@ -6916,6 +7521,7 @@ fn call_site(node: Node<'_>, source: &[u8]) -> Option<CallSite> {
         end_byte: node.end_byte(),
         target_name,
         qualified_target,
+        late_bound: false,
         range: graph_range(node),
     })
 }
@@ -6937,6 +7543,7 @@ fn go_generic_call_site(node: Node<'_>, source: &[u8]) -> Option<CallSite> {
         end_byte: node.end_byte(),
         target_name,
         qualified_target,
+        late_bound: false,
         range: graph_range(node),
     })
 }
@@ -7019,6 +7626,25 @@ fn package_name(node: Node<'_>, source: &[u8]) -> Option<String> {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         if let Some(package) = package_name(child, source) {
+            return Some(package);
+        }
+    }
+    None
+}
+
+fn java_package_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    if node.kind() == "package_declaration" {
+        let name = node.child_by_field_name("name").or_else(|| {
+            named_children(node)
+                .into_iter()
+                .find(|child| child.kind() == "scoped_identifier")
+        })?;
+        let text = node_text(name, source).trim();
+        return (!text.is_empty()).then(|| text.to_owned());
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if let Some(package) = java_package_name(child, source) {
             return Some(package);
         }
     }
@@ -9206,5 +9832,244 @@ mod tests {
             updated,
             build_go_codegraph(directory.path()).expect("full graph")
         );
+    }
+
+    #[test]
+    fn pom_manifest_direct_dependencies_exclude_managed_and_plugin_blocks() {
+        let pom = r#"<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <!-- coordinates of the project -->
+  <groupId>com.example</groupId>
+  <artifactId>adapter</artifactId>
+  <version>1.0.0</version>
+  <properties>
+    <groupId>ignored.in.properties</groupId>
+  </properties>
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>com.example</groupId>
+        <artifactId>managed-dep</artifactId>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+    </dependency>
+    <dependency>
+      <!-- dependency with a comment inside -->
+      <groupId>com.google.guava</groupId>
+      <artifactId>guava</artifactId>
+    </dependency>
+  </dependencies>
+</project>
+"#;
+        let (name, dependencies) = super::parse_pom_manifest(pom);
+        assert_eq!(name.as_deref(), Some("com.example:adapter"));
+        let mut dependencies = dependencies;
+        dependencies.sort();
+        assert_eq!(
+            dependencies,
+            vec![
+                "com.google.guava:guava".to_owned(),
+                "org.junit.jupiter:junit-jupiter".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn pom_manifest_rejects_malformed_xml_and_incomplete_coordinates() {
+        let (name, dependencies) = super::parse_pom_manifest("<project><groupId>g</groupId>");
+        assert_eq!(name, None);
+        assert!(dependencies.is_empty());
+
+        let (name, dependencies) =
+            super::parse_pom_manifest("<project><groupId>g</groupId><artifactId>a</artifactId>");
+        assert_eq!(name, None);
+        assert!(dependencies.is_empty());
+
+        let (name, dependencies) = super::parse_pom_manifest(
+            "<project><dependencies><dependency><groupId>g</groupId></dependency></dependencies></project>",
+        );
+        assert_eq!(name, None);
+        assert!(dependencies.is_empty());
+
+        let (name, _dependencies) =
+            super::parse_pom_manifest("<project><artifactId>only-artifact</artifactId></project>");
+        assert_eq!(name, None);
+    }
+
+    #[test]
+    fn java_type_target_filters_primitives_and_reduces_generics() {
+        assert_eq!(super::java_type_target("Base"), Some("Base".to_owned()));
+        assert_eq!(
+            super::java_type_target("com.example.Adapter"),
+            Some("com.example.Adapter".to_owned())
+        );
+        assert_eq!(
+            super::java_type_target("List<String>"),
+            Some("List".to_owned())
+        );
+        assert_eq!(
+            super::java_type_target("Map<String, int[]>"),
+            Some("Map".to_owned())
+        );
+        assert_eq!(
+            super::java_type_target("String[]"),
+            Some("String".to_owned())
+        );
+        for primitive in ["void", "int", "boolean", "var"] {
+            assert_eq!(super::java_type_target(primitive), None);
+        }
+        assert_eq!(super::java_type_target(""), None);
+        assert_eq!(super::java_type_target("two words"), None);
+    }
+
+    #[test]
+    fn java_declarations_cover_records_enums_and_annotation_types() {
+        let directory = tempdir().expect("tempdir");
+        let source = r"package demo;
+
+interface Marker { }
+
+interface Extended extends Marker { }
+
+@java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE)
+@interface Policy { }
+
+public record Point(int x, int y) implements Marker { }
+
+public enum Kind implements Marker {
+    ALPHA,
+    BRAVO
+}
+";
+        fs::write(directory.path().join("Shapes.java"), source).expect("shapes source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let kinds: BTreeSet<(String, String)> = artifact
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                node.qualified_name
+                    .clone()
+                    .map(|qualified_name| (qualified_name, node.kind.clone()))
+            })
+            .collect();
+        assert!(kinds.contains(&("Marker".to_owned(), "interface".to_owned())));
+        assert!(kinds.contains(&("Extended".to_owned(), "interface".to_owned())));
+        assert!(kinds.contains(&("Policy".to_owned(), "interface".to_owned())));
+        assert!(kinds.contains(&("Point".to_owned(), "class".to_owned())));
+        assert!(kinds.contains(&("Kind".to_owned(), "enum".to_owned())));
+        assert!(kinds.contains(&("Kind.ALPHA".to_owned(), "constant".to_owned())));
+        assert!(kinds.contains(&("Kind.BRAVO".to_owned(), "constant".to_owned())));
+
+        let inherited: Vec<&str> = artifact
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == "inherits")
+            .map(|edge| edge.target_name.as_deref().unwrap_or_default())
+            .collect();
+        assert_eq!(inherited, vec!["Marker"]);
+
+        let implemented: BTreeSet<&str> = artifact
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == "implements")
+            .map(|edge| edge.target_name.as_deref().unwrap_or_default())
+            .collect();
+        assert_eq!(implemented, BTreeSet::from(["Marker"]));
+    }
+
+    #[test]
+    fn java_files_without_package_declaration_have_no_package() {
+        let directory = tempdir().expect("tempdir");
+        fs::write(
+            directory.path().join("Loose.java"),
+            "public class Loose { }\n",
+        )
+        .expect("loose source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        assert_eq!(artifact.files.len(), 1);
+        assert_eq!(artifact.files[0].package, None);
+        assert_eq!(artifact.files[0].language, "java");
+    }
+
+    #[test]
+    fn java_late_bound_rules_mark_reflection_but_not_plain_loads() {
+        let directory = tempdir().expect("tempdir");
+        fs::write(
+            directory.path().join("Plain.java"),
+            r"package demo;
+
+import java.util.ServiceLoader;
+
+public class Plain {
+    public int load(int value) {
+        return value;
+    }
+
+    public int caller(demo.Loader service) {
+        return service.load(1);
+    }
+
+    public Iterable<demo.Loader> discovered() {
+        return ServiceLoader.load(demo.Loader.class);
+    }
+}
+",
+        )
+        .expect("plain source");
+        fs::write(
+            directory.path().join("Loader.java"),
+            "package demo;\n\npublic interface Loader { }\n",
+        )
+        .expect("loader source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let caller = artifact
+            .nodes
+            .iter()
+            .find(|node| node.qualified_name.as_deref() == Some("Plain.caller"))
+            .expect("caller");
+        let discovered = artifact
+            .nodes
+            .iter()
+            .find(|node| node.qualified_name.as_deref() == Some("Plain.discovered"))
+            .expect("discovered");
+        let call = |source: &str, name: &str| {
+            artifact
+                .edges
+                .iter()
+                .find(|edge| {
+                    edge.kind == "calls"
+                        && edge.source == source
+                        && edge.target_name.as_deref() == Some(name)
+                })
+                .unwrap_or_else(|| panic!("missing call edge {name}"))
+        };
+        // A receiver-qualified `load` that is not `ServiceLoader.load` keeps
+        // ordinary name resolution: the local `Plain.load` is the unique
+        // candidate, so it resolves without any late-bound downgrade.
+        let plain_load = call(&caller.id, "service.load");
+        assert!(plain_load.resolved);
+        assert!(!plain_load.late_bound);
+        // `ServiceLoader.load` itself is late-bound and stays unresolved.
+        let service_load = call(&discovered.id, "ServiceLoader.load");
+        assert!(!service_load.resolved);
+        assert!(service_load.late_bound);
+        assert_eq!(service_load.resolution.as_deref(), Some("unresolved"));
     }
 }

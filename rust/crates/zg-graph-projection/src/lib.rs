@@ -508,6 +508,7 @@ pub fn map_edge_row(row: &UpstreamEdgeRow) -> Option<CodeGraphEdge> {
         resolved,
         ambiguous_candidates: Vec::new(),
         resolution: Some(resolution),
+        late_bound: false,
         range: edge_range(row.line, row.col),
     })
 }

@@ -109,7 +109,8 @@ route selection and freshness behavior.
 
 ## `zg --graph` and `zg --graph-query`
 
-Build a versioned codegraph snapshot for Go, Rust, TypeScript/TSX, and Python:
+Build a versioned codegraph snapshot for Go, Rust, TypeScript/TSX, Python, and
+Java:
 
 ```bash
 zg --graph [root]
@@ -140,10 +141,38 @@ and separates definite results from possible ambiguous candidates. Possible
 ambiguous targets are excluded unless `--include-possible` is supplied. Query
 results include the graph manifest and applied language call-facts context
 fingerprints, project languages, and relation capability statuses. `implements`
-is supported structurally for Rust and TypeScript/TSX; Go reports it as
+is supported structurally for Rust, TypeScript/TSX, and Java; Go reports it as
 unsupported because implicit interface satisfaction is not inferred. `depends_on`
 is supported only from explicit package manifests (`go.mod`, `Cargo.toml`,
-`pyproject.toml`, and `package.json`); `overrides` and `mixes_in` remain reserved.
+`pyproject.toml`, `package.json`, and Maven `pom.xml`); `overrides` and
+`mixes_in` remain reserved.
+
+### Java coverage boundary
+
+Java graph extraction is syntax-only. Declarations (classes, records,
+interfaces, annotation types, enums, enum constants, methods, constructors,
+fields), `extends`/`implements`, field/parameter/return type references,
+imports (including `static` and on-demand `.*` forms), method and constructor
+invocations, JUnit-family `@Test` annotations, and Maven `pom.xml` dependencies
+are extracted from tree-sitter parses. The boundary is deliberate:
+
+- Call and reference resolution stays name-based. A single same-name candidate
+  resolves as definite; multiple candidates are reported as `ambiguous` with
+  their candidate list; misses are `unresolved`. No name match is promoted to a
+  definite edge on any other basis.
+- Late-bound invocation is never resolved: runtime DI/IoC containers (Spring,
+  Quarkus CDI, Guice), `ServiceLoader`, reflection (`Class.forName`,
+  `Method.invoke`), dynamic proxies, and lambda dispatch remain `unresolved` or
+  `ambiguous` with evidence, because the binding target is a runtime decision.
+- Annotation-derived framework edges, semantic type resolution, and
+  `overrides`/`mixes_in` are out of scope here; see the follow-up semantic
+  overlay tracked in issue #130.
+- `pom.xml` contributes project identity (`groupId:artifactId`) and direct
+  `<dependencies>` only; `dependencyManagement`, plugin, and profile blocks are
+  excluded. Multi-module inheritance and BOM imports are not resolved.
+- Only single-type imports resolve to local files, via declared package plus
+  the Java one-public-type-per-file convention. On-demand (`.*`) imports stay
+  package-level edges.
 
 ## `zg --index`
 
