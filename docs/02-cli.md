@@ -172,9 +172,12 @@ are extracted from tree-sitter parses. The boundary is deliberate:
   from their initializer or iterable within the same statement chain,
   following bare-identifier alias chains (including parenthesized aliases)
   across declarations and assignments in lexically enclosing method
-  bodies; the same initializer evidence marks lambda-initialized bindings
-  and bindings constructed through `Proxy.newProxyInstance` as late-bound
-  for every call through them. Method references (`Foo::bar`) name their
+  bodies; the same initializer evidence marks lambda-initialized bindings,
+  bindings constructed through `Proxy.newProxyInstance`, and bindings whose
+  initializer or iterable routes through `ServiceLoader.load` as late-bound
+  for every call through them; `Method.invoke` through an untyped lambda
+  parameter is late-bound because the receiver type is not declared at the
+  call site. Method references (`Foo::bar`) name their
   target statically and are not late-bound. Conditional expressions over
   two known reflective bindings and interprocedural inference are out of
   scope for the syntax-only pass. Runtime DI/IoC container injection

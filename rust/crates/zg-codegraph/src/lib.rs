@@ -7276,6 +7276,13 @@ fn java_late_bound_invocation(
     if java_receiver_is_method_typed(node, source, receiver) {
         return true;
     }
+    // `invoke` through an untyped lambda parameter such as
+    // `wrap((proxy, method, args) -> method.invoke(target, args))`: the
+    // parameter's type is not declared at the call site, so resolving it
+    // to a project method by name would be a guess.
+    if java_receiver_is_lambda_parameter(node, source, receiver) {
+        return true;
+    }
     // Dynamic proxies and fully qualified reflective types: the file
     // explicitly imports the reflective proxy machinery or mentions a
     // reflective dispatch type in qualified form, so `.invoke(` on a simple
@@ -7641,6 +7648,11 @@ fn binding_holds_dynamic_dispatch(
     if initializer.contains("newProxyInstance(") {
         return true;
     }
+    // A binding produced by the service loader dispatches at runtime, for
+    // example `for (Handler h : ServiceLoader.load(Handler.class))`.
+    if initializer.contains("ServiceLoader.load(") {
+        return true;
+    }
     java_is_bare_identifier(initializer) && names.contains(initializer)
 }
 
@@ -7658,6 +7670,28 @@ fn java_expression_is_lambda(node: Node<'_>) -> bool {
             .is_some_and(java_expression_is_lambda),
         _ => false,
     }
+}
+
+/// True when `receiver` names a parameter of a lambda expression enclosing
+/// `node`. Lambda parameters have no declared type at the call site, so a
+/// reflective `invoke` through one is late-bound.
+fn java_receiver_is_lambda_parameter(node: Node<'_>, source: &[u8], receiver: &str) -> bool {
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        if parent.kind() == "lambda_expression"
+            && let Some(parameters) = parent.child_by_field_name("parameters")
+        {
+            for parameter in named_children(parameters) {
+                if parameter.kind() == "identifier"
+                    && node_text(parameter, source).trim() == receiver
+                {
+                    return true;
+                }
+            }
+        }
+        current = parent;
+    }
+    false
 }
 
 /// Decides whether a binding with the declared `type_text` and
@@ -11448,6 +11482,71 @@ public class Refs {
             .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some("task.run"))
             .expect("method-reference call");
         assert!(!call.late_bound);
+    }
+
+    #[test]
+    fn java_service_loader_bindings_and_lambda_parameters_stay_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // No reflective imports in scope: an enhanced-for variable bound by
+        // the service loader and an `invoke` through an untyped lambda
+        // parameter must both stay unresolved even though `handle` and
+        // `invoke` have sole same-name candidates.
+        fs::write(
+            directory.path().join("Services.java"),
+            r"package demo;
+
+public class Services {
+    public void handle(demo.Handler handler) { }
+
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    public void iterate() {
+        for (demo.Handler h : java.util.ServiceLoader.load(demo.Handler.class)) {
+            h.handle(h);
+        }
+    }
+
+    public Object wrap(Object target) {
+        return demo.Handlers.wrap((proxy, method, args) -> method.invoke(target, args));
+    }
+}
+",
+        )
+        .expect("services source");
+        fs::write(
+            directory.path().join("Handler.java"),
+            "package demo;\n\npublic interface Handler { }\n",
+        )
+        .expect("handler source");
+        fs::write(
+            directory.path().join("Handlers.java"),
+            "package demo;\n\npublic class Handlers {\n    public static Object wrap(demo.Invoker invoker) {\n        return null;\n    }\n}\n",
+        )
+        .expect("handlers source");
+        fs::write(
+            directory.path().join("Invoker.java"),
+            "package demo;\n\npublic interface Invoker { }\n",
+        )
+        .expect("invoker source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let call = |name: &str| {
+            artifact
+                .edges
+                .iter()
+                .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("missing call edge for {name}"))
+        };
+        let handle = call("h.handle");
+        assert!(handle.late_bound);
+        assert!(!handle.resolved);
+        assert_eq!(handle.resolution.as_deref(), Some("unresolved"));
+        let invoke = call("method.invoke");
+        assert!(invoke.late_bound);
+        assert!(!invoke.resolved);
+        assert_eq!(invoke.resolution.as_deref(), Some("unresolved"));
     }
 
     #[test]
