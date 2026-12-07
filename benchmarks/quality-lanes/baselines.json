@@ -30,6 +30,14 @@
         "commit": "9ff8a1f35b8270644b5475ecf563e29b53f58a4f",
         "model": "auto",
         "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47887130978-pr131",
+        "binary_sha256": "0477898d9d32670f12828a84499139f54fa4bb51ff186df2697df1ccfb2ff581",
+        "commit": "5ae4c30cf22137c37eba0dd511a7aa5bbd5bfe1a",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #131 (Java syntax codegraph): the qeval lane reproduced the pinned floors byte-identically and the multilanguage lane measured within the documented epsilon, so no floor changed. The codegraph-only changes in the PR do not touch the retrieval ranking path."
       }
     ],
     "identity_note": "Issue #127: the retrieval floors below are only evidence for runs from a binary whose sha256 is listed in binary_identities; the gate exits 3 with BUILD IDENTITY MISMATCH for any other artifact and skips the metric comparison. The pinned identity is the ubuntu-24.04 CI binary of run 47363647372 (the build-identity change's own pipeline run), which reproduced the go-workflow-discovery-v1 floors exactly; the macOS artifact that originally measured the floors is named in historical_floor_source below and cannot be hash-pinned. An entry is added only for a binary whose full run against these floors has been reviewed.",
