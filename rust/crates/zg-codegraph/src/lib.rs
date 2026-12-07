@@ -7586,40 +7586,6 @@ fn java_scope_binding_names(
         }
         current = parent;
     }
-    for body in class_bodies.into_iter().rev() {
-        // Fields cannot alias variables, but they can alias each
-        // other (`static final Api B = A;` after a proxy field `A`),
-        // so field initializers iterate to a fixed point over the
-        // names discovered so far, in any declaration order.
-        let mut fields: Vec<String> = Vec::new();
-        loop {
-            let mut combined = names.clone();
-            combined.extend(fields.iter().cloned());
-            let mut discovered = Vec::new();
-            for field in named_children(body)
-                .into_iter()
-                .filter(|child| child.kind() == "field_declaration")
-            {
-                collect_declaration_binding_names(
-                    &field,
-                    source,
-                    &combined,
-                    &mut discovered,
-                    evidence,
-                    service_loader_static_import,
-                );
-            }
-            let mut discovered = discovered
-                .into_iter()
-                .filter(|name| !fields.contains(name))
-                .collect::<Vec<_>>();
-            if discovered.is_empty() {
-                break;
-            }
-            fields.append(&mut discovered);
-        }
-        names.extend(fields);
-    }
     if evidence == BindingEvidence::Reflective {
         for method in &methods {
             if let Some(parameters) = method.child_by_field_name("parameters") {
@@ -7644,9 +7610,31 @@ fn java_scope_binding_names(
         .iter()
         .filter_map(|method| method.child_by_field_name("body"))
         .collect();
-    // Fixed point: each pass can discover aliases of bindings found earlier.
+    // Outer fixed point across both field declarations and method bodies:
+    // a local-class field aliasing a captured local (`final Runnable alias
+    // = task;` where `task` is a lambda-initialized local of the enclosing
+    // method) must be revisited after the method-body pass discovers the
+    // local, and field-to-field aliases resolve in any declaration order.
+    // Each cycle runs the enclosing-class field passes (outermost first,
+    // so an outer proxy field is available to inner aliases) and then the
+    // method-body passes; the loop ends when a cycle discovers nothing.
     loop {
         let mut discovered: Vec<String> = Vec::new();
+        for body in class_bodies.iter().rev() {
+            for field in named_children(*body)
+                .into_iter()
+                .filter(|child| child.kind() == "field_declaration")
+            {
+                collect_declaration_binding_names(
+                    &field,
+                    source,
+                    &names,
+                    &mut discovered,
+                    evidence,
+                    service_loader_static_import,
+                );
+            }
+        }
         let mut pending = bodies.clone();
         while let Some(candidate) = pending.pop() {
             match candidate.kind() {
@@ -11942,6 +11930,56 @@ public class Nested {
                 .iter()
                 .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some(receiver))
                 .unwrap_or_else(|| panic!("missing call edge for {receiver}"));
+            assert!(edge.late_bound, "{receiver} must be late-bound");
+            assert!(!edge.resolved, "{receiver} must not resolve definite");
+            assert_eq!(edge.resolution.as_deref(), Some("unresolved"));
+        }
+    }
+
+    #[test]
+    fn java_local_class_field_alias_of_captured_local_stays_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // A local-class field aliasing a lambda-initialized local of the
+        // enclosing method (`final Runnable alias = task;`) must inherit
+        // the lambda evidence: the alias is only discoverable after the
+        // method-body pass finds the captured local, so the field pass has
+        // to be revisited as captured locals are discovered. Both
+        // `alias.run()` and `task.run()` stay unresolved even though `run`
+        // has a sole same-name candidate.
+        fs::write(
+            directory.path().join("LocalAlias.java"),
+            r"package demo;
+
+public class LocalAlias {
+    public void run() { }
+
+    public void start() {
+        Runnable task = () -> { };
+        class Inner {
+            final Runnable alias = task;
+
+            void dispatch() {
+                alias.run();
+            }
+        }
+        task.run();
+        new Inner().dispatch();
+    }
+}
+",
+        )
+        .expect("local alias source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let call = |name: &str| {
+            artifact
+                .edges
+                .iter()
+                .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("missing call edge for {name}"))
+        };
+        for receiver in ["alias.run", "task.run"] {
+            let edge = call(receiver);
             assert!(edge.late_bound, "{receiver} must be late-bound");
             assert!(!edge.resolved, "{receiver} must not resolve definite");
             assert_eq!(edge.resolution.as_deref(), Some("unresolved"));
