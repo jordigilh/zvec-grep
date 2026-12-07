@@ -577,7 +577,8 @@ impl<'source> LanguageCollector<'source> {
             source,
             language,
             path,
-            mentions_reflective_dispatch: java_source_mentions_reflective_dispatch(source),
+            mentions_reflective_dispatch: language == SourceLanguage::Java
+                && java_source_mentions_reflective_dispatch(source),
             scopes: Vec::new(),
             definitions: Vec::new(),
             imports: BTreeSet::new(),
@@ -7149,8 +7150,11 @@ fn java_late_bound_invocation(
 /// Qualified type text whose presence anywhere in a file marks it as
 /// engaging reflective dispatch, covering fully qualified spellings that
 /// need no import.
-const JAVA_REFLECTION_TYPE_TEXTS: &[&str] =
-    &["java.lang.reflect.Method", "java.lang.invoke.MethodHandle"];
+const JAVA_REFLECTION_TYPE_TEXTS: &[&str] = &[
+    "java.lang.reflect.Method",
+    "java.lang.invoke.MethodHandle",
+    "java.lang.reflect.InvocationHandler",
+];
 
 /// Returns true when the source text mentions a reflective dispatch type in
 /// fully qualified form anywhere.
@@ -7261,12 +7265,10 @@ fn java_declaration_binds_method(
     receiver: &str,
     declarators: bool,
 ) -> bool {
-    let type_is_method = declaration
+    let type_text = declaration
         .child_by_field_name("type")
-        .is_some_and(|type_node| java_type_is_reflective_dispatch(node_text(type_node, source)));
-    if !type_is_method {
-        return false;
-    }
+        .map(|type_node| node_text(type_node, source).trim())
+        .unwrap_or_default();
     if declarators {
         named_children(*declaration)
             .into_iter()
@@ -7275,12 +7277,27 @@ fn java_declaration_binds_method(
                 declarator
                     .child_by_field_name("name")
                     .is_some_and(|name| node_text(name, source).trim() == receiver)
+                    && (java_type_is_reflective_dispatch(type_text)
+                        || java_var_binds_reflection(declarator, type_text, source))
             })
     } else {
-        declaration
-            .child_by_field_name("name")
-            .is_some_and(|name| node_text(name, source).trim() == receiver)
+        java_type_is_reflective_dispatch(type_text)
+            && declaration
+                .child_by_field_name("name")
+                .is_some_and(|name| node_text(name, source).trim() == receiver)
     }
+}
+
+/// A `var` local inherits reflective dispatch when its initializer routes
+/// through a reflective lookup, for example
+/// `var m = c.getMethod("x"); m.invoke(target)`.
+fn java_var_binds_reflection(declarator: Node<'_>, type_text: &str, source: &[u8]) -> bool {
+    if type_text != "var" {
+        return false;
+    }
+    declarator
+        .child_by_field_name("value")
+        .is_some_and(|value| java_receiver_is_reflection_chain(node_text(value, source)))
 }
 
 /// Recognizes `Method`, `MethodHandle`, and their fully qualified or array
@@ -7289,7 +7306,12 @@ fn java_type_is_reflective_dispatch(raw: &str) -> bool {
     let target = raw.trim().trim_end_matches("[]").trim();
     matches!(
         target,
-        "Method" | "java.lang.reflect.Method" | "MethodHandle" | "java.lang.invoke.MethodHandle"
+        "Method"
+            | "java.lang.reflect.Method"
+            | "MethodHandle"
+            | "java.lang.invoke.MethodHandle"
+            | "InvocationHandler"
+            | "java.lang.reflect.InvocationHandler"
     )
 }
 
@@ -10367,6 +10389,55 @@ public class Chain {
         assert!(local_invoke.late_bound);
         assert!(!local_invoke.resolved);
         assert_eq!(local_invoke.resolution.as_deref(), Some("unresolved"));
+    }
+
+    #[test]
+    fn java_var_initializers_and_invocation_handlers_stay_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // No imports and no fully qualified Method text: the var initializer
+        // chain and the InvocationHandler parameter are the only evidence.
+        fs::write(
+            directory.path().join("VarHandler.java"),
+            r#"package demo;
+
+public class VarHandler {
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    public Object varCase(Class<?> c, Object target) throws Exception {
+        var m = c.getMethod("run");
+        return m.invoke(target);
+    }
+
+    public Object handlerCase(java.lang.reflect.InvocationHandler h, Object proxy, Object[] args)
+            throws Exception {
+        return h.invoke(proxy, null, args);
+    }
+}
+"#,
+        )
+        .expect("var handler source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let invokes = artifact
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.kind == "calls"
+                    && edge
+                        .target_name
+                        .as_deref()
+                        .is_some_and(|name| name.ends_with(".invoke"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(invokes.len(), 2, "expected two .invoke sites: {invokes:#?}");
+        for edge in invokes {
+            assert!(edge.late_bound, "not late-bound: {edge:#?}");
+            assert!(!edge.resolved, "resolved reflective invoke: {edge:#?}");
+            assert!(edge.target.is_none());
+            assert_eq!(edge.resolution.as_deref(), Some("unresolved"));
+        }
     }
 
     #[test]
