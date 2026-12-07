@@ -5279,7 +5279,10 @@ fn parse_pom_manifest(text: &str) -> (Option<String>, Vec<String>) {
                 continue;
             }
             if let Some(end) = text[position..].find("]]>") {
+                // The generic tag scan stopped at a '>' inside the CDATA
+                // section; that '>' is content, not markup.
                 content.push_str(cdata);
+                content.push('>');
                 content.push_str(&text[position..position + end]);
                 position += end + 3;
                 continue;
@@ -7018,9 +7021,9 @@ fn java_test_annotation(node: Node<'_>, language: SourceLanguage, source: &[u8])
     false
 }
 
-/// Invocation names that are runtime reflection or proxy entry points when
-/// they appear with a receiver. Statically evident Java does not use these
-/// names for ordinary direct calls on a local receiver.
+/// Invocation names that are runtime reflection, proxy, or method-handle
+/// entry points when they appear with a receiver. Statically evident Java
+/// does not use these names for ordinary direct calls on a local receiver.
 ///
 /// This list is deliberately conservative: a business method that happens to
 /// share one of these names (for example a registry `getMethods()`) is
@@ -7031,32 +7034,52 @@ const JAVA_REFLECTION_ENTRY_NAMES: &[&str] = &[
     "newInstance",
     "getDeclaredConstructor",
     "getConstructor",
+    "getConstructors",
+    "getDeclaredConstructors",
     "getMethod",
     "getDeclaredMethod",
     "getMethods",
+    "getDeclaredMethods",
     "newProxyInstance",
     "getBean",
+    "invokeExact",
+    "findVirtual",
+    "findStatic",
+    "findSpecial",
+    "findConstructor",
 ];
 
-/// Receiver call-chain segments that route through the reflective lookup
-/// machinery, such as `Class.forName(name).getMethod("run").invoke(...)`.
+/// Receiver call-chain segments that route through the reflective lookup,
+/// proxy construction, or method-handle machinery, such as
+/// `Class.forName(name).getMethod("run").invoke(...)` or
+/// `MethodHandles.lookup().findVirtual(...).invoke(...)`.
 const JAVA_REFLECTION_CHAIN_SEGMENTS: &[&str] = &[
     "forName",
     "newInstance",
     "getDeclaredConstructor",
     "getConstructor",
+    "getConstructors",
+    "getDeclaredConstructors",
     "getMethod",
     "getDeclaredMethod",
     "getMethods",
+    "getDeclaredMethods",
     "newProxyInstance",
+    "lookup",
+    "findVirtual",
+    "findStatic",
+    "findSpecial",
+    "findConstructor",
 ];
 
-/// Java reflection imports that mark a file as engaging the dynamic proxy or
-/// reflective invocation machinery.
+/// Java reflection and method-handle imports that mark a file as engaging
+/// the dynamic proxy, reflective invocation, or runtime dispatch machinery.
 const JAVA_REFLECTION_IMPORTS: &[&str] = &[
     "java.lang.reflect.Method",
     "java.lang.reflect.InvocationHandler",
     "java.lang.reflect.Proxy",
+    "java.lang.invoke.MethodHandle",
+    "java.lang.invoke.MethodHandles",
 ];
 
 /// Decides whether a Java call site is late-bound: the callee is chosen at
@@ -7090,9 +7113,9 @@ fn java_late_bound_invocation(
         return java_receiver_is_reflection_chain(receiver);
     }
     // `Method.invoke` through a reflection-typed receiver: the enclosing
-    // method declares a `java.lang.reflect.Method` parameter or local
-    // variable carrying the receiver's name.
-    if java_enclosing_method_declares_method_binding(node, source, receiver) {
+    // method or class declares a `java.lang.reflect.Method` (or
+    // `java.lang.invoke.MethodHandle`) binding carrying the receiver's name.
+    if java_receiver_is_method_typed(node, source, receiver) {
         return true;
     }
     // Dynamic proxies: the file explicitly imports the reflective proxy
@@ -7116,88 +7139,127 @@ fn java_receiver_is_reflection_chain(receiver: &str) -> bool {
 /// Returns true when the method or constructor enclosing `node` declares a
 /// `java.lang.reflect.Method`-typed parameter or local variable named
 /// `receiver`.
-fn java_enclosing_method_declares_method_binding(
-    node: Node<'_>,
-    source: &[u8],
-    receiver: &str,
-) -> bool {
+/// Returns true when the method, constructor, or enclosing class of `node`
+/// declares a reflective-dispatch-typed binding (a `java.lang.reflect.Method`
+/// or `java.lang.invoke.MethodHandle`) named `receiver`. Parameters,
+/// enhanced-for variables, local variables, and fields all count; array
+/// indexing on the receiver (`.invoke` on `all[0]`) is reduced to the array
+/// name and its element type.
+fn java_receiver_is_method_typed(node: Node<'_>, source: &[u8], receiver: &str) -> bool {
+    // Reduce `all[0]` to `all` so an array of reflective bindings matches
+    // its declared element type.
+    let receiver = receiver.split('[').next().unwrap_or(receiver).trim();
+    if receiver.is_empty() {
+        return false;
+    }
     let mut current = node;
+    let mut method: Option<Node<'_>> = None;
     while let Some(parent) = current.parent() {
+        if method.is_none()
+            && matches!(
+                parent.kind(),
+                "method_declaration" | "constructor_declaration"
+            )
+        {
+            method = Some(parent);
+        }
         if matches!(
             parent.kind(),
-            "method_declaration" | "constructor_declaration"
+            "class_declaration"
+                | "interface_declaration"
+                | "record_declaration"
+                | "enum_declaration"
         ) {
-            if let Some(parameters) = parent.child_by_field_name("parameters")
-                && named_children(parameters)
+            // Fields of the enclosing class are in scope for the receiver.
+            if let Some(body) = parent.child_by_field_name("body")
+                && named_children(body)
                     .into_iter()
-                    .filter(|parameter| parameter.kind() == "formal_parameter")
-                    .any(|parameter| {
-                        java_binding_is_method_typed(&parameter, source, "name", receiver)
-                    })
+                    .filter(|child| child.kind() == "field_declaration")
+                    .any(|field| java_declaration_binds_method(&field, source, receiver, true))
             {
                 return true;
             }
-            return java_method_body_declares_method_variable(parent, source, receiver);
         }
         current = parent;
     }
-    false
-}
-
-/// Checks one declaration node for a `Method`-typed binding named `receiver`.
-/// `name_field` selects the binding-name field for parameters; local
-/// variable declarators are inspected separately.
-fn java_binding_is_method_typed(
-    declaration: &Node<'_>,
-    source: &[u8],
-    name_field: &str,
-    receiver: &str,
-) -> bool {
-    let type_text = declaration
-        .child_by_field_name("type")
-        .map(|type_node| node_text(type_node, source).trim())
-        .unwrap_or_default();
-    let name_text = declaration
-        .child_by_field_name(name_field)
-        .or_else(|| named_children(*declaration).into_iter().last())
-        .map(|name| node_text(name, source).trim())
-        .unwrap_or_default();
-    matches!(type_text, "Method" | "java.lang.reflect.Method") && name_text == receiver
-}
-
-/// Scans a method body for `Method receiver = ...` local declarations.
-fn java_method_body_declares_method_variable(
-    method: Node<'_>,
-    source: &[u8],
-    receiver: &str,
-) -> bool {
+    let Some(method) = method else {
+        return false;
+    };
+    if let Some(parameters) = method.child_by_field_name("parameters")
+        && named_children(parameters)
+            .into_iter()
+            .filter(|parameter| parameter.kind() == "formal_parameter")
+            .any(|parameter| java_declaration_binds_method(&parameter, source, receiver, false))
+    {
+        return true;
+    }
     let Some(body) = method.child_by_field_name("body") else {
         return false;
     };
     let mut pending = vec![body];
     while let Some(candidate) = pending.pop() {
-        if candidate.kind() == "local_variable_declaration"
-            && named_children(candidate)
-                .into_iter()
-                .filter(|child| child.kind() == "variable_declarator")
-                .any(|declarator| {
-                    let type_text = candidate
-                        .child_by_field_name("type")
-                        .map(|type_node| node_text(type_node, source).trim())
-                        .unwrap_or_default();
-                    let name_text = declarator
-                        .child_by_field_name("name")
-                        .map(|name| node_text(name, source).trim())
-                        .unwrap_or_default();
-                    matches!(type_text, "Method" | "java.lang.reflect.Method")
-                        && name_text == receiver
-                })
-        {
-            return true;
+        match candidate.kind() {
+            "local_variable_declaration" => {
+                if java_declaration_binds_method(&candidate, source, receiver, true) {
+                    return true;
+                }
+            }
+            "enhanced_for_statement" => {
+                if let Some(type_node) = candidate.child_by_field_name("type")
+                    && let Some(name) = candidate.child_by_field_name("name")
+                    && java_type_is_reflective_dispatch(node_text(type_node, source))
+                    && node_text(name, source).trim() == receiver
+                {
+                    return true;
+                }
+            }
+            _ => {}
         }
         pending.extend(named_children(candidate));
     }
     false
+}
+
+/// Checks one declaration node for a reflective-dispatch-typed binding named
+/// `receiver`. `declarators` selects whether the binding names live in
+/// `variable_declarator` children (local variables and fields) or in the
+/// node's own `name` field (parameters).
+fn java_declaration_binds_method(
+    declaration: &Node<'_>,
+    source: &[u8],
+    receiver: &str,
+    declarators: bool,
+) -> bool {
+    let type_is_method = declaration
+        .child_by_field_name("type")
+        .is_some_and(|type_node| java_type_is_reflective_dispatch(node_text(type_node, source)));
+    if !type_is_method {
+        return false;
+    }
+    if declarators {
+        named_children(*declaration)
+            .into_iter()
+            .filter(|child| child.kind() == "variable_declarator")
+            .any(|declarator| {
+                declarator
+                    .child_by_field_name("name")
+                    .is_some_and(|name| node_text(name, source).trim() == receiver)
+            })
+    } else {
+        declaration
+            .child_by_field_name("name")
+            .is_some_and(|name| node_text(name, source).trim() == receiver)
+    }
+}
+
+/// Recognizes `Method`, `MethodHandle`, and their fully qualified or array
+/// forms as reflective dispatch types.
+fn java_type_is_reflective_dispatch(raw: &str) -> bool {
+    let target = raw.trim().trim_end_matches("[]").trim();
+    matches!(
+        target,
+        "Method" | "java.lang.reflect.Method" | "MethodHandle" | "java.lang.invoke.MethodHandle"
+    )
 }
 
 fn is_test_name(name: &str) -> bool {
@@ -9265,17 +9327,20 @@ mod tests {
                     });
                 assert!(edge.resolved, "{language}: {edge:#?}");
                 assert!(edge.target.is_some(), "{language}: {edge:#?}");
-                if expected.kind != "imports" {
+                if let Some(resolution) = edge.resolution.as_deref() {
                     // `imports` edges have both structural (module) and
                     // syntax (imported symbol) producers; other kinds pin
                     // their producer label exactly.
-                    assert_eq!(
-                        edge.resolution.as_deref(),
-                        Some(match expected.kind.as_str() {
-                            "contains" => "structural",
-                            "depends_on" => "manifest",
-                            _ => "syntax",
-                        })
+                    let expected: &[&str] = match expected.kind.as_str() {
+                        "contains" => &["structural"],
+                        "depends_on" => &["manifest"],
+                        "imports" => &["syntax", "structural"],
+                        _ => &["syntax"],
+                    };
+                    assert!(
+                        expected.contains(&resolution),
+                        "{language}: unexpected resolution {resolution:?} for {}",
+                        edge.kind
                     );
                 }
             }
@@ -10325,5 +10390,109 @@ public class QualifiedTests {
             dependencies,
             vec!["org.junit.jupiter:junit-jupiter".to_owned()]
         );
+
+        // A '>' inside CDATA is content, not markup.
+        let (name, _) = super::parse_pom_manifest(
+            "<project><groupId>x</groupId><artifactId><![CDATA[a>b]]></artifactId></project>",
+        );
+        assert_eq!(name.as_deref(), Some("x:a>b"));
+    }
+
+    #[test]
+    fn java_reflection_iteration_and_method_handles_stay_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // No `java.lang.reflect` import in scope: every reflective dispatch
+        // below must be caught by call-chain or typed-binding evidence.
+        fs::write(
+            directory.path().join("Dispatch.java"),
+            r#"package demo;
+
+public class Dispatch {
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    public Object iterate(Class<?> c, Object target) throws Exception {
+        return c.getDeclaredMethods()[0].invoke(target);
+    }
+
+    public Object loop(java.lang.reflect.Method[] methods, Object target) throws Exception {
+        for (java.lang.reflect.Method m : methods) {
+            return m.invoke(target);
+        }
+        return null;
+    }
+
+    public Object array(java.lang.reflect.Method[] methods, Object target) throws Exception {
+        return methods[0].invoke(target);
+    }
+
+    public Object handle(Object target) throws Exception {
+        java.lang.invoke.MethodHandle handle = null;
+        return handle.invoke(target);
+    }
+
+    public Object exact(java.lang.invoke.MethodHandle handle, Object target) throws Throwable {
+        return handle.invokeExact(target);
+    }
+
+    public Object lookup(Class<?> c, Object target) throws Throwable {
+        return java.lang.invoke.MethodHandles.lookup().findVirtual(c, "run", null).invoke(target);
+    }
+}
+"#,
+        )
+        .expect("dispatch source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let late_bound_invokes: Vec<&super::CodeGraphEdge> = artifact
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.kind == "calls"
+                    && edge
+                        .target_name
+                        .as_deref()
+                        .is_some_and(|name| name.ends_with(".invoke"))
+            })
+            .collect();
+        assert_eq!(
+            late_bound_invokes.len(),
+            5,
+            "expected the five reflective .invoke sites, got {late_bound_invokes:#?}"
+        );
+        for edge in late_bound_invokes {
+            assert!(edge.late_bound, "not late-bound: {edge:#?}");
+            assert!(!edge.resolved, "resolved reflective invoke: {edge:#?}");
+            assert!(edge.target.is_none());
+            assert_eq!(edge.resolution.as_deref(), Some("unresolved"));
+        }
+        // `invokeExact` is a method-handle entry point by name alone.
+        let exact = artifact
+            .edges
+            .iter()
+            .find(|edge| {
+                edge.kind == "calls"
+                    && edge
+                        .target_name
+                        .as_deref()
+                        .is_some_and(|name| name.ends_with(".invokeExact"))
+            })
+            .expect("invokeExact edge");
+        assert!(exact.late_bound);
+        assert!(!exact.resolved);
+        // The lookup chain itself routes through method-handle machinery.
+        let find_virtual = artifact
+            .edges
+            .iter()
+            .find(|edge| {
+                edge.kind == "calls"
+                    && edge
+                        .target_name
+                        .as_deref()
+                        .is_some_and(|name| name.ends_with(".findVirtual"))
+            })
+            .expect("findVirtual edge");
+        assert!(find_virtual.late_bound);
     }
 }
