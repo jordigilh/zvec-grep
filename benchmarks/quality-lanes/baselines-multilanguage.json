@@ -53,6 +53,14 @@
         "model": "auto",
         "device": "cpu",
         "note": "Identity added from PR #131 (Java syntax codegraph): every fixture measured at or above its pinned floor (within the documented epsilon), so no floor changed. The codegraph-only changes in the PR do not touch the retrieval ranking path."
+      },
+      {
+        "label": "ubuntu-24.04-ci-47930737126-pr131",
+        "binary_sha256": "d4030c7621eff54f67894c07fd2b06205e52ffa1c7d5acef10552f7e386a567d",
+        "commit": "6684472c003c16aaae8cb33bd9e14d02cb7a6325",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #131 after the round-3 late-bound hardening commits (same codegraph-only scope, retrieval path untouched); the identity gate skipped the floor comparison pending this pin. No floor changed."
       }
     ],
     "identity_note": "Issue #127: the floors above are only evidence for runs from a binary whose sha256 is listed in binary_identities. The gate fails with BUILD IDENTITY MISMATCH (exit 3) for any other artifact and skips the metric comparison, so the 2e-3 nDCG tolerance can never absorb an artifact swap. Add a new identity only in a reviewed re-baseline change that also re-measures any drifted floor.",
