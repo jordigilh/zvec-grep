@@ -7187,6 +7187,12 @@ fn java_receiver_is_method_typed(node: Node<'_>, source: &[u8], receiver: &str) 
     if receiver.is_empty() {
         return false;
     }
+    // Collect the names of every binding in scope that holds reflective
+    // dispatch: parameters, enclosing-class fields, locals, and enhanced-for
+    // variables. `var` bindings inherit reflectiveness from an initializer
+    // or iterable that routes through a reflective lookup, following bare
+    // identifier aliases to a fixed point.
+    let mut names: BTreeSet<String> = BTreeSet::new();
     let mut current = node;
     let mut method: Option<Node<'_>> = None;
     while let Some(parent) = current.parent() {
@@ -7204,104 +7210,148 @@ fn java_receiver_is_method_typed(node: Node<'_>, source: &[u8], receiver: &str) 
                 | "interface_declaration"
                 | "record_declaration"
                 | "enum_declaration"
-        ) {
-            // Fields of the enclosing class are in scope for the receiver.
-            if let Some(body) = parent.child_by_field_name("body")
-                && named_children(body)
-                    .into_iter()
-                    .filter(|child| child.kind() == "field_declaration")
-                    .any(|field| java_declaration_binds_method(&field, source, receiver, true))
+        ) && let Some(body) = parent.child_by_field_name("body")
+        {
+            for field in named_children(body)
+                .into_iter()
+                .filter(|child| child.kind() == "field_declaration")
             {
-                return true;
+                collect_declaration_binding_names(&field, source, &names, &mut Vec::new());
             }
         }
         current = parent;
     }
     let Some(method) = method else {
-        return false;
+        return names.contains(receiver);
     };
-    if let Some(parameters) = method.child_by_field_name("parameters")
-        && named_children(parameters)
+    if let Some(parameters) = method.child_by_field_name("parameters") {
+        for parameter in named_children(parameters)
             .into_iter()
             .filter(|parameter| parameter.kind() == "formal_parameter")
-            .any(|parameter| java_declaration_binds_method(&parameter, source, receiver, false))
-    {
-        return true;
+        {
+            let type_text = parameter
+                .child_by_field_name("type")
+                .map(|type_node| node_text(type_node, source).trim())
+                .unwrap_or_default();
+            if java_type_is_reflective_dispatch(type_text)
+                && let Some(name) = parameter.child_by_field_name("name")
+            {
+                names.insert(node_text(name, source).trim().to_owned());
+            }
+        }
     }
     let Some(body) = method.child_by_field_name("body") else {
-        return false;
+        return names.contains(receiver);
     };
-    let mut pending = vec![body];
-    while let Some(candidate) = pending.pop() {
-        match candidate.kind() {
-            "local_variable_declaration" => {
-                if java_declaration_binds_method(&candidate, source, receiver, true) {
-                    return true;
+    // Fixed point: each pass can discover aliases of bindings found earlier.
+    loop {
+        let mut discovered: Vec<String> = Vec::new();
+        let mut pending = vec![body];
+        while let Some(candidate) = pending.pop() {
+            match candidate.kind() {
+                "local_variable_declaration" => {
+                    collect_declaration_binding_names(&candidate, source, &names, &mut discovered);
                 }
-            }
-            "enhanced_for_statement" => {
-                if let Some(type_node) = candidate.child_by_field_name("type")
-                    && let Some(name) = candidate.child_by_field_name("name")
-                    && java_type_is_reflective_dispatch(node_text(type_node, source))
-                    && node_text(name, source).trim() == receiver
-                {
-                    return true;
+                "enhanced_for_statement" => {
+                    collect_enhanced_for_binding_name(&candidate, source, &names, &mut discovered);
                 }
+                _ => {}
             }
-            _ => {}
+            pending.extend(named_children(candidate));
         }
-        pending.extend(named_children(candidate));
+        if discovered.is_empty() {
+            break;
+        }
+        names.extend(discovered);
     }
-    false
+    names.contains(receiver)
 }
 
-/// Checks one declaration node for a reflective-dispatch-typed binding named
-/// `receiver`. `declarators` selects whether the binding names live in
-/// `variable_declarator` children (local variables and fields) or in the
-/// node's own `name` field (parameters).
-fn java_declaration_binds_method(
+/// Adds locally declared binding names that hold reflective dispatch to
+/// `discovered`: reflective-typed declarators, plus `var` declarators whose
+/// initializer routes through a reflective lookup or aliases a known
+/// reflective binding.
+fn collect_declaration_binding_names(
     declaration: &Node<'_>,
     source: &[u8],
-    receiver: &str,
-    declarators: bool,
-) -> bool {
+    names: &BTreeSet<String>,
+    discovered: &mut Vec<String>,
+) {
     let type_text = declaration
         .child_by_field_name("type")
         .map(|type_node| node_text(type_node, source).trim())
         .unwrap_or_default();
-    if declarators {
-        named_children(*declaration)
-            .into_iter()
-            .filter(|child| child.kind() == "variable_declarator")
-            .any(|declarator| {
-                declarator
-                    .child_by_field_name("name")
-                    .is_some_and(|name| node_text(name, source).trim() == receiver)
-                    && (java_type_is_reflective_dispatch(type_text)
-                        || java_var_binds_reflection(declarator, type_text, source))
-            })
-    } else {
-        java_type_is_reflective_dispatch(type_text)
-            && declaration
-                .child_by_field_name("name")
-                .is_some_and(|name| node_text(name, source).trim() == receiver)
+    for declarator in named_children(*declaration)
+        .into_iter()
+        .filter(|child| child.kind() == "variable_declarator")
+    {
+        let Some(name) = declarator.child_by_field_name("name") else {
+            continue;
+        };
+        let name = node_text(name, source).trim();
+        if names.contains(name) || discovered.iter().any(|known| known == name) {
+            continue;
+        }
+        let initializer = declarator
+            .child_by_field_name("value")
+            .map(|value| node_text(value, source).trim())
+            .unwrap_or_default();
+        if binding_holds_reflective_dispatch(type_text, initializer, names) {
+            discovered.push(name.to_owned());
+        }
     }
 }
 
-/// A `var` local inherits reflective dispatch when its initializer routes
-/// through a reflective lookup, for example
-/// `var m = c.getMethod("x"); m.invoke(target)`.
-fn java_var_binds_reflection(declarator: Node<'_>, type_text: &str, source: &[u8]) -> bool {
-    if type_text != "var" {
+/// Adds an enhanced-for binding name that holds reflective dispatch:
+/// reflective-typed iterations, plus `var` iterations whose iterable routes
+/// through a reflective lookup or aliases a known reflective binding.
+fn collect_enhanced_for_binding_name(
+    statement: &Node<'_>,
+    source: &[u8],
+    names: &BTreeSet<String>,
+    discovered: &mut Vec<String>,
+) {
+    let Some(type_node) = statement.child_by_field_name("type") else {
+        return;
+    };
+    let Some(name) = statement.child_by_field_name("name") else {
+        return;
+    };
+    let name = node_text(name, source).trim();
+    if names.contains(name) || discovered.iter().any(|known| known == name) {
+        return;
+    }
+    let type_text = node_text(type_node, source).trim();
+    let iterable = statement
+        .child_by_field_name("value")
+        .map(|value| node_text(value, source).trim())
+        .unwrap_or_default();
+    if binding_holds_reflective_dispatch(type_text, iterable, names) {
+        discovered.push(name.to_owned());
+    }
+}
+
+/// Decides whether a binding with the declared `type_text` and
+/// `initializer` text holds reflective dispatch. `var` bindings inherit it
+/// from a reflective initializer chain or a bare-identifier alias of an
+/// already-known reflective binding.
+fn binding_holds_reflective_dispatch(
+    type_text: &str,
+    initializer: &str,
+    names: &BTreeSet<String>,
+) -> bool {
+    if java_type_is_reflective_dispatch(type_text) {
+        return true;
+    }
+    if type_text != "var" || initializer.is_empty() {
         return false;
     }
-    declarator
-        .child_by_field_name("value")
-        .is_some_and(|value| java_receiver_is_reflection_chain(node_text(value, source)))
+    java_receiver_is_reflection_chain(initializer)
+        || (java_is_bare_identifier(initializer) && names.contains(initializer))
 }
 
-/// Recognizes `Method`, `MethodHandle`, and their fully qualified or array
-/// forms as reflective dispatch types.
+/// Recognizes `Method`, `MethodHandle`, `InvocationHandler`, and their
+/// fully qualified or array forms as reflective dispatch types.
 fn java_type_is_reflective_dispatch(raw: &str) -> bool {
     let target = raw.trim().trim_end_matches("[]").trim();
     matches!(
@@ -7313,6 +7363,14 @@ fn java_type_is_reflective_dispatch(raw: &str) -> bool {
             | "InvocationHandler"
             | "java.lang.reflect.InvocationHandler"
     )
+}
+
+/// True for a plain Java identifier with no member access, call, or index. with no member access, call, or index.
+fn java_is_bare_identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|character| character.is_alphanumeric() || character == '_' || character == '$')
 }
 
 fn is_test_name(name: &str) -> bool {
@@ -10389,6 +10447,70 @@ public class Chain {
         assert!(local_invoke.late_bound);
         assert!(!local_invoke.resolved);
         assert_eq!(local_invoke.resolution.as_deref(), Some("unresolved"));
+    }
+
+    #[test]
+    fn java_var_iteration_and_aliases_stay_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // No imports and no qualified reflective text: the var iterable and
+        // alias chains are the only evidence.
+        fs::write(
+            directory.path().join("Iteration.java"),
+            r#"package demo;
+
+public class Iteration {
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    public Object varLoop(Class<?> c, Object target) throws Exception {
+        for (var m : c.getMethods()) {
+            return m.invoke(target);
+        }
+        return null;
+    }
+
+    public Object varIterable(Class<?> c, Object target) throws Exception {
+        var methods = c.getDeclaredMethods();
+        for (var m : methods) {
+            return m.invoke(target);
+        }
+        return null;
+    }
+
+    public Object alias(Class<?> c, Object target) throws Exception {
+        var m = c.getMethod("run");
+        var n = m;
+        return n.invoke(target);
+    }
+}
+"#,
+        )
+        .expect("iteration source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let invokes = artifact
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.kind == "calls"
+                    && edge
+                        .target_name
+                        .as_deref()
+                        .is_some_and(|name| name.ends_with(".invoke"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            invokes.len(),
+            3,
+            "expected three .invoke sites: {invokes:#?}"
+        );
+        for edge in invokes {
+            assert!(edge.late_bound, "not late-bound: {edge:#?}");
+            assert!(!edge.resolved, "resolved reflective invoke: {edge:#?}");
+            assert!(edge.target.is_none());
+            assert_eq!(edge.resolution.as_deref(), Some("unresolved"));
+        }
     }
 
     #[test]

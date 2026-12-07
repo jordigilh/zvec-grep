@@ -16,7 +16,8 @@
     "com/example/adapter/runtime/Handler.java",
     "com/example/adapter/runtime/HandlerImplA.java",
     "com/example/adapter/runtime/HandlerImplB.java",
-    "com/example/adapter/runtime/Invoker.java"
+    "com/example/adapter/runtime/Invoker.java",
+    "com/example/adapter/runtime/VarHandler.java"
   ],
   "context_files": [
     "pom.xml"
@@ -37,7 +38,8 @@
     "com/example/adapter/runtime/HandlerImplA.java": "35659a50d612add5daebc9c4a93d5cb17aca89eaed3a914b40759b0add3bc36d",
     "com/example/adapter/runtime/HandlerImplB.java": "cdfbbca16e29d0ef7e304c33259d12834f9cb2f693206458f31c0d85f81d8880",
     "com/example/adapter/runtime/Invoker.java": "07cb56f72bdf55f2c8fa73696b96164c65b2133f8a5e9f5cec293b9c40b08228",
-    "pom.xml": "99c3a2fb136eed0f0c55e27803dd8a968c62fba19b1bade0b9154db3f3ec9539"
+    "pom.xml": "99c3a2fb136eed0f0c55e27803dd8a968c62fba19b1bade0b9154db3f3ec9539",
+    "com/example/adapter/runtime/VarHandler.java": "d465b3b6da5e52ba534816667b61604bf79487f2bde35bc68bf8c93eb2ef2613"
   },
   "relations": [
     {
@@ -204,6 +206,11 @@
       "kind": "imports_from",
       "source": "com/example/adapter/Tests.java",
       "target": "com.example.adapter.runtime.Invoker"
+    },
+    {
+      "kind": "contains",
+      "source": "com/example/adapter/runtime/VarHandler.java",
+      "target": "VarHandler"
     }
   ],
   "absent_relations": [
@@ -300,6 +307,20 @@
       "resolution": "unresolved",
       "candidate_nodes": [],
       "late_bound": true
+    },
+    {
+      "caller": "varLoop",
+      "target_name": "handler.invoke",
+      "resolution": "unresolved",
+      "candidate_nodes": [],
+      "late_bound": true
+    },
+    {
+      "caller": "varLookup",
+      "target_name": "method.invoke",
+      "resolution": "unresolved",
+      "candidate_nodes": [],
+      "late_bound": true
     }
   ],
   "topology_qrels": {
@@ -364,7 +385,7 @@
     }
   ],
   "community_qrels": {
-    "community_count": 18,
+    "community_count": 21,
     "communities": [
       [
         "com/example/adapter/Ambiguous.java::ambiguousCall"
@@ -423,6 +444,15 @@
       ],
       [
         "com/example/adapter/runtime/HandlerImplB.java::handle"
+      ],
+      [
+        "com/example/adapter/runtime/VarHandler.java::apply"
+      ],
+      [
+        "com/example/adapter/runtime/VarHandler.java::varLookup"
+      ],
+      [
+        "com/example/adapter/runtime/VarHandler.java::varLoop"
       ]
     ]
   }

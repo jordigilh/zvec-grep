@@ -167,7 +167,10 @@ are extracted from tree-sitter parses. The boundary is deliberate:
   Call sites proven late-bound carry `late_bound: true` on the edge. The
   detection is deliberately conservative: a business method sharing a
   reflection entry name (for example a registry `getMethods()`) is downgraded
-  to `unresolved` rather than risk a false definite edge.
+  to `unresolved` rather than risk a false definite edge. `var`-declared
+  bindings inherit reflective evidence from their initializer or iterable
+  within the same statement chain, including one-hop bare-identifier aliases;
+  interprocedural inference is out of scope for the syntax-only pass.
 - Annotation-derived framework edges, semantic type resolution, and
   `overrides`/`mixes_in` are out of scope here; see the follow-up semantic
   overlay tracked in issue #130.
