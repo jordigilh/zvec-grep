@@ -1818,6 +1818,7 @@ fn sort_edges(edges: &mut [CodeGraphEdge]) {
     });
 }
 
+#[allow(clippy::too_many_lines)]
 fn resolve_call_edges(
     edges: &mut [CodeGraphEdge],
     nodes: &[CodeGraphNode],
@@ -1863,20 +1864,31 @@ fn resolve_call_edges(
             edge.ambiguous_candidates.clear();
             continue;
         };
-        let simple_name = target_name
-            .rsplit("::")
-            .next()
-            .unwrap_or(target_name)
-            .rsplit('.')
-            .next()
-            .unwrap_or(target_name)
-            // Java constructor calls carry type arguments in the target
-            // text (`new Box<String>(...)` stores `Box<String>`); strip
-            // them for the lookup key so the candidate search matches the
-            // `Box` constructor declaration.
-            .split('<')
-            .next()
-            .unwrap_or(target_name);
+        // Java constructor calls carry type arguments in the target text
+        // (`new Box<String>(...)` stores `Box<String>`), and the arguments
+        // can themselves be qualified (`Box<java.lang.String>`), so cut at
+        // the first `<` before splitting the qualification. Rust
+        // turbofish targets (`Vec::<T>::new`) put the type arguments
+        // before the final segment, so those keep the qualification-first
+        // split.
+        let stripped = target_name.split('<').next().unwrap_or(target_name);
+        let simple_name = if stripped.is_empty() || stripped.ends_with("::") {
+            target_name
+                .rsplit("::")
+                .next()
+                .unwrap_or(target_name)
+                .rsplit('.')
+                .next()
+                .unwrap_or(target_name)
+        } else {
+            stripped
+                .rsplit("::")
+                .next()
+                .unwrap_or(stripped)
+                .rsplit('.')
+                .next()
+                .unwrap_or(stripped)
+        };
         let call = CallSite {
             start_byte: edge.range.as_ref().map_or(0, |range| range.start_byte),
             end_byte: edge.range.as_ref().map_or(0, |range| range.end_byte),
@@ -6779,7 +6791,9 @@ fn java_parameter_type_node(parameter: Node<'_>) -> Option<Node<'_>> {
 /// Normalized parameter signature for a Java method or constructor
 /// declaration: the declared parameter type texts joined with `,`. Used
 /// only inside node ids so same-name overloads stay distinct nodes;
-/// lookup keys remain overload-agnostic.
+/// lookup keys remain overload-agnostic. Array rank is preserved and
+/// normalized: `String... values`, `String[] values`, and
+/// `String values[]` all carry `String[]`.
 fn java_parameter_signature(node: Node<'_>, source: &[u8]) -> String {
     node.child_by_field_name("parameters")
         .map(|parameters| {
@@ -6788,8 +6802,26 @@ fn java_parameter_signature(node: Node<'_>, source: &[u8]) -> String {
                 .filter(|parameter| {
                     matches!(parameter.kind(), "formal_parameter" | "spread_parameter")
                 })
-                .filter_map(java_parameter_type_node)
-                .map(|type_node| node_text(type_node, source).trim())
+                .filter_map(|parameter| {
+                    java_parameter_type_node(parameter).map(|type_node| {
+                        let mut text = node_text(type_node, source).trim().to_owned();
+                        // The grammar puts `...` outside the spread
+                        // parameter's type node; encode varargs as one
+                        // array dimension.
+                        if parameter.kind() == "spread_parameter" {
+                            text.push_str("[]");
+                        }
+                        // C-style dimensions after the parameter name
+                        // (`String values[]`) are siblings of the type.
+                        for dimensions in named_children(parameter)
+                            .into_iter()
+                            .filter(|child| child.kind() == "dimensions")
+                        {
+                            text.push_str(node_text(dimensions, source).trim());
+                        }
+                        text
+                    })
+                })
                 .collect::<Vec<_>>()
                 .join(",")
         })
@@ -7252,8 +7284,13 @@ fn java_late_bound_invocation(
     // Lambda dispatch and dynamic proxies: a receiver whose binding was
     // initialized with a lambda expression or constructed through
     // `Proxy.newProxyInstance` dispatches at runtime, so any call through
-    // it stays unresolved rather than resolving definite by name.
-    if java_receiver_binding_is_dynamic(node, source, receiver) {
+    // it stays unresolved rather than resolving definite by name. A
+    // statically imported `ServiceLoader.load` used as an initializer or
+    // iterable is service-loader evidence too.
+    let service_loader_static_import = imports.iter().any(|import| {
+        import == "java.util.ServiceLoader.load" || import.ends_with(".ServiceLoader.load")
+    });
+    if java_receiver_binding_is_dynamic(node, source, receiver, service_loader_static_import) {
         return true;
     }
     if name != "invoke" {
@@ -7363,15 +7400,35 @@ fn java_receiver_is_method_typed(node: Node<'_>, source: &[u8], receiver: &str) 
     if receiver.is_empty() {
         return false;
     }
-    java_scope_binding_names(node, source, BindingEvidence::Reflective).contains(receiver)
+    java_scope_binding_names(node, source, BindingEvidence::Reflective, false).contains(receiver)
 }
 
 /// Returns true when `receiver` names a binding in scope that dispatches
-/// dynamically: a lambda initializer or a `Proxy.newProxyInstance`
-/// construction, following the same alias machinery as reflective
-/// bindings. A parenthesized receiver `((Api) proxy).serve()` is reduced
-/// to its innermost parenthesized text first.
-fn java_receiver_binding_is_dynamic(node: Node<'_>, source: &[u8], receiver: &str) -> bool {
+/// dynamically: a lambda initializer, a `Proxy.newProxyInstance`
+/// construction, or a service-loader-produced value, following the same
+/// alias machinery as reflective bindings. The receiver expression is
+/// walked through parentheses and casts first, so `((Api) proxy).serve()`
+/// keeps the proxy-initializer evidence; a plain receiver falls back to
+/// the (already `this.`-normalized) text.
+fn java_receiver_binding_is_dynamic(
+    node: Node<'_>,
+    source: &[u8],
+    receiver: &str,
+    service_loader_static_import: bool,
+) -> bool {
+    if let Some(object) = node.child_by_field_name("object")
+        && let Some(identifier) = java_innermost_receiver_identifier(object, source)
+    {
+        let identifier = node_text(identifier, source).trim();
+        return !identifier.is_empty()
+            && java_scope_binding_names(
+                node,
+                source,
+                BindingEvidence::Dynamic,
+                service_loader_static_import,
+            )
+            .contains(identifier);
+    }
     let receiver = receiver.trim();
     let receiver = receiver
         .strip_prefix('(')
@@ -7381,14 +7438,52 @@ fn java_receiver_binding_is_dynamic(node: Node<'_>, source: &[u8], receiver: &st
     if receiver.is_empty() || receiver.contains(['(', ')']) {
         return false;
     }
-    java_scope_binding_names(node, source, BindingEvidence::Dynamic).contains(receiver)
+    java_scope_binding_names(
+        node,
+        source,
+        BindingEvidence::Dynamic,
+        service_loader_static_import,
+    )
+    .contains(receiver)
+}
+
+/// Peels parentheses, casts, and `this.` field access off a receiver
+/// expression, returning the innermost identifier node when the chain
+/// bottoms out at a simple binding name.
+fn java_innermost_receiver_identifier<'a>(node: Node<'a>, source: &[u8]) -> Option<Node<'a>> {
+    match node.kind() {
+        "identifier" => Some(node),
+        "parenthesized_expression" => node
+            .child_by_field_name("expression")
+            .or_else(|| named_children(node).into_iter().next())
+            .and_then(|inner| java_innermost_receiver_identifier(inner, source)),
+        "cast_expression" => node
+            .child_by_field_name("value")
+            .and_then(|inner| java_innermost_receiver_identifier(inner, source)),
+        "field_access" => {
+            let is_this = node
+                .child_by_field_name("object")
+                .is_some_and(|object| node_text(object, source).trim() == "this");
+            if is_this {
+                node.child_by_field_name("name")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Collects the names of every binding in scope that carries `evidence`.
+/// `service_loader_static_import` marks that the file statically imports
+/// `ServiceLoader.load`, so a bare `load(...)` initializer or iterable is
+/// service-loader evidence.
+#[allow(clippy::too_many_lines)]
 fn java_scope_binding_names(
     node: Node<'_>,
     source: &[u8],
     evidence: BindingEvidence,
+    service_loader_static_import: bool,
 ) -> BTreeSet<String> {
     // Collect the names of every binding in scope that holds the evidence:
     // parameters, enclosing-class fields, locals, and enhanced-for
@@ -7415,14 +7510,36 @@ fn java_scope_binding_names(
                 | "enum_declaration"
         ) && let Some(body) = parent.child_by_field_name("body")
         {
-            // Fields cannot alias variables, so their names go
-            // straight into the set and are visible to alias resolution.
-            let mut fields = Vec::new();
-            for field in named_children(body)
-                .into_iter()
-                .filter(|child| child.kind() == "field_declaration")
-            {
-                collect_declaration_binding_names(&field, source, &names, &mut fields, evidence);
+            // Fields cannot alias variables, but they can alias each
+            // other (`static final Api B = A;` after a proxy field `A`),
+            // so field initializers iterate to a fixed point over the
+            // names discovered so far, in any declaration order.
+            let mut fields: Vec<String> = Vec::new();
+            loop {
+                let mut combined = names.clone();
+                combined.extend(fields.iter().cloned());
+                let mut discovered = Vec::new();
+                for field in named_children(body)
+                    .into_iter()
+                    .filter(|child| child.kind() == "field_declaration")
+                {
+                    collect_declaration_binding_names(
+                        &field,
+                        source,
+                        &combined,
+                        &mut discovered,
+                        evidence,
+                        service_loader_static_import,
+                    );
+                }
+                let mut discovered = discovered
+                    .into_iter()
+                    .filter(|name| !fields.contains(name))
+                    .collect::<Vec<_>>();
+                if discovered.is_empty() {
+                    break;
+                }
+                fields.append(&mut discovered);
             }
             names.extend(fields);
         }
@@ -7465,6 +7582,7 @@ fn java_scope_binding_names(
                         &names,
                         &mut discovered,
                         evidence,
+                        service_loader_static_import,
                     );
                 }
                 "enhanced_for_statement" => {
@@ -7474,6 +7592,7 @@ fn java_scope_binding_names(
                         &names,
                         &mut discovered,
                         evidence,
+                        service_loader_static_import,
                     );
                 }
                 "assignment_expression" => {
@@ -7483,6 +7602,7 @@ fn java_scope_binding_names(
                         &names,
                         &mut discovered,
                         evidence,
+                        service_loader_static_import,
                     );
                 }
                 _ => {}
@@ -7506,6 +7626,7 @@ fn collect_assignment_binding_name(
     names: &BTreeSet<String>,
     discovered: &mut Vec<String>,
     evidence: BindingEvidence,
+    service_loader_static_import: bool,
 ) {
     let Some(target) = assignment.child_by_field_name("left") else {
         return;
@@ -7521,7 +7642,14 @@ fn collect_assignment_binding_name(
     let value = value_node
         .map(|right| node_text(right, source).trim())
         .unwrap_or_default();
-    if binding_holds_evidence(evidence, "var", value_node, value, names) {
+    if binding_holds_evidence(
+        evidence,
+        "var",
+        value_node,
+        value,
+        names,
+        service_loader_static_import,
+    ) {
         discovered.push(name.to_owned());
     }
 }
@@ -7536,6 +7664,7 @@ fn collect_declaration_binding_names(
     names: &BTreeSet<String>,
     discovered: &mut Vec<String>,
     evidence: BindingEvidence,
+    service_loader_static_import: bool,
 ) {
     let type_text = declaration
         .child_by_field_name("type")
@@ -7556,7 +7685,14 @@ fn collect_declaration_binding_names(
         let initializer = value_node
             .map(|value| node_text(value, source).trim())
             .unwrap_or_default();
-        if binding_holds_evidence(evidence, type_text, value_node, initializer, names) {
+        if binding_holds_evidence(
+            evidence,
+            type_text,
+            value_node,
+            initializer,
+            names,
+            service_loader_static_import,
+        ) {
             discovered.push(name.to_owned());
         }
     }
@@ -7571,6 +7707,7 @@ fn collect_enhanced_for_binding_name(
     names: &BTreeSet<String>,
     discovered: &mut Vec<String>,
     evidence: BindingEvidence,
+    service_loader_static_import: bool,
 ) {
     let Some(type_node) = statement.child_by_field_name("type") else {
         return;
@@ -7587,7 +7724,14 @@ fn collect_enhanced_for_binding_name(
     let iterable = value_node
         .map(|value| node_text(value, source).trim())
         .unwrap_or_default();
-    if binding_holds_evidence(evidence, type_text, value_node, iterable, names) {
+    if binding_holds_evidence(
+        evidence,
+        type_text,
+        value_node,
+        iterable,
+        names,
+        service_loader_static_import,
+    ) {
         discovered.push(name.to_owned());
     }
 }
@@ -7605,31 +7749,42 @@ enum BindingEvidence {
 
 /// Decides whether a binding with the declared `type_text`, the initializer
 /// node/text, and the already-known `names` carries `evidence`.
+/// `service_loader_static_import` marks that the file statically imports
+/// `ServiceLoader.load`, so a bare `load(...)` initializer is
+/// service-loader evidence.
 fn binding_holds_evidence(
     evidence: BindingEvidence,
     type_text: &str,
     value_node: Option<Node<'_>>,
     initializer: &str,
     names: &BTreeSet<String>,
+    service_loader_static_import: bool,
 ) -> bool {
     match evidence {
         BindingEvidence::Reflective => {
             binding_holds_reflective_dispatch(type_text, initializer, names)
         }
-        BindingEvidence::Dynamic => binding_holds_dynamic_dispatch(value_node, initializer, names),
+        BindingEvidence::Dynamic => binding_holds_dynamic_dispatch(
+            value_node,
+            initializer,
+            names,
+            service_loader_static_import,
+        ),
     }
 }
 
 /// Decides whether a binding dispatches dynamically: its initializer is a
 /// lambda expression (dispatch through a functional interface), it was
 /// constructed through the reflective proxy machinery
-/// (`Proxy.newProxyInstance`), or it is a bare-identifier alias of an
-/// already-known dynamic binding. Method references (`Foo::bar`) name
-/// their target statically and are deliberately not dynamic.
+/// (`Proxy.newProxyInstance`), it was produced by the service loader, or
+/// it is a bare-identifier alias of an already-known dynamic binding.
+/// Method references (`Foo::bar`) name their target statically and are
+/// deliberately not dynamic.
 fn binding_holds_dynamic_dispatch(
     value_node: Option<Node<'_>>,
     initializer: &str,
     names: &BTreeSet<String>,
+    service_loader_static_import: bool,
 ) -> bool {
     if value_node.is_some_and(java_expression_is_lambda) {
         return true;
@@ -7653,6 +7808,11 @@ fn binding_holds_dynamic_dispatch(
     if initializer.contains("ServiceLoader.load(") {
         return true;
     }
+    // The statically imported form spells the call without the receiver:
+    // `for (Handler h : load(Handler.class))`.
+    if service_loader_static_import && initializer.starts_with("load(") {
+        return true;
+    }
     java_is_bare_identifier(initializer) && names.contains(initializer)
 }
 
@@ -7674,13 +7834,19 @@ fn java_expression_is_lambda(node: Node<'_>) -> bool {
 
 /// True when `receiver` names a parameter of a lambda expression enclosing
 /// `node`. Lambda parameters have no declared type at the call site, so a
-/// reflective `invoke` through one is late-bound.
+/// reflective `invoke` through one is late-bound. A single bare parameter
+/// (`m -> ...`) binds the `parameters` field directly to the identifier,
+/// while parenthesized parameters (`(m) -> ...`) are child nodes.
 fn java_receiver_is_lambda_parameter(node: Node<'_>, source: &[u8], receiver: &str) -> bool {
     let mut current = node;
     while let Some(parent) = current.parent() {
         if parent.kind() == "lambda_expression"
             && let Some(parameters) = parent.child_by_field_name("parameters")
         {
+            if parameters.kind() == "identifier" && node_text(parameters, source).trim() == receiver
+            {
+                return true;
+            }
             for parameter in named_children(parameters) {
                 if parameter.kind() == "identifier"
                     && node_text(parameter, source).trim() == receiver
@@ -11298,7 +11464,10 @@ public class QualifiedTests {
         // `m.invoke(target)` is late-bound; without the guard the file-level
         // tests-edge producer would emit a `tests` edge with
         // `late_bound: false` that resolves definite to the business
-        // `invoke` method, bypassing the late-bound invariant.
+        // `invoke` method, bypassing the late-bound invariant. The method
+        // is named `testReflection` so BOTH producers (the name-based
+        // `is_test_name` branch and the annotation-based branch) are
+        // exercised by the assertion.
         fs::write(
             directory.path().join("Guarded.java"),
             r#"package demo;
@@ -11311,7 +11480,7 @@ public class Guarded {
     }
 
     @org.junit.jupiter.api.Test
-    public void check() throws Exception {
+    public void testReflection() throws Exception {
         Method m = Guarded.class.getMethod("invoke", Object.class);
         Object result = m.invoke(new Guarded());
     }
@@ -11362,10 +11531,6 @@ public class Services {
     public Iterable<demo.Loader> bare() {
         return load(demo.Loader.class);
     }
-
-    public int load(int value) {
-        return value;
-    }
 }
 ",
         )
@@ -11375,6 +11540,15 @@ public class Services {
             "package demo;\n\npublic interface Loader { }\n",
         )
         .expect("loader source");
+        // The competing same-name `load` candidate lives in a separate
+        // class: inside `Services`, Java would resolve the bare
+        // `load(Handler.class)` call to the class's own method (or fail)
+        // rather than falling back to the static import.
+        fs::write(
+            directory.path().join("Business.java"),
+            "package demo;\n\npublic class Business {\n    public int load(int value) {\n        return value;\n    }\n}\n",
+        )
+        .expect("business source");
 
         let artifact = build_codegraph(directory.path()).expect("graph");
         let call = |name: &str| {
@@ -11482,6 +11656,150 @@ public class Refs {
             .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some("task.run"))
             .expect("method-reference call");
         assert!(!call.late_bound);
+    }
+
+    #[test]
+    fn java_overloads_with_varargs_and_c_style_arrays_stay_distinct() {
+        let directory = tempdir().expect("tempdir");
+        // `pack(String)` and `pack(String...)` are distinct Java
+        // overloads, but the varargs `...` sits outside the type node, so
+        // both would read as `String` and collapse to one node. The
+        // C-style `dims(String values[])` form carries its dimensions in
+        // a sibling node and must not collapse onto the scalar form
+        // either.
+        fs::write(
+            directory.path().join("Ranks.java"),
+            r#"package demo;
+
+public class Ranks {
+    public void pack(String value) { }
+
+    public void pack(String... values) { }
+
+    public void dims(String value) { }
+
+    public void dims(String values[]) { }
+
+    public void caller() {
+        pack("x");
+    }
+}
+"#,
+        )
+        .expect("ranks source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        for name in ["pack", "dims"] {
+            let overloads: Vec<&crate::CodeGraphNode> = artifact
+                .nodes
+                .iter()
+                .filter(|node| node.qualified_name.as_deref() == Some(&format!("Ranks.{name}")))
+                .collect();
+            assert_eq!(
+                overloads.len(),
+                2,
+                "{name} overloads must survive dedup as distinct nodes"
+            );
+            assert_ne!(
+                overloads[0].id, overloads[1].id,
+                "{name} overloads must not collapse to one node id"
+            );
+        }
+        let call = artifact
+            .edges
+            .iter()
+            .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some("pack"))
+            .expect("pack call");
+        assert!(!call.late_bound);
+        assert!(!call.resolved);
+        assert_eq!(call.resolution.as_deref(), Some("ambiguous"));
+        assert_eq!(call.ambiguous_candidates.len(), 2);
+    }
+
+    #[test]
+    fn java_dynamic_evidence_survives_casts_fields_and_static_imports() {
+        let directory = tempdir().expect("tempdir");
+        // Four late-binding shapes that must not resolve definite to the
+        // sole same-name `serve`/`handle`/`invoke` candidates: a receiver
+        // cast `((Api) proxy).serve()`, a field alias of a proxy field
+        // (`B = A`), a service-loader iterable through the statically
+        // imported bare `load(...)`, and a single bare lambda parameter
+        // (`m -> m.invoke(...)`).
+        fs::write(
+            directory.path().join("Evidence.java"),
+            r"package demo;
+
+import java.lang.reflect.Proxy;
+import static java.util.ServiceLoader.load;
+
+public class Evidence {
+    static final Api A = (Api) Proxy.newProxyInstance(
+            Evidence.class.getClassLoader(), new Class[] { Api.class }, null);
+    static final Api B = A;
+
+    public void serve() { }
+
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    public void dispatch(Object target, Object[] args) {
+        A.serve();
+        B.serve();
+        ((Api) A).serve();
+        for (demo.Handler h : load(demo.Handler.class)) {
+            h.handle(h);
+        }
+        demo.Handlers.wrap(m -> m.invoke(target, args));
+    }
+}
+",
+        )
+        .expect("evidence source");
+        fs::write(
+            directory.path().join("Api.java"),
+            "package demo;\n\npublic interface Api { }\n",
+        )
+        .expect("api source");
+        fs::write(
+            directory.path().join("Handler.java"),
+            "package demo;\n\npublic interface Handler { }\n",
+        )
+        .expect("handler source");
+        fs::write(
+            directory.path().join("Handlers.java"),
+            "package demo;\n\npublic class Handlers {\n    public static Object wrap(demo.Invoker invoker) {\n        return null;\n    }\n}\n",
+        )
+        .expect("handlers source");
+        fs::write(
+            directory.path().join("Invoker.java"),
+            "package demo;\n\npublic interface Invoker { }\n",
+        )
+        .expect("invoker source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let call = |name: &str| {
+            artifact
+                .edges
+                .iter()
+                .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("missing call edge for {name}"))
+        };
+        for receiver in ["A.serve", "B.serve", "((Api) A).serve"] {
+            let edge = call(receiver);
+            assert!(edge.late_bound, "{receiver} must be late-bound");
+            assert!(!edge.resolved);
+            assert_eq!(edge.resolution.as_deref(), Some("unresolved"));
+        }
+        let handle = call("h.handle");
+        assert!(handle.late_bound);
+        assert!(!handle.resolved);
+        let invoke = call("m.invoke");
+        assert!(invoke.late_bound);
+        assert!(!invoke.resolved);
+        let loader = call("load");
+        assert!(loader.late_bound);
+        assert!(!loader.resolved);
     }
 
     #[test]

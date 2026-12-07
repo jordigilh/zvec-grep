@@ -174,8 +174,10 @@ are extracted from tree-sitter parses. The boundary is deliberate:
   across declarations and assignments in lexically enclosing method
   bodies; the same initializer evidence marks lambda-initialized bindings,
   bindings constructed through `Proxy.newProxyInstance`, and bindings whose
-  initializer or iterable routes through `ServiceLoader.load` as late-bound
-  for every call through them; `Method.invoke` through an untyped lambda
+  initializer or iterable routes through `ServiceLoader.load` (qualified or
+  statically imported) as late-bound for every call through them, following
+  field-to-field aliases in any declaration order and receiver casts;
+  `Method.invoke` through an untyped lambda
   parameter is late-bound because the receiver type is not declared at the
   call site. Method references (`Foo::bar`) name their
   target statically and are not late-bound. Conditional expressions over
