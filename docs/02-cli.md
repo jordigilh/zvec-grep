@@ -160,20 +160,28 @@ are extracted from tree-sitter parses. The boundary is deliberate:
   resolves as definite; multiple candidates are reported as `ambiguous` with
   their candidate list; misses are `unresolved`. No name match is promoted to a
   definite edge on any other basis.
-- Late-bound invocation is never resolved: runtime DI/IoC containers (Spring,
-  Quarkus CDI, Guice), `ServiceLoader`, reflection (`Class.forName`,
-  `Method.invoke`), dynamic proxies, and lambda dispatch remain `unresolved` or
-  `ambiguous` with evidence, because the binding target is a runtime decision.
-  Call sites proven late-bound carry `late_bound: true` on the edge. The
-  detection is deliberately conservative: a business method sharing a
-  reflection entry name (for example a registry `getMethods()`) is downgraded
-  to `unresolved` rather than risk a false definite edge. Bindings inherit
-  reflective evidence from their initializer or iterable
-  within the same statement chain, following bare-identifier alias chains
-  (including parenthesized aliases) across declarations and assignments in
-  lexically enclosing method bodies; conditional expressions over two known
-  reflective bindings and interprocedural inference are out of scope for the
-  syntax-only pass.
+- Late-bound invocation is never resolved: `ServiceLoader` (simple,
+  fully qualified, or static-imported `load`), reflection
+  (`Class.forName`, `Method.invoke`), dynamic proxies, and lambda dispatch
+  remain `unresolved` or `ambiguous` with evidence, because the binding
+  target is a runtime decision. Call sites proven late-bound carry
+  `late_bound: true` on the edge. The detection is deliberately
+  conservative: a business method sharing a reflection entry name (for
+  example a registry `getMethods()`) is downgraded to `unresolved` rather
+  than risk a false definite edge. Bindings inherit reflective evidence
+  from their initializer or iterable within the same statement chain,
+  following bare-identifier alias chains (including parenthesized aliases)
+  across declarations and assignments in lexically enclosing method
+  bodies; the same initializer evidence marks lambda-initialized bindings
+  and bindings constructed through `Proxy.newProxyInstance` as late-bound
+  for every call through them. Method references (`Foo::bar`) name their
+  target statically and are not late-bound. Conditional expressions over
+  two known reflective bindings and interprocedural inference are out of
+  scope for the syntax-only pass. Runtime DI/IoC container injection
+  (Spring, Quarkus CDI, Guice) is not detected: annotations are not
+  inspected, so calls through container-injected fields follow the
+  ordinary name-based resolution above rather than being marked
+  late-bound.
 - Annotation-derived framework edges, semantic type resolution, and
   `overrides`/`mixes_in` are out of scope here; see the follow-up semantic
   overlay tracked in issue #130.

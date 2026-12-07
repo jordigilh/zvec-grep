@@ -1766,7 +1766,9 @@ fn append_call_edges(parsed: &[ParsedFile], edges: &mut Vec<CodeGraphEdge>) {
                 }),
                 range: Some(call.range.clone()),
             });
-            if owner_definition.is_some_and(|definition| is_test_name(&definition.simple_name)) {
+            if owner_definition.is_some_and(|definition| is_test_name(&definition.simple_name))
+                && !call.late_bound
+            {
                 edges.push(CodeGraphEdge {
                     kind: "tests".to_owned(),
                     source: owner,
@@ -1866,6 +1868,13 @@ fn resolve_call_edges(
             .next()
             .unwrap_or(target_name)
             .rsplit('.')
+            .next()
+            .unwrap_or(target_name)
+            // Java constructor calls carry type arguments in the target
+            // text (`new Box<String>(...)` stores `Box<String>`); strip
+            // them for the lookup key so the candidate search matches the
+            // `Box` constructor declaration.
+            .split('<')
             .next()
             .unwrap_or(target_name);
         let call = CallSite {
@@ -5245,8 +5254,10 @@ fn parse_package_json_manifest(bytes: &[u8]) -> (Option<String>, Vec<String>) {
 /// plugin, and profile dependency blocks are excluded so managed-only
 /// coordinates never become `depends_on` edges. Malformed XML yields no
 /// identity and no dependencies.
+#[allow(clippy::too_many_lines)]
 fn parse_pom_manifest(text: &str) -> (Option<String>, Vec<String>) {
     let mut stack: Vec<String> = Vec::new();
+    let mut root_elements = 0usize;
     let mut project_group: Option<String> = None;
     let mut project_artifact: Option<String> = None;
     let mut dependencies = Vec::new();
@@ -5343,9 +5354,21 @@ fn parse_pom_manifest(text: &str) -> (Option<String>, Vec<String>) {
         if name.is_empty() {
             return (None, Vec::new());
         }
+        if stack.is_empty() {
+            // A well-formed document has exactly one root element; a
+            // second `<project>` after the first closes would splice
+            // fragments from both into one identity.
+            root_elements += 1;
+            if root_elements > 1 {
+                return (None, Vec::new());
+            }
+        }
         stack.push(name.to_owned());
     }
     if !stack.is_empty() {
+        return (None, Vec::new());
+    }
+    if root_elements != 1 {
         return (None, Vec::new());
     }
     let name = match (project_group, project_artifact) {
@@ -5933,6 +5956,8 @@ pub fn codegraph_source_stamps(
         .into_iter()
         .map(|file| (file.path, file.sha256));
     insert_context_stamps(&root, &mut stamps, python_context, "Python")?;
+    let java_context = collect_java_manifest_context_files(&root)?;
+    insert_context_stamps(&root, &mut stamps, java_context, "Java")?;
     insert_callfacts_stamp(&root, &mut stamps, GO_CALLFACTS_FILE, "Go")?;
     insert_callfacts_stamp(&root, &mut stamps, RUST_CALLFACTS_FILE, "Rust")?;
     insert_callfacts_stamp(&root, &mut stamps, TYPESCRIPT_CALLFACTS_FILE, "TypeScript")?;
@@ -5976,6 +6001,26 @@ where
         stamps.insert(path, source_stamp(&metadata, Some(digest)));
     }
     Ok(())
+}
+
+/// Collects Maven `pom.xml` inputs (path plus content sha256) so a
+/// manifest-only edit changes the source stamps. `pom.xml` is a graph
+/// input — it contributes `depends_on` edges via the package manifest
+/// key — so query-cache freshness must see it, mirroring the go.mod
+/// pattern for Go context inputs.
+fn collect_java_manifest_context_files(root: &Path) -> CodeGraphResult<Vec<(String, String)>> {
+    let mut paths = Vec::new();
+    collect_package_manifest_paths(root, &mut paths)?;
+    paths.sort();
+    paths
+        .into_iter()
+        .filter(|path| package_manifest_ecosystem(path) == Some("java"))
+        .map(|path| {
+            let bytes =
+                fs::read(&path).map_err(|error| io_failure("read Java manifest", &path, error))?;
+            Ok((relative_path(root, &path), sha256_hex(&bytes)))
+        })
+        .collect()
 }
 
 fn insert_callfacts_stamp(
@@ -6292,6 +6337,23 @@ fn language_definition(
         .chain(std::iter::once(name.as_str()))
         .collect::<Vec<_>>()
         .join(".");
+    // Java overloads share kind, path, and qualified name, so the node id
+    // must also carry the parameter signature; without it `sort_graph`
+    // deduplicates the declarations down to one and the resolver reports a
+    // false definite edge for overloaded calls. Lookup keys (`name`,
+    // `qualified_name`) stay overload-agnostic by design.
+    let id_name = if language == SourceLanguage::Java
+        && matches!(
+            node.kind(),
+            "method_declaration" | "constructor_declaration"
+        ) {
+        format!(
+            "{qualified_name}({})",
+            java_parameter_signature(node, source)
+        )
+    } else {
+        qualified_name.clone()
+    };
     let range = graph_range(node);
     let signature = node
         .child_by_field_name("body")
@@ -6302,7 +6364,7 @@ fn language_definition(
         .map(str::to_owned);
     Some(Definition {
         node: CodeGraphNode {
-            id: symbol_node_id(kind, path, &qualified_name),
+            id: symbol_node_id(kind, path, &id_name),
             kind: kind.to_owned(),
             path: Some(path.to_owned()),
             name: name.clone(),
@@ -6678,7 +6740,7 @@ fn java_signature_type_references(
         if !matches!(parameter.kind(), "formal_parameter" | "spread_parameter") {
             continue;
         }
-        let Some(type_node) = parameter.child_by_field_name("type") else {
+        let Some(type_node) = java_parameter_type_node(parameter) else {
             continue;
         };
         if let Some(target_name) = java_type_target(node_text(type_node, source)) {
@@ -6691,6 +6753,47 @@ fn java_signature_type_references(
         }
     }
     relations
+}
+
+/// The parameter type node of a Java formal or spread (varargs) parameter.
+/// tree-sitter-java 0.23.5 exposes the type as the `type` field on
+/// `formal_parameter` but has no field on `spread_parameter`: the type is
+/// the positional `_unannotated_type` child, which surfaces with its
+/// concrete kind (`type_identifier`, `scoped_type_identifier`, ...), so
+/// varargs parameters need the positional fallback.
+fn java_parameter_type_node(parameter: Node<'_>) -> Option<Node<'_>> {
+    parameter.child_by_field_name("type").or_else(|| {
+        if parameter.kind() == "spread_parameter" {
+            named_children(parameter).into_iter().find(|child| {
+                !matches!(
+                    child.kind(),
+                    "variable_declarator" | "modifiers" | "annotation" | "marker_annotation"
+                )
+            })
+        } else {
+            None
+        }
+    })
+}
+
+/// Normalized parameter signature for a Java method or constructor
+/// declaration: the declared parameter type texts joined with `,`. Used
+/// only inside node ids so same-name overloads stay distinct nodes;
+/// lookup keys remain overload-agnostic.
+fn java_parameter_signature(node: Node<'_>, source: &[u8]) -> String {
+    node.child_by_field_name("parameters")
+        .map(|parameters| {
+            named_children(parameters)
+                .into_iter()
+                .filter(|parameter| {
+                    matches!(parameter.kind(), "formal_parameter" | "spread_parameter")
+                })
+                .filter_map(java_parameter_type_node)
+                .map(|type_node| node_text(type_node, source).trim())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default()
 }
 
 fn relation_targets(node: Node<'_>, source: &[u8]) -> Vec<(String, CodeGraphRange)> {
@@ -6931,6 +7034,30 @@ fn test_owner_id(
     } else {
         "function"
     };
+    if language == SourceLanguage::Java && kind == "method" {
+        // Java method node ids carry the parameter signature so overloads
+        // stay distinct; reproduce the id from the owner declaration. The
+        // innermost non-class-like scope is pushed by the nearest
+        // method/constructor ancestor, so walking up finds it.
+        let owner_name = owner.1.0.as_str();
+        let mut current = node;
+        while let Some(parent) = current.parent() {
+            if matches!(
+                parent.kind(),
+                "method_declaration" | "constructor_declaration"
+            ) && parent
+                .child_by_field_name("name")
+                .is_some_and(|name| node_text(name, source) == owner_name)
+            {
+                let id_name = format!(
+                    "{qualified_name}({})",
+                    java_parameter_signature(parent, source)
+                );
+                return Some(symbol_node_id("method", path, &id_name));
+            }
+            current = parent;
+        }
+    }
     Some(symbol_node_id(kind, path, &qualified_name))
 }
 
@@ -7102,7 +7229,10 @@ fn java_late_bound_invocation(
     mentions_reflective_dispatch: bool,
 ) -> bool {
     let Some(qualified) = call.qualified_target.as_deref() else {
-        return false;
+        // A bare `load(...)` call is a static import of
+        // `java.util.ServiceLoader.load`; treat it as late-bound so the
+        // service-loader dispatch never resolves definite by name.
+        return call.target_name == "load" && java_imports_service_loader(imports);
     };
     let Some((receiver, name)) = qualified.rsplit_once('.') else {
         return false;
@@ -7110,11 +7240,8 @@ fn java_late_bound_invocation(
     if JAVA_REFLECTION_ENTRY_NAMES.contains(&name) {
         return true;
     }
-    if receiver == "ServiceLoader" && name == "load" {
+    if name == "load" && (receiver == "ServiceLoader" || receiver.ends_with(".ServiceLoader")) {
         return true;
-    }
-    if name != "invoke" {
-        return false;
     }
     // `this.m` and `Outer.this.m` refer to the binding named `m`.
     let receiver = receiver
@@ -7122,6 +7249,16 @@ fn java_late_bound_invocation(
         .map_or(receiver, |(_, binding)| binding)
         .strip_prefix("this.")
         .unwrap_or(receiver);
+    // Lambda dispatch and dynamic proxies: a receiver whose binding was
+    // initialized with a lambda expression or constructed through
+    // `Proxy.newProxyInstance` dispatches at runtime, so any call through
+    // it stays unresolved rather than resolving definite by name.
+    if java_receiver_binding_is_dynamic(node, source, receiver) {
+        return true;
+    }
+    if name != "invoke" {
+        return false;
+    }
     if receiver.contains(['(', ')']) {
         // A chained receiver is late-bound when the chain visibly routes
         // through a reflective lookup or proxy construction, for example
@@ -7161,6 +7298,21 @@ fn java_import_covers_reflection(import: &str) -> bool {
         import == *reflective
             || reflective.starts_with(&format!("{import}."))
             || import.starts_with(&format!("{reflective}."))
+    })
+}
+
+/// True when an import clause names the service-loader machinery: a static
+/// member import of `java.util.ServiceLoader.load`, an on-demand static
+/// import `import static java.util.ServiceLoader.*;`, or a plain type
+/// import of `java.util.ServiceLoader`. A bare `load(...)` call site is
+/// only valid Java through the static forms; accepting the plain type
+/// import as well is deliberately conservative (it downgrades to
+/// unresolved rather than risk a false definite edge).
+fn java_imports_service_loader(imports: &BTreeSet<String>) -> bool {
+    imports.iter().any(|import| {
+        import == "java.util.ServiceLoader"
+            || import.ends_with(".ServiceLoader")
+            || import.ends_with(".ServiceLoader.load")
     })
 }
 
@@ -7204,9 +7356,36 @@ fn java_receiver_is_method_typed(node: Node<'_>, source: &[u8], receiver: &str) 
     if receiver.is_empty() {
         return false;
     }
-    // Collect the names of every binding in scope that holds reflective
-    // dispatch: parameters, enclosing-class fields, locals, and enhanced-for
-    // variables. `var` bindings inherit reflectiveness from an initializer
+    java_scope_binding_names(node, source, BindingEvidence::Reflective).contains(receiver)
+}
+
+/// Returns true when `receiver` names a binding in scope that dispatches
+/// dynamically: a lambda initializer or a `Proxy.newProxyInstance`
+/// construction, following the same alias machinery as reflective
+/// bindings. A parenthesized receiver `((Api) proxy).serve()` is reduced
+/// to its innermost parenthesized text first.
+fn java_receiver_binding_is_dynamic(node: Node<'_>, source: &[u8], receiver: &str) -> bool {
+    let receiver = receiver.trim();
+    let receiver = receiver
+        .strip_prefix('(')
+        .and_then(|receiver| receiver.strip_suffix(')'))
+        .unwrap_or(receiver)
+        .trim();
+    if receiver.is_empty() || receiver.contains(['(', ')']) {
+        return false;
+    }
+    java_scope_binding_names(node, source, BindingEvidence::Dynamic).contains(receiver)
+}
+
+/// Collects the names of every binding in scope that carries `evidence`.
+fn java_scope_binding_names(
+    node: Node<'_>,
+    source: &[u8],
+    evidence: BindingEvidence,
+) -> BTreeSet<String> {
+    // Collect the names of every binding in scope that holds the evidence:
+    // parameters, enclosing-class fields, locals, and enhanced-for
+    // variables. `var` bindings inherit evidence from an initializer
     // or iterable that routes through a reflective lookup, following bare
     // identifier aliases (declarations and assignments) to a fixed point.
     // Every lexically enclosing method body contributes, so locals captured
@@ -7229,33 +7408,35 @@ fn java_receiver_is_method_typed(node: Node<'_>, source: &[u8], receiver: &str) 
                 | "enum_declaration"
         ) && let Some(body) = parent.child_by_field_name("body")
         {
-            // Reflective fields cannot alias variables, so their names go
+            // Fields cannot alias variables, so their names go
             // straight into the set and are visible to alias resolution.
             let mut fields = Vec::new();
             for field in named_children(body)
                 .into_iter()
                 .filter(|child| child.kind() == "field_declaration")
             {
-                collect_declaration_binding_names(&field, source, &names, &mut fields);
+                collect_declaration_binding_names(&field, source, &names, &mut fields, evidence);
             }
             names.extend(fields);
         }
         current = parent;
     }
-    for method in &methods {
-        if let Some(parameters) = method.child_by_field_name("parameters") {
-            for parameter in named_children(parameters)
-                .into_iter()
-                .filter(|parameter| parameter.kind() == "formal_parameter")
-            {
-                let type_text = parameter
-                    .child_by_field_name("type")
-                    .map(|type_node| node_text(type_node, source).trim())
-                    .unwrap_or_default();
-                if java_type_is_reflective_dispatch(type_text)
-                    && let Some(name) = parameter.child_by_field_name("name")
+    if evidence == BindingEvidence::Reflective {
+        for method in &methods {
+            if let Some(parameters) = method.child_by_field_name("parameters") {
+                for parameter in named_children(parameters)
+                    .into_iter()
+                    .filter(|parameter| parameter.kind() == "formal_parameter")
                 {
-                    names.insert(node_text(name, source).trim().to_owned());
+                    let type_text = parameter
+                        .child_by_field_name("type")
+                        .map(|type_node| node_text(type_node, source).trim())
+                        .unwrap_or_default();
+                    if java_type_is_reflective_dispatch(type_text)
+                        && let Some(name) = parameter.child_by_field_name("name")
+                    {
+                        names.insert(node_text(name, source).trim().to_owned());
+                    }
                 }
             }
         }
@@ -7271,13 +7452,31 @@ fn java_receiver_is_method_typed(node: Node<'_>, source: &[u8], receiver: &str) 
         while let Some(candidate) = pending.pop() {
             match candidate.kind() {
                 "local_variable_declaration" => {
-                    collect_declaration_binding_names(&candidate, source, &names, &mut discovered);
+                    collect_declaration_binding_names(
+                        &candidate,
+                        source,
+                        &names,
+                        &mut discovered,
+                        evidence,
+                    );
                 }
                 "enhanced_for_statement" => {
-                    collect_enhanced_for_binding_name(&candidate, source, &names, &mut discovered);
+                    collect_enhanced_for_binding_name(
+                        &candidate,
+                        source,
+                        &names,
+                        &mut discovered,
+                        evidence,
+                    );
                 }
                 "assignment_expression" => {
-                    collect_assignment_binding_name(&candidate, source, &names, &mut discovered);
+                    collect_assignment_binding_name(
+                        &candidate,
+                        source,
+                        &names,
+                        &mut discovered,
+                        evidence,
+                    );
                 }
                 _ => {}
             }
@@ -7288,7 +7487,7 @@ fn java_receiver_is_method_typed(node: Node<'_>, source: &[u8], receiver: &str) 
         }
         names.extend(discovered);
     }
-    names.contains(receiver)
+    names
 }
 
 /// Adds an assignment target that holds reflective dispatch: `n = m` where
@@ -7299,6 +7498,7 @@ fn collect_assignment_binding_name(
     source: &[u8],
     names: &BTreeSet<String>,
     discovered: &mut Vec<String>,
+    evidence: BindingEvidence,
 ) {
     let Some(target) = assignment.child_by_field_name("left") else {
         return;
@@ -7310,11 +7510,11 @@ fn collect_assignment_binding_name(
     if names.contains(name) || discovered.iter().any(|known| known == name) {
         return;
     }
-    let value = assignment
-        .child_by_field_name("right")
+    let value_node = assignment.child_by_field_name("right");
+    let value = value_node
         .map(|right| node_text(right, source).trim())
         .unwrap_or_default();
-    if binding_holds_reflective_dispatch("var", value, names) {
+    if binding_holds_evidence(evidence, "var", value_node, value, names) {
         discovered.push(name.to_owned());
     }
 }
@@ -7328,6 +7528,7 @@ fn collect_declaration_binding_names(
     source: &[u8],
     names: &BTreeSet<String>,
     discovered: &mut Vec<String>,
+    evidence: BindingEvidence,
 ) {
     let type_text = declaration
         .child_by_field_name("type")
@@ -7344,11 +7545,11 @@ fn collect_declaration_binding_names(
         if names.contains(name) || discovered.iter().any(|known| known == name) {
             continue;
         }
-        let initializer = declarator
-            .child_by_field_name("value")
+        let value_node = declarator.child_by_field_name("value");
+        let initializer = value_node
             .map(|value| node_text(value, source).trim())
             .unwrap_or_default();
-        if binding_holds_reflective_dispatch(type_text, initializer, names) {
+        if binding_holds_evidence(evidence, type_text, value_node, initializer, names) {
             discovered.push(name.to_owned());
         }
     }
@@ -7362,6 +7563,7 @@ fn collect_enhanced_for_binding_name(
     source: &[u8],
     names: &BTreeSet<String>,
     discovered: &mut Vec<String>,
+    evidence: BindingEvidence,
 ) {
     let Some(type_node) = statement.child_by_field_name("type") else {
         return;
@@ -7374,12 +7576,87 @@ fn collect_enhanced_for_binding_name(
         return;
     }
     let type_text = node_text(type_node, source).trim();
-    let iterable = statement
-        .child_by_field_name("value")
+    let value_node = statement.child_by_field_name("value");
+    let iterable = value_node
         .map(|value| node_text(value, source).trim())
         .unwrap_or_default();
-    if binding_holds_reflective_dispatch(type_text, iterable, names) {
+    if binding_holds_evidence(evidence, type_text, value_node, iterable, names) {
         discovered.push(name.to_owned());
+    }
+}
+
+/// The kind of late-binding evidence a binding can carry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingEvidence {
+    /// The binding holds reflective dispatch machinery (`Method`,
+    /// `MethodHandle`) or a value produced by a reflective lookup.
+    Reflective,
+    /// The binding dispatches dynamically: a lambda initializer or a
+    /// dynamic proxy constructed through `Proxy.newProxyInstance`.
+    Dynamic,
+}
+
+/// Decides whether a binding with the declared `type_text`, the initializer
+/// node/text, and the already-known `names` carries `evidence`.
+fn binding_holds_evidence(
+    evidence: BindingEvidence,
+    type_text: &str,
+    value_node: Option<Node<'_>>,
+    initializer: &str,
+    names: &BTreeSet<String>,
+) -> bool {
+    match evidence {
+        BindingEvidence::Reflective => {
+            binding_holds_reflective_dispatch(type_text, initializer, names)
+        }
+        BindingEvidence::Dynamic => binding_holds_dynamic_dispatch(value_node, initializer, names),
+    }
+}
+
+/// Decides whether a binding dispatches dynamically: its initializer is a
+/// lambda expression (dispatch through a functional interface), it was
+/// constructed through the reflective proxy machinery
+/// (`Proxy.newProxyInstance`), or it is a bare-identifier alias of an
+/// already-known dynamic binding. Method references (`Foo::bar`) name
+/// their target statically and are deliberately not dynamic.
+fn binding_holds_dynamic_dispatch(
+    value_node: Option<Node<'_>>,
+    initializer: &str,
+    names: &BTreeSet<String>,
+) -> bool {
+    if value_node.is_some_and(java_expression_is_lambda) {
+        return true;
+    }
+    if initializer.is_empty() {
+        return false;
+    }
+    // A parenthesized alias such as `var n = (task);` refers to `task`.
+    let mut initializer = initializer.trim();
+    while let Some(inner) = initializer
+        .strip_prefix('(')
+        .and_then(|inner| inner.strip_suffix(')'))
+    {
+        initializer = inner.trim();
+    }
+    if initializer.contains("newProxyInstance(") {
+        return true;
+    }
+    java_is_bare_identifier(initializer) && names.contains(initializer)
+}
+
+/// True when the expression `node` is a lambda, optionally wrapped in a
+/// cast or parentheses: `() -> ...`, `(Runnable) () -> ...`.
+fn java_expression_is_lambda(node: Node<'_>) -> bool {
+    match node.kind() {
+        "lambda_expression" => true,
+        "cast_expression" => node
+            .child_by_field_name("value")
+            .is_some_and(java_expression_is_lambda),
+        "parenthesized_expression" => node
+            .child_by_field_name("expression")
+            .or_else(|| named_children(node).into_iter().next())
+            .is_some_and(java_expression_is_lambda),
+        _ => false,
     }
 }
 
@@ -8000,10 +8277,14 @@ fn package_name(node: Node<'_>, source: &[u8]) -> Option<String> {
 
 fn java_package_name(node: Node<'_>, source: &[u8]) -> Option<String> {
     if node.kind() == "package_declaration" {
+        // tree-sitter-java 0.23.5 has no `name` field on
+        // `package_declaration`; the package name is the positional
+        // `scoped_identifier` (`package com.example;`) or `identifier`
+        // (`package demo;`) child.
         let name = node.child_by_field_name("name").or_else(|| {
             named_children(node)
                 .into_iter()
-                .find(|child| child.kind() == "scoped_identifier")
+                .find(|child| matches!(child.kind(), "scoped_identifier" | "identifier"))
         })?;
         let text = node_text(name, source).trim();
         return (!text.is_empty()).then(|| text.to_owned());
@@ -10975,6 +11256,366 @@ public class QualifiedTests {
             .find(|edge| edge.kind == "tests" && edge.source == check.id)
             .expect("tests edge from fully qualified @Test");
         assert!(tests.resolved);
+    }
+
+    #[test]
+    fn java_late_bound_calls_in_test_methods_emit_no_tests_edges() {
+        let directory = tempdir().expect("tempdir");
+        // `m.invoke(target)` is late-bound; without the guard the file-level
+        // tests-edge producer would emit a `tests` edge with
+        // `late_bound: false` that resolves definite to the business
+        // `invoke` method, bypassing the late-bound invariant.
+        fs::write(
+            directory.path().join("Guarded.java"),
+            r#"package demo;
+
+import java.lang.reflect.Method;
+
+public class Guarded {
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    @org.junit.jupiter.api.Test
+    public void check() throws Exception {
+        Method m = Guarded.class.getMethod("invoke", Object.class);
+        Object result = m.invoke(new Guarded());
+    }
+}
+"#,
+        )
+        .expect("guarded source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let call = artifact
+            .edges
+            .iter()
+            .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some("m.invoke"))
+            .expect("late-bound invoke call");
+        assert!(call.late_bound);
+        assert!(!call.resolved);
+        assert_eq!(call.resolution.as_deref(), Some("unresolved"));
+        let tests = artifact
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.kind == "tests"
+                    && edge
+                        .target_name
+                        .as_deref()
+                        .is_some_and(|name| name.ends_with("invoke"))
+            })
+            .count();
+        assert_eq!(tests, 0, "late-bound calls must not emit tests edges");
+    }
+
+    #[test]
+    fn java_service_loader_loads_stay_late_bound_in_all_forms() {
+        let directory = tempdir().expect("tempdir");
+        // A fully qualified receiver and a static-imported bare `load`
+        // both dispatch through the service loader at runtime.
+        fs::write(
+            directory.path().join("Services.java"),
+            r"package demo;
+
+import static java.util.ServiceLoader.load;
+
+public class Services {
+    public Iterable<demo.Loader> qualified() {
+        return java.util.ServiceLoader.load(demo.Loader.class);
+    }
+
+    public Iterable<demo.Loader> bare() {
+        return load(demo.Loader.class);
+    }
+
+    public int load(int value) {
+        return value;
+    }
+}
+",
+        )
+        .expect("services source");
+        fs::write(
+            directory.path().join("Loader.java"),
+            "package demo;\n\npublic interface Loader { }\n",
+        )
+        .expect("loader source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let call = |name: &str| {
+            artifact
+                .edges
+                .iter()
+                .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("missing call edge for {name}"))
+        };
+        let qualified = call("java.util.ServiceLoader.load");
+        assert!(qualified.late_bound);
+        assert!(!qualified.resolved);
+        let bare = call("load");
+        assert!(bare.late_bound);
+        assert!(!bare.resolved);
+    }
+
+    #[test]
+    fn java_lambda_and_proxy_bindings_stay_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // `task.run()` and `api.serve()` dispatch through a lambda and a
+        // dynamic proxy; both must stay unresolved even though `run` and
+        // `serve` have sole same-name candidates. The plain helper call
+        // keeps resolving definite.
+        fs::write(
+            directory.path().join("Dynamic.java"),
+            r"package demo;
+
+import java.lang.reflect.Proxy;
+
+public class Dynamic {
+    public void run() { }
+
+    public void serve() { }
+
+    public int work(int value) {
+        return value;
+    }
+
+    public void dispatch() {
+        Runnable task = () -> { };
+        task.run();
+
+        Api api = (Api) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class[] { Api.class },
+                null);
+        api.serve();
+
+        Dynamic plain = new Dynamic();
+        plain.work(1);
+    }
+}
+",
+        )
+        .expect("dynamic source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let call = |name: &str| {
+            artifact
+                .edges
+                .iter()
+                .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("missing call edge for {name}"))
+        };
+        let run = call("task.run");
+        assert!(run.late_bound);
+        assert!(!run.resolved);
+        assert_eq!(run.resolution.as_deref(), Some("unresolved"));
+        let serve = call("api.serve");
+        assert!(serve.late_bound);
+        assert!(!serve.resolved);
+        assert_eq!(serve.resolution.as_deref(), Some("unresolved"));
+        let work = call("plain.work");
+        assert!(!work.late_bound);
+        assert!(work.resolved);
+    }
+
+    #[test]
+    fn java_method_reference_bindings_are_not_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // A method reference names its target statically, so a call through
+        // the binding is ordinary name-based resolution, not lambda
+        // dispatch.
+        fs::write(
+            directory.path().join("Refs.java"),
+            r"package demo;
+
+public class Refs {
+    public void run() { }
+
+    public void dispatch() {
+        Runnable task = Refs::new;
+        task.run();
+    }
+}
+",
+        )
+        .expect("refs source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let call = artifact
+            .edges
+            .iter()
+            .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some("task.run"))
+            .expect("method-reference call");
+        assert!(!call.late_bound);
+    }
+
+    #[test]
+    fn java_overloaded_methods_stay_distinct_and_calls_stay_ambiguous() {
+        let directory = tempdir().expect("tempdir");
+        fs::write(
+            directory.path().join("Overloads.java"),
+            r#"package demo;
+
+public class Overloads {
+    public void handle(String value) { }
+
+    public void handle(int value) { }
+
+    public void caller() {
+        handle("x");
+    }
+}
+"#,
+        )
+        .expect("overloads source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let handles: Vec<&crate::CodeGraphNode> = artifact
+            .nodes
+            .iter()
+            .filter(|node| node.qualified_name.as_deref() == Some("Overloads.handle"))
+            .collect();
+        assert_eq!(
+            handles.len(),
+            2,
+            "overloads must survive dedup as distinct nodes"
+        );
+        assert_ne!(
+            handles[0].id, handles[1].id,
+            "overloads must not collapse to one node id"
+        );
+        let call = artifact
+            .edges
+            .iter()
+            .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some("handle"))
+            .expect("handle call");
+        assert!(!call.late_bound);
+        assert!(!call.resolved);
+        assert_eq!(call.resolution.as_deref(), Some("ambiguous"));
+        assert_eq!(call.ambiguous_candidates.len(), 2);
+    }
+
+    #[test]
+    fn java_generic_constructor_calls_resolve_by_simple_name() {
+        let directory = tempdir().expect("tempdir");
+        fs::write(
+            directory.path().join("Box.java"),
+            r"package demo;
+
+public class Box<T> {
+    public Box(T value) { }
+}
+",
+        )
+        .expect("box source");
+        fs::write(
+            directory.path().join("Use.java"),
+            r"package demo;
+
+public class Use {
+    public Box<String> make(String value) {
+        return new Box<String>(value);
+    }
+}
+",
+        )
+        .expect("use source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let call = artifact
+            .edges
+            .iter()
+            .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some("Box<String>"))
+            .expect("generic constructor call");
+        assert!(!call.late_bound);
+        assert!(call.resolved);
+        let constructor = artifact
+            .nodes
+            .iter()
+            .find(|node| node.qualified_name.as_deref() == Some("Box.Box"))
+            .expect("constructor node");
+        assert_eq!(call.target.as_deref(), Some(constructor.id.as_str()));
+    }
+
+    #[test]
+    fn java_varargs_parameters_reference_their_element_type() {
+        let directory = tempdir().expect("tempdir");
+        fs::write(
+            directory.path().join("Varargs.java"),
+            r"package demo;
+
+public class Varargs {
+    public void collect(String... values) { }
+}
+",
+        )
+        .expect("varargs source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let collect = artifact
+            .nodes
+            .iter()
+            .find(|node| node.qualified_name.as_deref() == Some("Varargs.collect"))
+            .expect("collect");
+        let references = artifact
+            .edges
+            .iter()
+            .find(|edge| edge.kind == "references" && edge.source == collect.id)
+            .expect("varargs parameter type reference");
+        assert_eq!(references.target_name.as_deref(), Some("String"));
+    }
+
+    #[test]
+    fn java_unqualified_package_declarations_are_parsed() {
+        let directory = tempdir().expect("tempdir");
+        fs::write(
+            directory.path().join("Solo.java"),
+            "package demo;\n\npublic class Solo { }\n",
+        )
+        .expect("solo source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        assert_eq!(artifact.files.len(), 1);
+        assert_eq!(artifact.files[0].package.as_deref(), Some("demo"));
+    }
+
+    #[test]
+    fn source_stamps_include_java_manifest_context_inputs_for_query_cache_freshness() {
+        let directory = tempdir().expect("workspace");
+        fs::write(
+            directory.path().join("Main.java"),
+            "package demo;\n\npublic class Main { }\n",
+        )
+        .expect("Java source");
+        let pom = directory.path().join("pom.xml");
+        fs::write(
+            &pom,
+            "<project><groupId>com.example</groupId><artifactId>stamps</artifactId></project>",
+        )
+        .expect("pom.xml");
+
+        let before = super::codegraph_source_stamps(directory.path()).expect("initial stamps");
+        assert!(before.contains_key("pom.xml"));
+
+        fs::write(
+            &pom,
+            "<project><groupId>com.example</groupId><artifactId>stamps2</artifactId></project>",
+        )
+        .expect("update pom.xml");
+        let after = super::codegraph_source_stamps(directory.path()).expect("updated stamps");
+        assert_ne!(before, after);
+        assert!(after.contains_key("pom.xml"));
+    }
+
+    #[test]
+    fn pom_manifest_rejects_documents_with_multiple_root_elements() {
+        let (name, dependencies) = super::parse_pom_manifest(
+            "<project><groupId>g</groupId><artifactId>a</artifactId></project>\
+             <project><groupId>h</groupId><artifactId>b</artifactId></project>",
+        );
+        assert_eq!(name, None);
+        assert!(dependencies.is_empty());
     }
 
     #[test]
