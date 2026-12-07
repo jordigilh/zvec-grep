@@ -562,6 +562,7 @@ struct LanguageCollector<'source> {
     source: &'source [u8],
     language: SourceLanguage,
     path: &'source str,
+    mentions_reflective_dispatch: bool,
     scopes: Vec<(String, bool)>,
     definitions: Vec<Definition>,
     imports: BTreeSet<String>,
@@ -576,6 +577,7 @@ impl<'source> LanguageCollector<'source> {
             source,
             language,
             path,
+            mentions_reflective_dispatch: java_source_mentions_reflective_dispatch(source),
             scopes: Vec::new(),
             definitions: Vec::new(),
             imports: BTreeSet::new(),
@@ -614,7 +616,13 @@ impl<'source> LanguageCollector<'source> {
         if let Some(call) = language_call_site(node, self.source, self.language) {
             let mut call = call;
             if self.language == SourceLanguage::Java
-                && java_late_bound_invocation(node, &call, self.source, &self.imports)
+                && java_late_bound_invocation(
+                    node,
+                    &call,
+                    self.source,
+                    &self.imports,
+                    self.mentions_reflective_dispatch,
+                )
             {
                 call.late_bound = true;
             }
@@ -7090,6 +7098,7 @@ fn java_late_bound_invocation(
     call: &CallSite,
     source: &[u8],
     imports: &BTreeSet<String>,
+    mentions_reflective_dispatch: bool,
 ) -> bool {
     let Some(qualified) = call.qualified_target.as_deref() else {
         return false;
@@ -7106,11 +7115,18 @@ fn java_late_bound_invocation(
     if name != "invoke" {
         return false;
     }
+    // `this.m` and `Outer.this.m` refer to the binding named `m`.
+    let receiver = receiver
+        .rsplit_once(".this.")
+        .map_or(receiver, |(_, binding)| binding)
+        .strip_prefix("this.")
+        .unwrap_or(receiver);
     if receiver.contains(['(', ')']) {
         // A chained receiver is late-bound when the chain visibly routes
         // through a reflective lookup or proxy construction, for example
-        // `Class.forName(name).getMethod("run").invoke(target)`.
-        return java_receiver_is_reflection_chain(receiver);
+        // `Class.forName(name).getMethod("run").invoke(target)`, or when the
+        // file engages reflective dispatch anywhere.
+        return java_receiver_is_reflection_chain(receiver) || mentions_reflective_dispatch;
     }
     // `Method.invoke` through a reflection-typed receiver: the enclosing
     // method or class declares a `java.lang.reflect.Method` (or
@@ -7118,14 +7134,32 @@ fn java_late_bound_invocation(
     if java_receiver_is_method_typed(node, source, receiver) {
         return true;
     }
-    // Dynamic proxies: the file explicitly imports the reflective proxy
-    // machinery, so `.invoke(` on a simple receiver is treated as late-bound
-    // rather than guessed. This is deliberately conservative: a business
-    // `invoke` call in such a file stays unresolved instead of becoming a
-    // false definite edge.
+    // Dynamic proxies and fully qualified reflective types: the file
+    // explicitly imports the reflective proxy machinery or mentions a
+    // reflective dispatch type in qualified form, so `.invoke(` on a simple
+    // receiver is treated as late-bound rather than guessed. This is
+    // deliberately conservative: a business `invoke` call in such a file
+    // stays unresolved instead of becoming a false definite edge.
     imports
         .iter()
         .any(|import| JAVA_REFLECTION_IMPORTS.contains(&import.as_str()))
+        || mentions_reflective_dispatch
+}
+
+/// Qualified type text whose presence anywhere in a file marks it as
+/// engaging reflective dispatch, covering fully qualified spellings that
+/// need no import.
+const JAVA_REFLECTION_TYPE_TEXTS: &[&str] =
+    &["java.lang.reflect.Method", "java.lang.invoke.MethodHandle"];
+
+/// Returns true when the source text mentions a reflective dispatch type in
+/// fully qualified form anywhere.
+fn java_source_mentions_reflective_dispatch(source: &[u8]) -> bool {
+    JAVA_REFLECTION_TYPE_TEXTS.iter().any(|text| {
+        source
+            .windows(text.len())
+            .any(|window| window == text.as_bytes())
+    })
 }
 
 /// Detects a receiver expression whose call chain passes through a
@@ -7136,9 +7170,6 @@ fn java_receiver_is_reflection_chain(receiver: &str) -> bool {
     })
 }
 
-/// Returns true when the method or constructor enclosing `node` declares a
-/// `java.lang.reflect.Method`-typed parameter or local variable named
-/// `receiver`.
 /// Returns true when the method, constructor, or enclosing class of `node`
 /// declares a reflective-dispatch-typed binding (a `java.lang.reflect.Method`
 /// or `java.lang.invoke.MethodHandle`) named `receiver`. Parameters,
@@ -10336,6 +10367,67 @@ public class Chain {
         assert!(local_invoke.late_bound);
         assert!(!local_invoke.resolved);
         assert_eq!(local_invoke.resolution.as_deref(), Some("unresolved"));
+    }
+
+    #[test]
+    fn java_fully_qualified_reflective_types_without_import_stay_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // No import statement: the fully qualified spellings alone must mark
+        // the file as engaging reflective dispatch.
+        fs::write(
+            directory.path().join("Qualified.java"),
+            r"package demo;
+
+public class Qualified {
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    public Object recordCase(java.lang.reflect.Method m, Object target) throws Exception {
+        return m.invoke(target);
+    }
+
+    private java.lang.reflect.Method m;
+
+    public Object thisField(Object target) throws Exception {
+        return this.m.invoke(target);
+    }
+
+    public java.lang.reflect.Method obtain() {
+        return null;
+    }
+
+    public Object parenCase(Object target) throws Exception {
+        return obtain().invoke(target);
+    }
+}
+",
+        )
+        .expect("qualified source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let invokes = artifact
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.kind == "calls"
+                    && edge
+                        .target_name
+                        .as_deref()
+                        .is_some_and(|name| name.ends_with(".invoke"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            invokes.len(),
+            3,
+            "expected three .invoke sites: {invokes:#?}"
+        );
+        for edge in invokes {
+            assert!(edge.late_bound, "not late-bound: {edge:#?}");
+            assert!(!edge.resolved, "resolved reflective invoke: {edge:#?}");
+            assert!(edge.target.is_none());
+            assert_eq!(edge.resolution.as_deref(), Some("unresolved"));
+        }
     }
 
     #[test]
