@@ -170,9 +170,10 @@ are extracted from tree-sitter parses. The boundary is deliberate:
   to `unresolved` rather than risk a false definite edge. `var`-declared
   bindings inherit reflective evidence from their initializer or iterable
   within the same statement chain, following bare-identifier alias chains
-  across declarations and assignments in lexically enclosing method bodies;
-  ternaries of two known reflective bindings and interprocedural inference
-  are out of scope for the syntax-only pass.
+  (including parenthesized aliases) across declarations and assignments in
+  lexically enclosing method bodies; conditional expressions over two known
+  reflective bindings and interprocedural inference are out of scope for the
+  syntax-only pass.
 - Annotation-derived framework edges, semantic type resolution, and
   `overrides`/`mixes_in` are out of scope here; see the follow-up semantic
   overlay tracked in issue #130.

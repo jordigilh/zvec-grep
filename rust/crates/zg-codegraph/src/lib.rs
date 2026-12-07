@@ -7143,8 +7143,17 @@ fn java_late_bound_invocation(
     // stays unresolved instead of becoming a false definite edge.
     imports
         .iter()
-        .any(|import| JAVA_REFLECTION_IMPORTS.contains(&import.as_str()))
+        .any(|import| java_import_covers_reflection(import))
         || mentions_reflective_dispatch
+}
+
+/// True when an import statement covers reflective dispatch machinery: an
+/// exact reflective import, or an on-demand (`.*`) import of a package that
+/// contains one, such as `import java.lang.reflect.*;`.
+fn java_import_covers_reflection(import: &str) -> bool {
+    JAVA_REFLECTION_IMPORTS
+        .iter()
+        .any(|reflective| import == *reflective || reflective.starts_with(&format!("{import}.")))
 }
 
 /// Qualified type text whose presence anywhere in a file marks it as
@@ -7380,6 +7389,14 @@ fn binding_holds_reflective_dispatch(
     }
     if type_text != "var" || initializer.is_empty() {
         return false;
+    }
+    // A parenthesized alias such as `var n = (m);` refers to `m`.
+    let mut initializer = initializer.trim();
+    while let Some(inner) = initializer
+        .strip_prefix('(')
+        .and_then(|inner| inner.strip_suffix(')'))
+    {
+        initializer = inner.trim();
     }
     java_receiver_is_reflection_chain(initializer)
         || (java_is_bare_identifier(initializer) && names.contains(initializer))
@@ -10482,6 +10499,59 @@ public class Chain {
         assert!(local_invoke.late_bound);
         assert!(!local_invoke.resolved);
         assert_eq!(local_invoke.resolution.as_deref(), Some("unresolved"));
+    }
+
+    #[test]
+    fn java_wildcard_reflective_imports_and_paren_aliases_stay_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // On-demand reflective import: no single reflective type is named,
+        // so only the wildcard-package rule can mark the file.
+        fs::write(
+            directory.path().join("Escape.java"),
+            r#"package demo;
+
+import java.lang.reflect.*;
+
+public class Escape {
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    public Object parenCase(Class<?> c, int mode, Object target) throws Exception {
+        Method m = c.getMethod("run");
+        Method a = m;
+        Method b = m;
+        var n = (a);
+        var s = switch (mode) {
+            case 1 -> a;
+            default -> b;
+        };
+        return n.invoke(s, target);
+    }
+}
+"#,
+        )
+        .expect("escape source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let invokes = artifact
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.kind == "calls"
+                    && edge
+                        .target_name
+                        .as_deref()
+                        .is_some_and(|name| name.ends_with(".invoke"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(invokes.len(), 1, "expected one .invoke site: {invokes:#?}");
+        for edge in invokes {
+            assert!(edge.late_bound, "not late-bound: {edge:#?}");
+            assert!(!edge.resolved, "resolved reflective invoke: {edge:#?}");
+            assert!(edge.target.is_none());
+            assert_eq!(edge.resolution.as_deref(), Some("unresolved"));
+        }
     }
 
     #[test]
