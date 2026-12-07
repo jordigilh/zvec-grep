@@ -2,8 +2,8 @@
   "schema_version": 1,
   "arm": "zvec-grep",
   "description": "zvec-grep idiom expressions per fixture (combined)",
-  "zg_sha256": "acf2764e2df0b2340501c858194afaaac9fcb43db1ac292c330f8849d636926d",
-  "zg_commit": "896f58fa (feat/64-java-syntax-codegraph; Java syntax codegraph with late-bound hardening, PR #131)",
+  "zg_sha256": "3b62d81ecd8a440f955137fc438751bf2f0f562c175318c8536a21185c640e09",
+  "zg_commit": "b0bc8516 (feat/64-java-syntax-codegraph; Java syntax codegraph with late-bound hardening, PR #131)",
   "zg_sha256_platform": "macos-arm64",
   "zg_pin_policy": "zg_sha256 is the reference-platform (macos-arm64) build sha, verified fail-closed when collecting on that platform. On other platforms (CI builds zg from source) the sha check is replaced by the source pin: run_lane --zg-source-build requires the repo to contain zg_commit, whose rust/ tree is identical to origin/main 0ed2da9. Build shas are not byte-reproducible across environments and are excluded from the drift comparison; the pin check is the enforcement point.",
   "fixtures": {
