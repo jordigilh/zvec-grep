@@ -13,7 +13,7 @@
     "fixtures/typescript-inventory-audit-v1/truth-cross-tool-v1.json": "5efb5ee8b711a06c71429f6e3c7aa61a6eec40bfd580786a6ed78d409a967e23",
     "fixtures/typescript-workflow-discovery-v1/truth-cross-tool-v1.json": "c1b9b9a0a40c419e34408e86c4fd6657041c751aae539f9f0560c24ab6f5cd58",
     "arms/astgrep.json": "2ae6d76f26ce9e57f2b0ffad3a15f9e54f8befff17ca9f20a21d9f0ead5aa2d8",
-    "arms/zvec.json": "98f5f33125522684f0745e9932808f2d96e7fbb68559fdaa108c5d382f7c4f15",
+    "arms/zvec.json": "762b2602a400bac044b3ef39dd2a7434315b5147d4878ab4bb2919e7df9cdb6b",
     "blind/grades.json": "d1ce3cd392b08701d581efbc93f718d7ad2228a73ea8ebd8833f32629918f53b",
     "blind/reports.json": "0511bd4510b93b7801b2f257c6d742a717c3253003c07a8b0ea4ff964dce3416",
     "blind/reconciliations.json": "577bc8f2a584fba22686d651ed48ccc2ab52a1e9d19fce559e34341a912ea893",
