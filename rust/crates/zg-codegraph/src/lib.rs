@@ -7148,12 +7148,16 @@ fn java_late_bound_invocation(
 }
 
 /// True when an import statement covers reflective dispatch machinery: an
-/// exact reflective import, or an on-demand (`.*`) import of a package that
-/// contains one, such as `import java.lang.reflect.*;`.
+/// exact reflective import, an on-demand (`.*`) import of a package that
+/// contains one such as `import java.lang.reflect.*;`, or a static member
+/// import from a reflective type such as
+/// `import static java.lang.reflect.Proxy.newProxyInstance;`.
 fn java_import_covers_reflection(import: &str) -> bool {
-    JAVA_REFLECTION_IMPORTS
-        .iter()
-        .any(|reflective| import == *reflective || reflective.starts_with(&format!("{import}.")))
+    JAVA_REFLECTION_IMPORTS.iter().any(|reflective| {
+        import == *reflective
+            || reflective.starts_with(&format!("{import}."))
+            || import.starts_with(&format!("{reflective}."))
+    })
 }
 
 /// Qualified type text whose presence anywhere in a file marks it as
@@ -7387,7 +7391,7 @@ fn binding_holds_reflective_dispatch(
     if java_type_is_reflective_dispatch(type_text) {
         return true;
     }
-    if type_text != "var" || initializer.is_empty() {
+    if initializer.is_empty() {
         return false;
     }
     // A parenthesized alias such as `var n = (m);` refers to `m`.
@@ -7398,8 +7402,13 @@ fn binding_holds_reflective_dispatch(
     {
         initializer = inner.trim();
     }
-    java_receiver_is_reflection_chain(initializer)
-        || (java_is_bare_identifier(initializer) && names.contains(initializer))
+    // Any binding — `var` or explicitly typed — whose initializer routes
+    // through a reflective lookup holds reflective dispatch, for example
+    // `Object proxy = c.getMethod("make").invoke(factory);`.
+    if java_receiver_is_reflection_chain(initializer) {
+        return true;
+    }
+    java_is_bare_identifier(initializer) && names.contains(initializer)
 }
 
 /// Recognizes `Method`, `MethodHandle`, `InvocationHandler`, and their
@@ -10499,6 +10508,62 @@ public class Chain {
         assert!(local_invoke.late_bound);
         assert!(!local_invoke.resolved);
         assert_eq!(local_invoke.resolution.as_deref(), Some("unresolved"));
+    }
+
+    #[test]
+    fn java_typed_bindings_from_reflective_chains_stay_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // Explicitly typed bindings whose initializer routes through a
+        // reflective lookup, plus a static member import of a reflective
+        // type: neither names a reflective type directly.
+        fs::write(
+            directory.path().join("Typed.java"),
+            r#"package demo;
+
+import static java.lang.reflect.Proxy.newProxyInstance;
+
+public class Typed {
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    public Object chained(Object factory, Object target) throws Exception {
+        Object proxy = factory.getClass().getMethod("make").invoke(factory);
+        return proxy.invoke(target);
+    }
+
+    public Object staticImport(ClassLoader loader, Class<?>[] faces, Object target) {
+        Object proxy = newProxyInstance(loader, faces, null);
+        return proxy.invoke(target);
+    }
+}
+"#,
+        )
+        .expect("typed source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let invokes = artifact
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.kind == "calls"
+                    && edge
+                        .target_name
+                        .as_deref()
+                        .is_some_and(|name| name.ends_with(".invoke"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            invokes.len(),
+            3,
+            "expected the chained reflective invoke plus two proxy invokes: {invokes:#?}"
+        );
+        for edge in invokes {
+            assert!(edge.late_bound, "not late-bound: {edge:#?}");
+            assert!(!edge.resolved, "resolved reflective invoke: {edge:#?}");
+            assert!(edge.target.is_none());
+            assert_eq!(edge.resolution.as_deref(), Some("unresolved"));
+        }
     }
 
     #[test]
