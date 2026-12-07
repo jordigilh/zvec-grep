@@ -5246,9 +5246,13 @@ fn parse_pom_manifest(text: &str) -> (Option<String>, Vec<String>) {
 
     let bytes = text.as_bytes();
     let mut position = 0;
+    // Text accumulated for the element that is currently open. Comments and
+    // CDATA sections inside element text append to it rather than resetting
+    // it, so `<groupId>com.<!-- c -->example</groupId>` keeps both halves.
+    let mut content = String::new();
     while let Some(tag_start) = bytes[position..].iter().position(|byte| *byte == b'<') {
         let tag_start = position + tag_start;
-        let content = text[position..tag_start].trim();
+        content.push_str(&text[position..tag_start]);
         if let Some(tag_end) = bytes[tag_start..].iter().position(|byte| *byte == b'>') {
             position = tag_start + tag_end + 1;
         } else {
@@ -5268,6 +5272,20 @@ fn parse_pom_manifest(text: &str) -> (Option<String>, Vec<String>) {
             }
             continue;
         }
+        if let Some(cdata) = tag.strip_prefix("![CDATA[") {
+            // CDATA content is element text; keep it and drop the wrapper.
+            if let Some(inner) = cdata.strip_suffix("]]") {
+                content.push_str(inner);
+                continue;
+            }
+            if let Some(end) = text[position..].find("]]>") {
+                content.push_str(cdata);
+                content.push_str(&text[position..position + end]);
+                position += end + 3;
+                continue;
+            }
+            return (None, Vec::new());
+        }
         if tag.starts_with('!') {
             // DOCTYPE and other declarations contribute no coordinates.
             continue;
@@ -5279,15 +5297,16 @@ fn parse_pom_manifest(text: &str) -> (Option<String>, Vec<String>) {
             if open != name {
                 return (None, Vec::new());
             }
+            let element_text = content.trim();
             let path = stack.iter().map(String::as_str).collect::<Vec<_>>();
             match (name, path.as_slice()) {
-                ("groupId", ["project"]) => project_group = xml_text(content),
-                ("artifactId", ["project"]) => project_artifact = xml_text(content),
+                ("groupId", ["project"]) => project_group = xml_text(element_text),
+                ("artifactId", ["project"]) => project_artifact = xml_text(element_text),
                 ("groupId", ["project", "dependencies", "dependency"]) => {
-                    dependency_group = xml_text(content);
+                    dependency_group = xml_text(element_text);
                 }
                 ("artifactId", ["project", "dependencies", "dependency"]) => {
-                    dependency_artifact = xml_text(content);
+                    dependency_artifact = xml_text(element_text);
                 }
                 ("dependency", ["project", "dependencies"]) => {
                     if let (Some(group), Some(artifact)) =
@@ -5301,8 +5320,10 @@ fn parse_pom_manifest(text: &str) -> (Option<String>, Vec<String>) {
                 }
                 _ => {}
             }
+            content.clear();
             continue;
         }
+        content.clear();
         if tag.ends_with('/') {
             continue;
         }
@@ -6475,6 +6496,28 @@ fn language_relations(
                 }
             }
             relations.extend(java_field_type_references(node, source, definition));
+            // Record components are the record's parameter list; their types
+            // are attributed to the record definition itself.
+            if node.kind() == "record_declaration"
+                && let Some(components) = node.child_by_field_name("parameters")
+            {
+                for component in named_children(components) {
+                    if component.kind() != "formal_parameter" {
+                        continue;
+                    }
+                    let Some(type_node) = component.child_by_field_name("type") else {
+                        continue;
+                    };
+                    if let Some(target_name) = java_type_target(node_text(type_node, source)) {
+                        relations.push(StructuralRelation {
+                            kind: "references".to_owned(),
+                            source: definition.node.id.clone(),
+                            target_name,
+                            range: graph_range(type_node),
+                        });
+                    }
+                }
+            }
         }
         (SourceLanguage::Java, "interface_declaration") => {
             let Some(definition) = definition else {
@@ -6963,9 +7006,11 @@ fn java_test_annotation(node: Node<'_>, language: SourceLanguage, source: &[u8])
                 modifier
                     .child_by_field_name("name")
                     .or_else(|| named_children(modifier).into_iter().next())
-                    .is_some_and(|name| {
-                        JAVA_TEST_ANNOTATIONS.contains(&node_text(name, source).trim())
-                    })
+                    // Fully qualified annotations such as
+                    // `@org.junit.jupiter.api.Test` parse with a scoped name;
+                    // compare the final segment.
+                    .and_then(|name| node_text(name, source).trim().rsplit('.').next())
+                    .is_some_and(|name| JAVA_TEST_ANNOTATIONS.contains(&name))
             });
         }
         current = parent;
@@ -6976,6 +7021,11 @@ fn java_test_annotation(node: Node<'_>, language: SourceLanguage, source: &[u8])
 /// Invocation names that are runtime reflection or proxy entry points when
 /// they appear with a receiver. Statically evident Java does not use these
 /// names for ordinary direct calls on a local receiver.
+///
+/// This list is deliberately conservative: a business method that happens to
+/// share one of these names (for example a registry `getMethods()`) is
+/// downgraded to `unresolved` instead of risking a false definite edge. The
+/// issue's contract prioritizes never guessing over definite-edge recall.
 const JAVA_REFLECTION_ENTRY_NAMES: &[&str] = &[
     "forName",
     "newInstance",
@@ -6986,6 +7036,19 @@ const JAVA_REFLECTION_ENTRY_NAMES: &[&str] = &[
     "getMethods",
     "newProxyInstance",
     "getBean",
+];
+
+/// Receiver call-chain segments that route through the reflective lookup
+/// machinery, such as `Class.forName(name).getMethod("run").invoke(...)`.
+const JAVA_REFLECTION_CHAIN_SEGMENTS: &[&str] = &[
+    "forName",
+    "newInstance",
+    "getDeclaredConstructor",
+    "getConstructor",
+    "getMethod",
+    "getDeclaredMethod",
+    "getMethods",
+    "newProxyInstance",
 ];
 
 /// Java reflection imports that mark a file as engaging the dynamic proxy or
@@ -7017,13 +7080,19 @@ fn java_late_bound_invocation(
     if receiver == "ServiceLoader" && name == "load" {
         return true;
     }
-    if name != "invoke" || receiver.contains(['(', ')']) {
+    if name != "invoke" {
         return false;
     }
+    if receiver.contains(['(', ')']) {
+        // A chained receiver is late-bound when the chain visibly routes
+        // through a reflective lookup or proxy construction, for example
+        // `Class.forName(name).getMethod("run").invoke(target)`.
+        return java_receiver_is_reflection_chain(receiver);
+    }
     // `Method.invoke` through a reflection-typed receiver: the enclosing
-    // method declares a `java.lang.reflect.Method` parameter carrying the
-    // receiver's name.
-    if java_enclosing_method_has_method_parameter(node, source, receiver) {
+    // method declares a `java.lang.reflect.Method` parameter or local
+    // variable carrying the receiver's name.
+    if java_enclosing_method_declares_method_binding(node, source, receiver) {
         return true;
     }
     // Dynamic proxies: the file explicitly imports the reflective proxy
@@ -7036,7 +7105,18 @@ fn java_late_bound_invocation(
         .any(|import| JAVA_REFLECTION_IMPORTS.contains(&import.as_str()))
 }
 
-fn java_enclosing_method_has_method_parameter(
+/// Detects a receiver expression whose call chain passes through a
+/// reflective lookup or proxy construction segment.
+fn java_receiver_is_reflection_chain(receiver: &str) -> bool {
+    JAVA_REFLECTION_CHAIN_SEGMENTS.iter().any(|segment| {
+        receiver.contains(&format!(".{segment}(")) || receiver.contains(&format!("{segment}("))
+    })
+}
+
+/// Returns true when the method or constructor enclosing `node` declares a
+/// `java.lang.reflect.Method`-typed parameter or local variable named
+/// `receiver`.
+fn java_enclosing_method_declares_method_binding(
     node: Node<'_>,
     source: &[u8],
     receiver: &str,
@@ -7047,27 +7127,75 @@ fn java_enclosing_method_has_method_parameter(
             parent.kind(),
             "method_declaration" | "constructor_declaration"
         ) {
-            let Some(parameters) = parent.child_by_field_name("parameters") else {
-                return false;
-            };
-            return named_children(parameters)
+            if let Some(parameters) = parent.child_by_field_name("parameters")
+                && named_children(parameters)
+                    .into_iter()
+                    .filter(|parameter| parameter.kind() == "formal_parameter")
+                    .any(|parameter| {
+                        java_binding_is_method_typed(&parameter, source, "name", receiver)
+                    })
+            {
+                return true;
+            }
+            return java_method_body_declares_method_variable(parent, source, receiver);
+        }
+        current = parent;
+    }
+    false
+}
+
+/// Checks one declaration node for a `Method`-typed binding named `receiver`.
+/// `name_field` selects the binding-name field for parameters; local
+/// variable declarators are inspected separately.
+fn java_binding_is_method_typed(
+    declaration: &Node<'_>,
+    source: &[u8],
+    name_field: &str,
+    receiver: &str,
+) -> bool {
+    let type_text = declaration
+        .child_by_field_name("type")
+        .map(|type_node| node_text(type_node, source).trim())
+        .unwrap_or_default();
+    let name_text = declaration
+        .child_by_field_name(name_field)
+        .or_else(|| named_children(*declaration).into_iter().last())
+        .map(|name| node_text(name, source).trim())
+        .unwrap_or_default();
+    matches!(type_text, "Method" | "java.lang.reflect.Method") && name_text == receiver
+}
+
+/// Scans a method body for `Method receiver = ...` local declarations.
+fn java_method_body_declares_method_variable(
+    method: Node<'_>,
+    source: &[u8],
+    receiver: &str,
+) -> bool {
+    let Some(body) = method.child_by_field_name("body") else {
+        return false;
+    };
+    let mut pending = vec![body];
+    while let Some(candidate) = pending.pop() {
+        if candidate.kind() == "local_variable_declaration"
+            && named_children(candidate)
                 .into_iter()
-                .filter(|parameter| parameter.kind() == "formal_parameter")
-                .any(|parameter| {
-                    let type_text = parameter
+                .filter(|child| child.kind() == "variable_declarator")
+                .any(|declarator| {
+                    let type_text = candidate
                         .child_by_field_name("type")
                         .map(|type_node| node_text(type_node, source).trim())
                         .unwrap_or_default();
-                    let name_text = parameter
+                    let name_text = declarator
                         .child_by_field_name("name")
-                        .or_else(|| named_children(parameter).into_iter().last())
                         .map(|name| node_text(name, source).trim())
                         .unwrap_or_default();
                     matches!(type_text, "Method" | "java.lang.reflect.Method")
                         && name_text == receiver
-                });
+                })
+        {
+            return true;
         }
-        current = parent;
+        pending.extend(named_children(candidate));
     }
     false
 }
@@ -9101,7 +9229,7 @@ mod tests {
     fn checked_in_relation_fixtures_match_structural_graph_output() {
         let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/codegraph-relations-20260928");
-        for language in ["go", "rust", "typescript", "python"] {
+        for language in ["go", "rust", "typescript", "python", "java"] {
             let root = fixture_root.join(language);
             let truth: RelationFixture =
                 serde_json::from_slice(&fs::read(root.join("truth.json")).expect("relation truth"))
@@ -9137,14 +9265,19 @@ mod tests {
                     });
                 assert!(edge.resolved, "{language}: {edge:#?}");
                 assert!(edge.target.is_some(), "{language}: {edge:#?}");
-                assert_eq!(
-                    edge.resolution.as_deref(),
-                    Some(if expected.kind == "contains" {
-                        "structural"
-                    } else {
-                        "syntax"
-                    })
-                );
+                if expected.kind != "imports" {
+                    // `imports` edges have both structural (module) and
+                    // syntax (imported symbol) producers; other kinds pin
+                    // their producer label exactly.
+                    assert_eq!(
+                        edge.resolution.as_deref(),
+                        Some(match expected.kind.as_str() {
+                            "contains" => "structural",
+                            "depends_on" => "manifest",
+                            _ => "syntax",
+                        })
+                    );
+                }
             }
         }
     }
@@ -10071,5 +10204,126 @@ public class Plain {
         assert!(!service_load.resolved);
         assert!(service_load.late_bound);
         assert_eq!(service_load.resolution.as_deref(), Some("unresolved"));
+    }
+
+    #[test]
+    fn java_chained_and_locally_typed_reflection_invoke_stays_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // No `java.lang.reflect` imports: the reflective shapes must be
+        // caught by the call-chain and local-variable evidence alone.
+        fs::write(
+            directory.path().join("Chain.java"),
+            r#"package demo;
+
+public class Chain {
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    public Object chained(String name, Object target) throws Exception {
+        return Class.forName(name).getMethod("run").invoke(target);
+    }
+
+    public Object local(String name, Object target) throws Exception {
+        java.lang.reflect.Method method = Class.forName(name).getMethod("run");
+        return method.invoke(target);
+    }
+}
+"#,
+        )
+        .expect("chain source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let chained = artifact
+            .nodes
+            .iter()
+            .find(|node| node.qualified_name.as_deref() == Some("Chain.chained"))
+            .expect("chained");
+        let local = artifact
+            .nodes
+            .iter()
+            .find(|node| node.qualified_name.as_deref() == Some("Chain.local"))
+            .expect("local");
+        let call = |source: &str, suffix: &str| {
+            artifact
+                .edges
+                .iter()
+                .find(|edge| {
+                    edge.kind == "calls"
+                        && edge.source == source
+                        && edge
+                            .target_name
+                            .as_deref()
+                            .is_some_and(|name| name.ends_with(suffix))
+                })
+                .unwrap_or_else(|| panic!("missing call edge ending in {suffix}"))
+        };
+        // The chained reflective `.invoke` targets a same-named local method
+        // (`Chain.invoke`) and must still never resolve.
+        let chained_invoke = call(&chained.id, ").invoke");
+        assert!(chained_invoke.late_bound);
+        assert!(!chained_invoke.resolved);
+        assert!(chained_invoke.target.is_none());
+        assert_eq!(chained_invoke.resolution.as_deref(), Some("unresolved"));
+        // A `java.lang.reflect.Method`-typed local variable is reflection
+        // evidence even without an import.
+        let local_invoke = call(&local.id, "method.invoke");
+        assert!(local_invoke.late_bound);
+        assert!(!local_invoke.resolved);
+        assert_eq!(local_invoke.resolution.as_deref(), Some("unresolved"));
+    }
+
+    #[test]
+    fn java_fully_qualified_test_annotations_mark_test_owners() {
+        let directory = tempdir().expect("tempdir");
+        fs::write(
+            directory.path().join("QualifiedTests.java"),
+            r"package demo;
+
+public class QualifiedTests {
+    @org.junit.jupiter.api.Test
+    public void check() {
+        demo.Work work = new demo.Work();
+        work.run();
+    }
+}
+",
+        )
+        .expect("qualified test source");
+        fs::write(
+            directory.path().join("Work.java"),
+            "package demo;\n\npublic class Work {\n    public void run() { }\n}\n",
+        )
+        .expect("work source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let check = artifact
+            .nodes
+            .iter()
+            .find(|node| node.qualified_name.as_deref() == Some("QualifiedTests.check"))
+            .expect("check");
+        let tests = artifact
+            .edges
+            .iter()
+            .find(|edge| edge.kind == "tests" && edge.source == check.id)
+            .expect("tests edge from fully qualified @Test");
+        assert!(tests.resolved);
+    }
+
+    #[test]
+    fn pom_manifest_keeps_text_across_inline_comments_and_cdata() {
+        let pom = "<project>\
+<groupId>com.<!-- inline comment -->example</groupId>\
+<artifactId><![CDATA[adapter]]></artifactId>\
+<dependencies><dependency>\
+<groupId>org.junit<!-- x -->.jupiter</groupId>\
+<artifactId>junit-<![CDATA[jupiter]]></artifactId>\
+</dependency></dependencies></project>";
+        let (name, dependencies) = super::parse_pom_manifest(pom);
+        assert_eq!(name.as_deref(), Some("com.example:adapter"));
+        assert_eq!(
+            dependencies,
+            vec!["org.junit.jupiter:junit-jupiter".to_owned()]
+        );
     }
 }

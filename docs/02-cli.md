@@ -164,6 +164,10 @@ are extracted from tree-sitter parses. The boundary is deliberate:
   Quarkus CDI, Guice), `ServiceLoader`, reflection (`Class.forName`,
   `Method.invoke`), dynamic proxies, and lambda dispatch remain `unresolved` or
   `ambiguous` with evidence, because the binding target is a runtime decision.
+  Call sites proven late-bound carry `late_bound: true` on the edge. The
+  detection is deliberately conservative: a business method sharing a
+  reflection entry name (for example a registry `getMethods()`) is downgraded
+  to `unresolved` rather than risk a false definite edge.
 - Annotation-derived framework edges, semantic type resolution, and
   `overrides`/`mixes_in` are out of scope here; see the follow-up semantic
   overlay tracked in issue #130.
