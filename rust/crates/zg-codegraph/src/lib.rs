@@ -563,6 +563,7 @@ struct LanguageCollector<'source> {
     language: SourceLanguage,
     path: &'source str,
     mentions_reflective_dispatch: bool,
+    java_static_on_demand_service_loader: bool,
     scopes: Vec<(String, bool)>,
     definitions: Vec<Definition>,
     imports: BTreeSet<String>,
@@ -579,6 +580,7 @@ impl<'source> LanguageCollector<'source> {
             path,
             mentions_reflective_dispatch: language == SourceLanguage::Java
                 && java_source_mentions_reflective_dispatch(source),
+            java_static_on_demand_service_loader: false,
             scopes: Vec::new(),
             definitions: Vec::new(),
             imports: BTreeSet::new(),
@@ -606,6 +608,22 @@ impl<'source> LanguageCollector<'source> {
             self.imports.insert(import.target_name.clone());
             self.import_sites.push(import);
         }
+        // An on-demand static import (`import static java.util.ServiceLoader.*;`)
+        // enables bare `load(...)` calls; the import collector strips the
+        // `.*` and the `static` modifier, so preserve the form here.
+        // Imports precede method bodies in valid Java, so the flag is set
+        // before any call site is classified.
+        if self.language == SourceLanguage::Java
+            && node.kind() == "import_declaration"
+            && node_text(node, self.source)
+                .trim()
+                .starts_with("import static ")
+            && java_import_clause_text(node, self.source).is_some_and(|clause| {
+                clause == "java.util.ServiceLoader.*" || clause.ends_with(".ServiceLoader.*")
+            })
+        {
+            self.java_static_on_demand_service_loader = true;
+        }
         if let Some(reexport) = language_reexport(node, self.source, self.language) {
             self.imports.insert(reexport.target_name.clone());
             self.import_sites.push(reexport);
@@ -623,6 +641,7 @@ impl<'source> LanguageCollector<'source> {
                     self.source,
                     &self.imports,
                     self.mentions_reflective_dispatch,
+                    self.java_static_on_demand_service_loader,
                 )
             {
                 call.late_bound = true;
@@ -1864,14 +1883,21 @@ fn resolve_call_edges(
             edge.ambiguous_candidates.clear();
             continue;
         };
-        // Java constructor calls carry type arguments in the target text
+        // Java constructor targets carry type arguments in the target text
         // (`new Box<String>(...)` stores `Box<String>`), and the arguments
         // can themselves be qualified (`Box<java.lang.String>`), so cut at
-        // the first `<` before splitting the qualification. Rust
-        // turbofish targets (`Vec::<T>::new`) put the type arguments
+        // the first `<` before splitting the qualification — but only for
+        // bare type references: chained targets contain invocation
+        // parentheses or string literals (`make("a<b").run()`,
+        // `new Box<String>().work()`), whose final segment must be kept.
+        // Rust turbofish targets (`Vec::<T>::new`) put the type arguments
         // before the final segment, so those keep the qualification-first
         // split.
-        let stripped = target_name.split('<').next().unwrap_or(target_name);
+        let stripped = if target_name.contains(['(', '"']) {
+            target_name
+        } else {
+            target_name.split('<').next().unwrap_or(target_name)
+        };
         let simple_name = if stripped.is_empty() || stripped.ends_with("::") {
             target_name
                 .rsplit("::")
@@ -7259,6 +7285,7 @@ fn java_late_bound_invocation(
     source: &[u8],
     imports: &BTreeSet<String>,
     mentions_reflective_dispatch: bool,
+    static_on_demand_service_loader: bool,
 ) -> bool {
     let Some(qualified) = call.qualified_target.as_deref() else {
         // A bare `load(...)` call is a static import of
@@ -7285,11 +7312,13 @@ fn java_late_bound_invocation(
     // initialized with a lambda expression or constructed through
     // `Proxy.newProxyInstance` dispatches at runtime, so any call through
     // it stays unresolved rather than resolving definite by name. A
-    // statically imported `ServiceLoader.load` used as an initializer or
-    // iterable is service-loader evidence too.
-    let service_loader_static_import = imports.iter().any(|import| {
-        import == "java.util.ServiceLoader.load" || import.ends_with(".ServiceLoader.load")
-    });
+    // statically imported `ServiceLoader.load` (member or on-demand
+    // static form) used as an initializer or iterable is service-loader
+    // evidence too.
+    let service_loader_static_import = static_on_demand_service_loader
+        || imports.iter().any(|import| {
+            import == "java.util.ServiceLoader.load" || import.ends_with(".ServiceLoader.load")
+        });
     if java_receiver_binding_is_dynamic(node, source, receiver, service_loader_static_import) {
         return true;
     }
@@ -7408,26 +7437,35 @@ fn java_receiver_is_method_typed(node: Node<'_>, source: &[u8], receiver: &str) 
 /// construction, or a service-loader-produced value, following the same
 /// alias machinery as reflective bindings. The receiver expression is
 /// walked through parentheses and casts first, so `((Api) proxy).serve()`
-/// keeps the proxy-initializer evidence; a plain receiver falls back to
-/// the (already `this.`-normalized) text.
+/// keeps the proxy-initializer evidence; an inline proxy construction
+/// (`((Api) Proxy.newProxyInstance(...)).serve()`) is dynamic by itself;
+/// a plain receiver falls back to the (already `this.`-normalized) text.
 fn java_receiver_binding_is_dynamic(
     node: Node<'_>,
     source: &[u8],
     receiver: &str,
     service_loader_static_import: bool,
 ) -> bool {
-    if let Some(object) = node.child_by_field_name("object")
-        && let Some(identifier) = java_innermost_receiver_identifier(object, source)
-    {
-        let identifier = node_text(identifier, source).trim();
-        return !identifier.is_empty()
-            && java_scope_binding_names(
-                node,
-                source,
-                BindingEvidence::Dynamic,
-                service_loader_static_import,
-            )
-            .contains(identifier);
+    if let Some(object) = node.child_by_field_name("object") {
+        if let Some(identifier) = java_innermost_receiver_identifier(object, source) {
+            let identifier = node_text(identifier, source).trim();
+            return !identifier.is_empty()
+                && java_scope_binding_names(
+                    node,
+                    source,
+                    BindingEvidence::Dynamic,
+                    service_loader_static_import,
+                )
+                .contains(identifier);
+        }
+        // The unwrapped receiver is not a simple binding name; an inline
+        // proxy construction dispatches dynamically on its own.
+        if let Some(inner) = java_unwrapped_receiver_expression(object) {
+            let text = node_text(inner, source);
+            if text.contains("newProxyInstance(") {
+                return true;
+            }
+        }
     }
     let receiver = receiver.trim();
     let receiver = receiver
@@ -7447,9 +7485,24 @@ fn java_receiver_binding_is_dynamic(
     .contains(receiver)
 }
 
-/// Peels parentheses, casts, and `this.` field access off a receiver
-/// expression, returning the innermost identifier node when the chain
-/// bottoms out at a simple binding name.
+/// Peels parentheses and casts off a receiver expression, returning the
+/// innermost expression node.
+fn java_unwrapped_receiver_expression(node: Node<'_>) -> Option<Node<'_>> {
+    match node.kind() {
+        "parenthesized_expression" => node
+            .child_by_field_name("expression")
+            .or_else(|| named_children(node).into_iter().next())
+            .and_then(java_unwrapped_receiver_expression),
+        "cast_expression" => node
+            .child_by_field_name("value")
+            .and_then(java_unwrapped_receiver_expression),
+        _ => Some(node),
+    }
+}
+
+/// Peels parentheses, casts, and `this.`/`Outer.this.` field access off a
+/// receiver expression, returning the innermost identifier node when the
+/// chain bottoms out at a simple binding name.
 fn java_innermost_receiver_identifier<'a>(node: Node<'a>, source: &[u8]) -> Option<Node<'a>> {
     match node.kind() {
         "identifier" => Some(node),
@@ -7461,11 +7514,25 @@ fn java_innermost_receiver_identifier<'a>(node: Node<'a>, source: &[u8]) -> Opti
             .child_by_field_name("value")
             .and_then(|inner| java_innermost_receiver_identifier(inner, source)),
         "field_access" => {
-            let is_this = node
-                .child_by_field_name("object")
-                .is_some_and(|object| node_text(object, source).trim() == "this");
+            // `this.api` and `Outer.this.api` refer to the binding named
+            // `api`; tree-sitter-java 0.23.5 exposes the accessed name
+            // through the `field` field.
+            let is_this = node.child_by_field_name("object").is_some_and(|object| {
+                object.kind() == "this"
+                    || (object.kind() == "field_access"
+                        && object
+                            .child_by_field_name("field")
+                            .is_some_and(|field| node_text(field, source).trim() == "this"))
+            });
             if is_this {
-                node.child_by_field_name("name")
+                node.child_by_field_name("field")
+                    .or_else(|| node.child_by_field_name("name"))
+                    .or_else(|| {
+                        named_children(node)
+                            .into_iter()
+                            .rev()
+                            .find(|child| child.kind() == "identifier")
+                    })
             } else {
                 None
             }
@@ -7494,6 +7561,7 @@ fn java_scope_binding_names(
     // by anonymous classes and lambdas are covered.
     let mut names: BTreeSet<String> = BTreeSet::new();
     let mut methods: Vec<Node<'_>> = Vec::new();
+    let mut class_bodies: Vec<Node<'_>> = Vec::new();
     let mut current = node;
     while let Some(parent) = current.parent() {
         if matches!(
@@ -7510,40 +7578,47 @@ fn java_scope_binding_names(
                 | "enum_declaration"
         ) && let Some(body) = parent.child_by_field_name("body")
         {
-            // Fields cannot alias variables, but they can alias each
-            // other (`static final Api B = A;` after a proxy field `A`),
-            // so field initializers iterate to a fixed point over the
-            // names discovered so far, in any declaration order.
-            let mut fields: Vec<String> = Vec::new();
-            loop {
-                let mut combined = names.clone();
-                combined.extend(fields.iter().cloned());
-                let mut discovered = Vec::new();
-                for field in named_children(body)
-                    .into_iter()
-                    .filter(|child| child.kind() == "field_declaration")
-                {
-                    collect_declaration_binding_names(
-                        &field,
-                        source,
-                        &combined,
-                        &mut discovered,
-                        evidence,
-                        service_loader_static_import,
-                    );
-                }
-                let mut discovered = discovered
-                    .into_iter()
-                    .filter(|name| !fields.contains(name))
-                    .collect::<Vec<_>>();
-                if discovered.is_empty() {
-                    break;
-                }
-                fields.append(&mut discovered);
-            }
-            names.extend(fields);
+            // Collected innermost-first; processed outermost-first below
+            // so an outer proxy field (`Outer.A`) is already in `names`
+            // when an inner class's field aliases resolve
+            // (`Inner` declaring `Api b = A;`).
+            class_bodies.push(body);
         }
         current = parent;
+    }
+    for body in class_bodies.into_iter().rev() {
+        // Fields cannot alias variables, but they can alias each
+        // other (`static final Api B = A;` after a proxy field `A`),
+        // so field initializers iterate to a fixed point over the
+        // names discovered so far, in any declaration order.
+        let mut fields: Vec<String> = Vec::new();
+        loop {
+            let mut combined = names.clone();
+            combined.extend(fields.iter().cloned());
+            let mut discovered = Vec::new();
+            for field in named_children(body)
+                .into_iter()
+                .filter(|child| child.kind() == "field_declaration")
+            {
+                collect_declaration_binding_names(
+                    &field,
+                    source,
+                    &combined,
+                    &mut discovered,
+                    evidence,
+                    service_loader_static_import,
+                );
+            }
+            let mut discovered = discovered
+                .into_iter()
+                .filter(|name| !fields.contains(name))
+                .collect::<Vec<_>>();
+            if discovered.is_empty() {
+                break;
+            }
+            fields.append(&mut discovered);
+        }
+        names.extend(fields);
     }
     if evidence == BindingEvidence::Reflective {
         for method in &methods {
@@ -7809,8 +7884,13 @@ fn binding_holds_dynamic_dispatch(
         return true;
     }
     // The statically imported form spells the call without the receiver:
-    // `for (Handler h : load(Handler.class))`.
-    if service_loader_static_import && initializer.starts_with("load(") {
+    // `for (Handler h : load(Handler.class))`. Whitespace between the
+    // name and the argument list is accepted (`load (Handler.class)`).
+    if service_loader_static_import
+        && initializer
+            .strip_prefix("load")
+            .is_some_and(|rest| rest.trim_start().starts_with('('))
+    {
         return true;
     }
     java_is_bare_identifier(initializer) && names.contains(initializer)
@@ -11800,6 +11880,232 @@ public class Evidence {
         let loader = call("load");
         assert!(loader.late_bound);
         assert!(!loader.resolved);
+    }
+
+    #[test]
+    fn java_nested_and_cast_receivers_keep_proxy_evidence() {
+        let directory = tempdir().expect("tempdir");
+        // Outer-class field evidence must be available before inner-class
+        // field aliases resolve (`b = A`), and receiver casts,
+        // `this.api`, `Outer.this.api`, and an inline
+        // `Proxy.newProxyInstance` construction must all stay late-bound
+        // even though `serve` has a sole same-name candidate.
+        fs::write(
+            directory.path().join("Nested.java"),
+            r"package demo;
+
+import java.lang.reflect.Proxy;
+
+public class Nested {
+    static final Api A = (Api) Proxy.newProxyInstance(null, null, null);
+    final Api api = A;
+
+    class Inner {
+        final Api b = A;
+
+        public void serve() { }
+
+        public void dispatch() {
+            A.serve();
+            b.serve();
+            api.serve();
+            this.api.serve();
+            ((Api) this.api).serve();
+            Nested.this.api.serve();
+            ((Api) Nested.this.api).serve();
+            ((Api) Proxy.newProxyInstance(null, null, null)).serve();
+        }
+    }
+}
+",
+        )
+        .expect("nested source");
+        fs::write(
+            directory.path().join("Api.java"),
+            "package demo;\n\npublic interface Api { }\n",
+        )
+        .expect("api source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        for receiver in [
+            "A.serve",
+            "b.serve",
+            "api.serve",
+            "this.api.serve",
+            "((Api) this.api).serve",
+            "Nested.this.api.serve",
+            "((Api) Nested.this.api).serve",
+            "((Api) Proxy.newProxyInstance(null, null, null)).serve",
+        ] {
+            let edge = artifact
+                .edges
+                .iter()
+                .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some(receiver))
+                .unwrap_or_else(|| panic!("missing call edge for {receiver}"));
+            assert!(edge.late_bound, "{receiver} must be late-bound");
+            assert!(!edge.resolved, "{receiver} must not resolve definite");
+            assert_eq!(edge.resolution.as_deref(), Some("unresolved"));
+        }
+    }
+
+    #[test]
+    fn java_on_demand_static_service_loader_imports_mark_provider_bindings() {
+        let directory = tempdir().expect("tempdir");
+        // `import static java.util.ServiceLoader.*;` (the import collector
+        // strips the `.*` and the `static` modifier) plus a space between
+        // the bare call name and its argument list.
+        fs::write(
+            directory.path().join("OnDemand.java"),
+            r"package demo;
+
+import static java.util.ServiceLoader.*;
+
+public class OnDemand {
+    public void handle(demo.Handler handler) { }
+
+    public void iterate() {
+        for (demo.Handler h : load (demo.Handler.class)) {
+            h.handle(h);
+        }
+    }
+}
+",
+        )
+        .expect("on-demand source");
+        fs::write(
+            directory.path().join("Handler.java"),
+            "package demo;\n\npublic interface Handler { }\n",
+        )
+        .expect("handler source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let loader = artifact
+            .edges
+            .iter()
+            .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some("load"))
+            .expect("bare load call");
+        assert!(loader.late_bound);
+        assert!(!loader.resolved);
+        let handle = artifact
+            .edges
+            .iter()
+            .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some("h.handle"))
+            .expect("provider call");
+        assert!(handle.late_bound);
+        assert!(!handle.resolved);
+        assert_eq!(handle.resolution.as_deref(), Some("unresolved"));
+    }
+
+    #[test]
+    fn java_bare_lambda_parameter_without_reflective_imports_stays_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // No reflective import and no qualified reflective type text
+        // anywhere in this compilation set: the only rule that can mark
+        // `m.invoke(...)` late-bound is the bare-lambda-parameter check.
+        fs::write(
+            directory.path().join("Lambda.java"),
+            r"package demo;
+
+public class Lambda {
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    public Object dispatch(Object target, Object[] args) {
+        return demo.Runners.apply(m -> m.invoke(target, args));
+    }
+}
+",
+        )
+        .expect("lambda source");
+        fs::write(
+            directory.path().join("Runners.java"),
+            "package demo;\n\npublic class Runners {\n    public static Object apply(demo.Invokable invokable) {\n        return null;\n    }\n}\n",
+        )
+        .expect("runners source");
+        fs::write(
+            directory.path().join("Invokable.java"),
+            "package demo;\n\npublic interface Invokable { }\n",
+        )
+        .expect("invokable source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let invoke = artifact
+            .edges
+            .iter()
+            .find(|edge| edge.kind == "calls" && edge.target_name.as_deref() == Some("m.invoke"))
+            .expect("lambda-parameter invoke call");
+        assert!(invoke.late_bound);
+        assert!(!invoke.resolved);
+        assert_eq!(invoke.resolution.as_deref(), Some("unresolved"));
+    }
+
+    #[test]
+    fn chained_calls_keep_their_final_segment() {
+        let directory = tempdir().expect("tempdir");
+        // Type-argument stripping must apply only to bare constructor
+        // targets: chained receivers keep their final segment, so
+        // `make("a<b").run()` resolves `run` and
+        // `new Box<String>("x").work()` resolves `work`.
+        fs::write(
+            directory.path().join("Box.java"),
+            r"package demo;
+
+public class Box<T> {
+    public Box(T value) { }
+
+    public void work() { }
+}
+",
+        )
+        .expect("box source");
+        fs::write(
+            directory.path().join("Use.java"),
+            r#"package demo;
+
+public class Use {
+    public void make() {
+        new Box<String>("x").work();
+    }
+}
+"#,
+        )
+        .expect("use source");
+        fs::write(
+            directory.path().join("chain.py"),
+            r#"class Thing:
+    def run(self):
+        return 1
+
+def make(value):
+    return Thing()
+
+def caller():
+    return make("a<b").run()
+"#,
+        )
+        .expect("python source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let work = artifact
+            .edges
+            .iter()
+            .find(|edge| {
+                edge.kind == "calls"
+                    && edge.target_name.as_deref() == Some("new Box<String>(\"x\").work")
+            })
+            .expect("chained constructor work call");
+        assert!(!work.late_bound);
+        assert!(work.resolved);
+        let run = artifact
+            .edges
+            .iter()
+            .find(|edge| {
+                edge.kind == "calls" && edge.target_name.as_deref() == Some("make(\"a<b\").run")
+            })
+            .expect("chained python run call");
+        assert!(!run.late_bound);
+        assert!(run.resolved);
     }
 
     #[test]
