@@ -7127,7 +7127,11 @@ fn java_late_bound_invocation(
         // through a reflective lookup or proxy construction, for example
         // `Class.forName(name).getMethod("run").invoke(target)`, or when the
         // file engages reflective dispatch anywhere.
-        return java_receiver_is_reflection_chain(receiver) || mentions_reflective_dispatch;
+        return java_receiver_is_reflection_chain(receiver)
+            || imports
+                .iter()
+                .any(|import| java_import_covers_reflection(import))
+            || mentions_reflective_dispatch;
     }
     // `Method.invoke` through a reflection-typed receiver: the enclosing
     // method or class declares a `java.lang.reflect.Method` (or
@@ -10508,6 +10512,90 @@ public class Chain {
         assert!(local_invoke.late_bound);
         assert!(!local_invoke.resolved);
         assert_eq!(local_invoke.resolution.as_deref(), Some("unresolved"));
+    }
+
+    #[test]
+    fn java_paren_receivers_with_reflective_imports_stay_late_bound() {
+        let directory = tempdir().expect("tempdir");
+        // Four paren-receiver shapes where only the file-level import or
+        // cast evidence marks reflective dispatch.
+        fs::write(
+            directory.path().join("Paren.java"),
+            r"package demo;
+
+import java.lang.reflect.Method;
+import java.util.List;
+
+public class Paren {
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    public Method getM() {
+        return null;
+    }
+
+    public Object fromCall(Object target) throws Exception {
+        return getM().invoke(target);
+    }
+
+    public Object fromList(List<Method> methods, Object target) throws Exception {
+        return methods.get(0).invoke(target);
+    }
+
+    public Object fromCast(Object obj, Object target) throws Exception {
+        return ((Method) obj).invoke(target);
+    }
+}
+",
+        )
+        .expect("paren source");
+        fs::write(
+            directory.path().join("Static.java"),
+            r"package demo;
+
+import static java.lang.reflect.Proxy.newProxyInstance;
+
+public class Static {
+    public Object invoke(Object request) {
+        return request;
+    }
+
+    public Object fromStaticImport(ClassLoader loader, Class<?>[] faces, Object target) {
+        return make(loader, faces).invoke(target);
+    }
+
+    private Object make(ClassLoader loader, Class<?>[] faces) {
+        return newProxyInstance(loader, faces, null);
+    }
+}
+",
+        )
+        .expect("static source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let invokes = artifact
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.kind == "calls"
+                    && edge
+                        .target_name
+                        .as_deref()
+                        .is_some_and(|name| name.ends_with(".invoke"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            invokes.len(),
+            4,
+            "expected four .invoke sites: {invokes:#?}"
+        );
+        for edge in invokes {
+            assert!(edge.late_bound, "not late-bound: {edge:#?}");
+            assert!(!edge.resolved, "resolved reflective invoke: {edge:#?}");
+            assert!(edge.target.is_none());
+            assert_eq!(edge.resolution.as_deref(), Some("unresolved"));
+        }
     }
 
     #[test]

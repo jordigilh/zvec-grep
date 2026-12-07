@@ -167,8 +167,8 @@ are extracted from tree-sitter parses. The boundary is deliberate:
   Call sites proven late-bound carry `late_bound: true` on the edge. The
   detection is deliberately conservative: a business method sharing a
   reflection entry name (for example a registry `getMethods()`) is downgraded
-  to `unresolved` rather than risk a false definite edge. `var`-declared
-  bindings inherit reflective evidence from their initializer or iterable
+  to `unresolved` rather than risk a false definite edge. Bindings inherit
+  reflective evidence from their initializer or iterable
   within the same statement chain, following bare-identifier alias chains
   (including parenthesized aliases) across declarations and assignments in
   lexically enclosing method bodies; conditional expressions over two known
