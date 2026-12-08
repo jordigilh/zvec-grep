@@ -205,12 +205,50 @@ class CiScopeStillGatesTests(unittest.TestCase):
             self.assertTrue(ds, cfg)
             self.assertIn(f"zvec/{cfg}/set_recall", ds[0])
 
-    def test_match_count_beyond_tolerance_fails(self) -> None:
+    def test_match_count_within_and_beyond_tolerance(self) -> None:
         a, b = score_report(), score_report()
+        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["match_count"] = 5
+        self.assertEqual(diffs(_ci_score_diffs, a, b), [])
         b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["match_count"] = 7
         ds = diffs(_ci_score_diffs, a, b)
         self.assertTrue(ds)
         self.assertIn("zvec/default/match_count", ds[0])
+
+    def test_rg_mode_rows_are_fully_byte_exact(self) -> None:
+        # text/regex queries: rank metrics are null by construction
+        # (score.py), the values are ripgrep-derived and deterministic —
+        # no tolerance applies, not even scan order
+        def rg_row():
+            return {"p@10": None, "r@10": None, "mrr": None, "ndcg@10": None,
+                    "set_precision": 0.5, "set_recall": 0.5,
+                    "match_count": 11, "unmatched_count": 1,
+                    "raw_match_count": 15,
+                    "ranked_units": ["u1", "u2", "u3"]}
+        mutations = {
+            "match_count": lambda r: r.__setitem__("match_count", 10),
+            "unmatched_count": lambda r: r.__setitem__("unmatched_count", 2),
+            "set_recall": lambda r: r.__setitem__("set_recall", 0.51),
+            "ranked_units": lambda r: r.__setitem__("ranked_units",
+                                                    ["u2", "u1", "u3"]),
+        }
+        for field, mutate in mutations.items():
+            a, b = score_report(), score_report()
+            for report in (a, b):
+                report["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"] = rg_row()
+            mutate(b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"])
+            ds = diffs(_ci_score_diffs, a, b)
+            self.assertTrue(ds, field)
+            self.assertIn(f"zvec/default/{field}", ds[0])
+
+    def test_rg_mode_classification_is_fail_closed(self) -> None:
+        # a future row shape that loses the rank-metric floats is
+        # classified rg-mode and compared byte-exact — never silently
+        # toleranced (mrr present on one side only => rg_mode wins)
+        a, b = score_report(), score_report()
+        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"].pop("mrr")
+        ds = diffs(_ci_score_diffs, a, b)
+        self.assertEqual(ds, ["fixtures/%s/rows/c[0]/zvec/default/mrr: "
+                              "present on only one side" % FX])
 
     def test_unmatched_count_within_and_beyond_tolerance(self) -> None:
         # routing counts share the re-embedding mechanism: a near-tie

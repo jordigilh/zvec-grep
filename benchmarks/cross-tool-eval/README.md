@@ -41,7 +41,11 @@ CI regenerates them on ubuntu and drift-checks under a two-scope rule
   never silently skip.
 
 Stated plainly: per-query rank metrics and candidate order have no CI
-gate; the reference-scope run is the gate for them. That gate is a
+gate; the reference-scope run is the gate for them. Per-fixture
+summary regressions up to 0.2 (rollup 0.05) also pass the ci scope —
+the local reference-scope run is the only gate that catches them;
+rg-mode (text/regex) zvec rows and everything ast-grep stay
+byte-exact in both scopes. That gate is a
 **local discipline, not an automation**: every CI invocation of the
 lane passes `--drift-scope ci`, and no workflow, schedule, or required
 check runs the reference scope — a contributor who skips the local

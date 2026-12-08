@@ -101,8 +101,9 @@ def drift_check(path: Path, committed_root: Path, failures: list):
 # flips up to 0.875, default-arm 0.3333 vs 0.5 in #134), per-fixture
 # summary deltas up to 0.175 (default-arm 0.0208 in #134), rollup up
 # to 0.027, and candidate order everywhere (near-tie permutations with
-# identical rounded metrics). Everything else — ast-grep rows, set
-# metrics, counts, non-metric sections — measured byte-identical
+# identical rounded metrics). Everything else — ast-grep rows,
+# rg-mode (text/regex) zvec rows, which are ripgrep-derived and
+# deterministic, non-metric sections — measured byte-identical
 # cross-platform and is compared byte-exact.
 #
 # The instability is a property of cross-platform (and run-to-run, per
@@ -130,12 +131,24 @@ def _num(a, b):
     return isinstance(a, (int, float)) and isinstance(b, (int, float))
 
 
-def _ci_zvec_row_diffs(path, a, b):
-    """Rules 2-3: per-query zvec rows, every re-embedded model config."""
+def _ci_zvec_row_diffs(path, a, b, rg_mode):
+    """Rules 2-3: per-query zvec rows.
+
+    rg_mode rows (text/regex queries: rank metrics null by
+    construction in score.py) are ripgrep-derived and deterministic —
+    compared fully byte-exact, scan order included. Re-embedded
+    (hybrid/semantic) rows get the documented re-embedding-instability
+    rules. The discriminator is fail-closed: any future row shape that
+    loses the rank-metric floats is classified rg-mode and compared
+    byte-exact, never silently toleranced."""
     for k in sorted(set(a) | set(b)):
         here = f"{path}/{k}"
         if k not in a or k not in b:
             yield f"{here}: present on only one side"
+        elif rg_mode:
+            # deterministic ripgrep-derived row: nothing toleranced
+            if a[k] != b[k]:
+                yield f"{here}: {a[k]!r} vs {b[k]!r}"
         elif k == "ranked_units":
             continue  # candidate order is a same-platform signal (reference scope gates it)
         elif k in RANK_METRICS:
@@ -206,8 +219,16 @@ def _ci_score_diffs(a, b):
                             if cfg not in za or cfg not in zb:
                                 yield f"{base}/zvec/{cfg}: present on only one side"
                             else:
+                                # rg-mode rows (text/regex queries) carry
+                                # null rank metrics by construction in
+                                # score.py; hybrid/semantic rows carry
+                                # floats. Either side null => rg_mode,
+                                # so the byte-exact branch wins ties.
+                                rg_mode = (za[cfg].get("mrr") is None
+                                           or zb[cfg].get("mrr") is None)
                                 yield from _ci_zvec_row_diffs(
-                                    f"{base}/zvec/{cfg}", za[cfg], zb[cfg])
+                                    f"{base}/zvec/{cfg}", za[cfg], zb[cfg],
+                                    rg_mode)
             elif section == "summary":
                 for cat in sorted(set(sa) | set(sb)):
                     if cat not in sa or cat not in sb:
