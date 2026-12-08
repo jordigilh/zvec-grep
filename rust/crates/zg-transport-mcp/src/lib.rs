@@ -474,12 +474,10 @@ impl ZvecGrepMcpServer {
         }
 
         let refresh_root = root.clone();
-        let (artifact, source_stamps) = tokio::task::spawn_blocking(move || {
+        let artifact = tokio::task::spawn_blocking(move || {
             let (_, artifact) = zg_engine::codegraph::refresh_codegraph(&refresh_root)
                 .map_err(|error| error.to_string())?;
-            let source_stamps = zg_engine::codegraph::codegraph_source_stamps(&refresh_root)
-                .map_err(|error| error.to_string())?;
-            Ok::<_, String>((artifact, source_stamps))
+            Ok::<_, String>(artifact)
         })
         .await
         .map_err(|error| format!("codegraph refresh task failed: {error}"))??;
@@ -491,6 +489,10 @@ impl ZvecGrepMcpServer {
             .insert(
                 root,
                 CachedCodeGraphIndex {
+                    // The stamps were taken before the refresh: an edit
+                    // landing during or after the refresh leaves a
+                    // mismatch, so the next lookup rebuilds instead of
+                    // serving the stale graph against newer stamps.
                     source_stamps,
                     index: Arc::clone(&index),
                 },
@@ -3440,7 +3442,7 @@ mod tests {
     async fn codegraph_relation_qrels_are_stable_through_mcp_tools() {
         let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../zg-codegraph/tests/fixtures/codegraph-relations-20260928");
-        for language in ["go", "rust", "typescript", "python"] {
+        for language in ["go", "rust", "typescript", "python", "java"] {
             let fixture = fixture_root.join(language);
             let truth = read_relation_fixture_truth(&fixture);
             let workspace = copy_relation_fixture(&fixture, &truth);

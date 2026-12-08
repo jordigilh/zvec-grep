@@ -109,7 +109,8 @@ route selection and freshness behavior.
 
 ## `zg --graph` and `zg --graph-query`
 
-Build a versioned codegraph snapshot for Go, Rust, TypeScript/TSX, and Python:
+Build a versioned codegraph snapshot for Go, Rust, TypeScript/TSX, Python, and
+Java:
 
 ```bash
 zg --graph [root]
@@ -140,10 +141,61 @@ and separates definite results from possible ambiguous candidates. Possible
 ambiguous targets are excluded unless `--include-possible` is supplied. Query
 results include the graph manifest and applied language call-facts context
 fingerprints, project languages, and relation capability statuses. `implements`
-is supported structurally for Rust and TypeScript/TSX; Go reports it as
+is supported structurally for Rust, TypeScript/TSX, and Java; Go reports it as
 unsupported because implicit interface satisfaction is not inferred. `depends_on`
 is supported only from explicit package manifests (`go.mod`, `Cargo.toml`,
-`pyproject.toml`, and `package.json`); `overrides` and `mixes_in` remain reserved.
+`pyproject.toml`, `package.json`, and Maven `pom.xml`); `overrides` and
+`mixes_in` remain reserved.
+
+### Java coverage boundary
+
+Java graph extraction is syntax-only. Declarations (classes, records,
+interfaces, annotation types, enums, enum constants, methods, constructors,
+fields), `extends`/`implements`, field/parameter/return type references,
+imports (including `static` and on-demand `.*` forms), method and constructor
+invocations, JUnit-family `@Test` annotations, and Maven `pom.xml` dependencies
+are extracted from tree-sitter parses. The boundary is deliberate:
+
+- Call and reference resolution stays name-based. A single same-name candidate
+  resolves as definite; multiple candidates are reported as `ambiguous` with
+  their candidate list; misses are `unresolved`. No name match is promoted to a
+  definite edge on any other basis.
+- Late-bound invocation is never resolved: `ServiceLoader` (simple,
+  fully qualified, or static-imported `load`), reflection
+  (`Class.forName`, `Method.invoke`), dynamic proxies, and lambda dispatch
+  remain `unresolved` or `ambiguous` with evidence, because the binding
+  target is a runtime decision. Call sites proven late-bound carry
+  `late_bound: true` on the edge. The detection is deliberately
+  conservative: a business method sharing a reflection entry name (for
+  example a registry `getMethods()`) is downgraded to `unresolved` rather
+  than risk a false definite edge. Bindings inherit reflective evidence
+  from their initializer or iterable within the same statement chain,
+  following bare-identifier alias chains (including parenthesized aliases)
+  across declarations and assignments in lexically enclosing method
+  bodies; the same initializer evidence marks lambda-initialized bindings,
+  bindings constructed through `Proxy.newProxyInstance`, and bindings whose
+  initializer or iterable routes through `ServiceLoader.load` (qualified or
+  statically imported) as late-bound for every call through them, following
+  field-to-field aliases in any declaration order and receiver casts;
+  `Method.invoke` through an untyped lambda
+  parameter is late-bound because the receiver type is not declared at the
+  call site. Method references (`Foo::bar`) name their
+  target statically and are not late-bound. Conditional expressions over
+  two known reflective bindings and interprocedural inference are out of
+  scope for the syntax-only pass. Runtime DI/IoC container injection
+  (Spring, Quarkus CDI, Guice) is not detected: annotations are not
+  inspected, so calls through container-injected fields follow the
+  ordinary name-based resolution above rather than being marked
+  late-bound.
+- Annotation-derived framework edges, semantic type resolution, and
+  `overrides`/`mixes_in` are out of scope here; see the follow-up semantic
+  overlay tracked in issue #130.
+- `pom.xml` contributes project identity (`groupId:artifactId`) and direct
+  `<dependencies>` only; `dependencyManagement`, plugin, and profile blocks are
+  excluded. Multi-module inheritance and BOM imports are not resolved.
+- Only single-type imports resolve to local files, via declared package plus
+  the Java one-public-type-per-file convention. On-demand (`.*`) imports stay
+  package-level edges.
 
 ## `zg --index`
 
