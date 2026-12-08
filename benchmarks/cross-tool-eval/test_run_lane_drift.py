@@ -212,6 +212,20 @@ class CiScopeStillGatesTests(unittest.TestCase):
         self.assertTrue(ds)
         self.assertIn("zvec/default/match_count", ds[0])
 
+    def test_unmatched_count_within_and_beyond_tolerance(self) -> None:
+        # routing counts share the re-embedding mechanism: a near-tie
+        # flip moves one unit between ranked and unmatched
+        a, b = score_report(), score_report()
+        for report in (a, b):
+            report["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"][
+                "unmatched_count"] = 2
+        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["unmatched_count"] = 3
+        self.assertEqual(diffs(_ci_score_diffs, a, b), [])
+        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["unmatched_count"] = 5
+        ds = diffs(_ci_score_diffs, a, b)
+        self.assertTrue(ds)
+        self.assertIn("zvec/default/unmatched_count", ds[0])
+
     def test_summary_beyond_tolerance_fails_for_every_config(self) -> None:
         for cfg in ("default", "model2vec", "best-per-language"):
             a, b = score_report(), score_report()

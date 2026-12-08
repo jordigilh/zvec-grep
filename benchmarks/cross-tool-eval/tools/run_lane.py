@@ -143,7 +143,13 @@ def _ci_zvec_row_diffs(path, a, b):
         elif k in ("set_precision", "set_recall"):
             if not (_num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_SET):
                 yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {CI_TOL_QUERY_SET})"
-        elif k == "match_count":
+        elif k in ("match_count", "unmatched_count"):
+            # routing counts: a near-tie flip moves one unit between
+            # ranked and unmatched (same re-embedding mechanism as the
+            # measured match_count drift; unmatched_count itself was
+            # byte-stable in the #121 measurements, but #134 showed
+            # classifications age — classify by mechanism, not by
+            # which field happened to move first)
             if not (_num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_COUNT):
                 yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {CI_TOL_QUERY_COUNT})"
         elif a[k] != b[k]:
@@ -339,10 +345,18 @@ def main():
                          "compares cross-platform-stable fields byte-exact "
                          "and applies measured tolerances only where "
                          "cross-platform re-embedding instability is "
-                         "documented (best-per-language rank metrics, "
-                         "candidate order). Unclassified fields stay "
-                         "byte-exact — differences fail, never skip")
+                         "documented (per-query rank metrics and candidate "
+                         "order of every zvec model config). Unclassified "
+                         "fields stay byte-exact — differences fail, never "
+                         "skip")
     args = ap.parse_args()
+
+    # 0. refuse a self-comparing drift check before any work (and
+    # before the pin check, so a stale pin cannot mask the refusal)
+    if args.out_dir and Path(args.out_dir).resolve() == (EVAL / "out").resolve():
+        sys.exit("--out-dir must not be the committed out/ baseline "
+                 "directory (the drift check would compare each "
+                 "file against itself)")
 
     # 1. input pins
     run([sys.executable, str(EVAL / "tools" / "pin_cross_tool.py")])
@@ -356,10 +370,6 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cross-tool-lane-") as tmp:
         if args.out_dir:
             out_dir = Path(args.out_dir).resolve()
-            if out_dir == (EVAL / "out").resolve():
-                sys.exit("--out-dir must not be the committed out/ baseline "
-                         "directory (the drift check would compare each "
-                         "file against itself)")
         else:
             out_dir = Path(tmp) / "out"
         out_dir.mkdir(parents=True, exist_ok=True)

@@ -41,9 +41,15 @@ CI regenerates them on ubuntu and drift-checks under a two-scope rule
   never silently skip.
 
 Stated plainly: per-query rank metrics and candidate order have no CI
-gate; the reference-scope run is the gate for them. See the CI
-drift-scope comment block in `run_lane.py` for the measured deltas
-behind each tolerance and the #134 re-classification evidence.
+gate; the reference-scope run is the gate for them. That gate is a
+**local discipline, not an automation**: every CI invocation of the
+lane passes `--drift-scope ci`, and no workflow, schedule, or required
+check runs the reference scope — a contributor who skips the local
+byte-exact run leaves rank-metric and candidate-order regressions
+unreviewed by machinery. Reviewers of changes touching the collectors,
+scorer, or arms should require the reference-scope output in the PR.
+See the CI drift-scope comment block in `run_lane.py` for the measured
+deltas behind each tolerance and the #134 re-classification evidence.
 
 ## Adjudication outcome (M2)
 
