@@ -93,64 +93,107 @@ def drift_check(path: Path, committed_root: Path, failures: list):
 #
 # The committed out/ baselines are reference-platform (macos-arm64)
 # artifacts. CI runners re-embed every collection, and cross-platform
-# inference differences make some fields unstable there (measured
-# ubuntu-vs-reference, PR #121): candidate order everywhere (near-tie
-# permutations with identical rounded metrics), and best-per-language
-# rank metrics (per-language transformer models; single-query MRR flips
-# up to 0.875, per-fixture summary deltas up to 0.175, rollup up to
-# 0.027). Everything else — ast-grep rows, default/model2vec metrics,
-# set metrics, counts, summaries, rollups — measured byte-identical
+# inference differences make some fields unstable there. Measured
+# ubuntu-vs-reference in PR #121 (best-per-language) and re-observed on
+# default/model2vec in issue #134 (flaky since 2026-12-06: the same
+# commit failed, then passed an identical re-run): per-query rank
+# metrics of every re-embedded zvec model config (single-query MRR
+# flips up to 0.875, default-arm 0.3333 vs 0.5 in #134), per-fixture
+# summary deltas up to 0.175 (default-arm 0.0208 in #134), rollup up
+# to 0.027, and candidate order everywhere (near-tie permutations with
+# identical rounded metrics). Per-query set metrics (±0.01) and
+# routing counts (±1) of re-embedded rows tolerate the same
+# mechanism's smaller moves. Everything else — ast-grep rows,
+# rg-mode (text/regex) zvec rows, which are ripgrep-derived and
+# deterministic, non-metric sections — measured byte-identical
 # cross-platform and is compared byte-exact.
 #
-# Consequence, stated plainly: best-per-language per-query rank metrics
-# and candidate order have NO CI gate; the local reference-scope run
-# (the default, byte-exact) is the only gate for them.
+# The instability is a property of cross-platform (and run-to-run, per
+# #134's identical-input re-run flip) re-embedding, not of one model
+# config: the #121 best-per-language classification eroded when the
+# default arm (and smaller model2vec deltas) started drifting too.
+#
+# Consequence, stated plainly: per-query rank metrics and candidate
+# order of every zvec model config have NO CI gate; the local
+# reference-scope run (the default, byte-exact) is the only gate for
+# them.
 #
 # Unclassified fields are compared byte-exact and reported — a
 # difference is a drift failure, never a silent skip.
 # --------------------------------------------------------------------------
 
-BPL = "best-per-language"
 RANK_METRICS = ("p@10", "r@10", "mrr", "ndcg@10")
-CI_TOL_QUERY_SET = 0.01      # bpl per-query set_precision/set_recall (observed max 0.004)
-CI_TOL_QUERY_COUNT = 1       # bpl per-query match_count (observed max 1)
-CI_TOL_FIXTURE_SUMMARY = 0.2  # bpl per-fixture summary metrics (observed max 0.175)
-CI_TOL_ROLLUP = 0.05          # bpl rollup metrics (observed max 0.027)
+CI_TOL_QUERY_SET = 0.01      # per-query set_precision/set_recall (observed max 0.004)
+CI_TOL_QUERY_COUNT = 1       # per-query match_count (observed max 1)
+CI_TOL_FIXTURE_SUMMARY = 0.2  # per-fixture summary metrics (observed max 0.175)
+CI_TOL_ROLLUP = 0.05          # rollup metrics (observed max 0.027)
 
 
 def _num(a, b):
     return isinstance(a, (int, float)) and isinstance(b, (int, float))
 
 
-def _ci_zvec_row_diffs(path, cfg, a, b):
-    """Rules 2-3: per-query zvec rows, by config."""
+def _ci_zvec_row_diffs(path, a, b, rg_mode):
+    """Rules 2-3: per-query zvec rows.
+
+    rg_mode rows (text/regex queries: rank metrics null by
+    construction in score.py) are ripgrep-derived and deterministic —
+    compared fully byte-exact, scan order included. Re-embedded
+    (hybrid/semantic) rows get the documented re-embedding-instability
+    rules. The discriminator is fail-closed: any future row shape that
+    loses the rank-metric floats is classified rg-mode and compared
+    byte-exact, never silently toleranced."""
     for k in sorted(set(a) | set(b)):
         here = f"{path}/{k}"
         if k not in a or k not in b:
             yield f"{here}: present on only one side"
+        elif rg_mode:
+            # deterministic ripgrep-derived row: nothing toleranced
+            if a[k] != b[k]:
+                yield f"{here}: {a[k]!r} vs {b[k]!r}"
         elif k == "ranked_units":
             continue  # candidate order is a same-platform signal (reference scope gates it)
-        elif cfg == BPL and k in RANK_METRICS:
-            continue  # documented: no CI gate for bpl rank metrics
-        elif cfg == BPL and k in ("set_precision", "set_recall"):
-            if not (_num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_SET):
+        elif k in RANK_METRICS:
+            continue  # documented: no CI gate for re-embedding rank metrics
+        elif k in ("set_precision", "set_recall"):
+            # equal values (including None==None for empty graded
+            # sets) pass; a null-vs-numeric or beyond-tolerance
+            # difference fails
+            if a[k] != b[k] and not (
+                    _num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_SET):
                 yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {CI_TOL_QUERY_SET})"
-        elif cfg == BPL and k == "match_count":
-            if not (_num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_COUNT):
+        elif k in ("match_count", "unmatched_count"):
+            # routing counts: a near-tie flip moves one unit between
+            # ranked and unmatched (same re-embedding mechanism as the
+            # measured match_count drift; unmatched_count itself was
+            # byte-stable in the #121 measurements, but #134 showed
+            # classifications age — classify by mechanism, not by
+            # which field happened to move first)
+            if a[k] != b[k] and not (
+                    _num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_COUNT):
                 yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {CI_TOL_QUERY_COUNT})"
         elif a[k] != b[k]:
             yield f"{here}: {a[k]!r} vs {b[k]!r}"
 
 
+# metric names the aggregate tolerances were measured for; any other
+# key in a summary/rollup cell is unclassified and compared byte-exact
+AGGREGATE_TOLERATED_METRICS = RANK_METRICS + ("set_precision", "set_recall")
+
+
 def _ci_metric_dict_diffs(path, a, b, tol):
-    """A summary/rollup metric cell dict; tolerance only for bpl contexts."""
+    """A summary/rollup metric cell dict; tolerance applies only to
+    the classified metrics (every model config, per the CI scope note
+    above) — unclassified keys are compared byte-exact, so a future
+    cell field can never silently inherit a tolerance."""
     for k in sorted(set(a) | set(b)):
         here = f"{path}/{k}"
         if k not in a or k not in b:
             yield f"{here}: present on only one side"
         elif a[k] == b[k]:
             continue
-        elif _num(a[k], b[k]) and abs(a[k] - b[k]) <= tol:
+        elif (k in AGGREGATE_TOLERATED_METRICS and _num(a[k], b[k])
+              and abs(a[k] - b[k]) <= tol):
             continue
         else:
             yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {tol})"
@@ -190,8 +233,16 @@ def _ci_score_diffs(a, b):
                             if cfg not in za or cfg not in zb:
                                 yield f"{base}/zvec/{cfg}: present on only one side"
                             else:
+                                # rg-mode rows (text/regex queries) carry
+                                # null rank metrics by construction in
+                                # score.py; hybrid/semantic rows carry
+                                # floats. Either side null => rg_mode,
+                                # so the byte-exact branch wins ties.
+                                rg_mode = (za[cfg].get("mrr") is None
+                                           or zb[cfg].get("mrr") is None)
                                 yield from _ci_zvec_row_diffs(
-                                    f"{base}/zvec/{cfg}", cfg, za[cfg], zb[cfg])
+                                    f"{base}/zvec/{cfg}", za[cfg], zb[cfg],
+                                    rg_mode)
             elif section == "summary":
                 for cat in sorted(set(sa) | set(sb)):
                     if cat not in sa or cat not in sb:
@@ -206,13 +257,10 @@ def _ci_score_diffs(a, b):
                             for cfg in sorted(set(ta) | set(tb)):
                                 if cfg not in ta or cfg not in tb:
                                     yield f"fixtures/{fx}/summary/{cat}/zvec/{cfg}: present on only one side"
-                                elif cfg == BPL:
+                                else:
                                     yield from _ci_metric_dict_diffs(
                                         f"fixtures/{fx}/summary/{cat}/zvec/{cfg}",
                                         ta[cfg], tb[cfg], CI_TOL_FIXTURE_SUMMARY)
-                                elif ta[cfg] != tb[cfg]:
-                                    yield (f"fixtures/{fx}/summary/{cat}/zvec/{cfg}: "
-                                           f"{ta[cfg]!r} vs {tb[cfg]!r}")
                         elif ta != tb:
                             yield f"fixtures/{fx}/summary/{cat}/{tool}: {ta!r} vs {tb!r}"
             else:
@@ -233,11 +281,9 @@ def _ci_score_diffs(a, b):
                 for cfg in sorted(set(ta) | set(tb)):
                     if cfg not in ta or cfg not in tb:
                         yield f"rollup/{cat}/zvec/{cfg}: present on only one side"
-                    elif cfg == BPL:
+                    else:
                         yield from _ci_metric_dict_diffs(
                             f"rollup/{cat}/zvec/{cfg}", ta[cfg], tb[cfg], CI_TOL_ROLLUP)
-                    elif ta[cfg] != tb[cfg]:
-                        yield f"rollup/{cat}/zvec/{cfg}: {ta[cfg]!r} vs {tb[cfg]!r}"
             elif ta != tb:
                 yield f"rollup/{cat}/{tool}: {ta!r} vs {tb!r}"
 
@@ -334,10 +380,18 @@ def main():
                          "compares cross-platform-stable fields byte-exact "
                          "and applies measured tolerances only where "
                          "cross-platform re-embedding instability is "
-                         "documented (best-per-language rank metrics, "
-                         "candidate order). Unclassified fields stay "
-                         "byte-exact — differences fail, never skip")
+                         "documented (per-query rank metrics and candidate "
+                         "order of every zvec model config). Unclassified "
+                         "fields stay byte-exact — differences fail, never "
+                         "skip")
     args = ap.parse_args()
+
+    # 0. refuse a self-comparing drift check before any work (and
+    # before the pin check, so a stale pin cannot mask the refusal)
+    if args.out_dir and Path(args.out_dir).resolve() == (EVAL / "out").resolve():
+        sys.exit("--out-dir must not be the committed out/ baseline "
+                 "directory (the drift check would compare each "
+                 "file against itself)")
 
     # 1. input pins
     run([sys.executable, str(EVAL / "tools" / "pin_cross_tool.py")])
@@ -351,10 +405,6 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cross-tool-lane-") as tmp:
         if args.out_dir:
             out_dir = Path(args.out_dir).resolve()
-            if out_dir == (EVAL / "out").resolve():
-                sys.exit("--out-dir must not be the committed out/ baseline "
-                         "directory (the drift check would compare each "
-                         "file against itself)")
         else:
             out_dir = Path(tmp) / "out"
         out_dir.mkdir(parents=True, exist_ok=True)
