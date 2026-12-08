@@ -46,6 +46,14 @@
         "model": "auto",
         "device": "cpu",
         "note": "Identity added from PR #131 after the round-3 late-bound hardening commits (same codegraph-only scope, retrieval path untouched). The qeval lane measured go-workflow-discovery-v1 nDCG 0.64517 against the 0.64612 floor, within the documented 2e-3 build-inference tolerance; the metric comparison was skipped by the identity gate pending this pin. No floor changed."
+      },
+      {
+        "label": "ubuntu-24.04-ci-47944670146-pr131",
+        "binary_sha256": "4d078efddbd6e27603abbcd9250bfa02d358db12d5395c0bccd5e114a82610a3",
+        "commit": "970cea39607c68449fc37fcc5752e949afa1353d",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #131 after the round-4 captured-local field-alias fix (same codegraph-only scope, retrieval path untouched). The qeval lane measured go-workflow-discovery-v1 nDCG 0.64517 against the 0.64612 floor, within the documented 2e-3 build-inference tolerance; the metric comparison was skipped by the identity gate pending this pin. No floor changed."
       }
     ],
     "identity_note": "Issue #127: the retrieval floors below are only evidence for runs from a binary whose sha256 is listed in binary_identities; the gate exits 3 with BUILD IDENTITY MISMATCH for any other artifact and skips the metric comparison. The pinned identity is the ubuntu-24.04 CI binary of run 47363647372 (the build-identity change's own pipeline run), which reproduced the go-workflow-discovery-v1 floors exactly; the macOS artifact that originally measured the floors is named in historical_floor_source below and cannot be hash-pinned. An entry is added only for a binary whose full run against these floors has been reviewed.",
@@ -886,7 +894,7 @@
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "0fb5cff92739c8ed9e381877bead8468331c55fbb0870b142aefb111b08a0df8",
+    "baselines-multilanguage.json": "6904cfed4a62f5da6316fd9f2d428f924b7aca2dfbc5921edaa1cfd483e2aa7b",
     "build_identity.py": "ee0e7ec6ff4de1b1b13e6571dde4be336536bcc54f36e2854f6c913c125498c9",
     "check_baselines.py": "8de0f88f23f06bdd9f8206e61d9dd39dc92dd83daf2a3fb63608455582365916",
     "check_baselines_multilanguage.py": "1d0e407bca3baced31303a107ae4740b5fb9657193e55466d320999f5a852f03",
