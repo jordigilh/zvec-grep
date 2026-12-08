@@ -37,6 +37,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "tools"))
 
 from run_lane import (  # noqa: E402
+    AGGREGATE_TOLERATED_METRICS,
+    RANK_METRICS,
     _ci_pools_diffs,
     _ci_score_diffs,
     ci_drift_check,
@@ -228,6 +230,71 @@ class CiScopeStillGatesTests(unittest.TestCase):
         ds = diffs(_ci_score_diffs, a, b)
         self.assertTrue(ds)
         self.assertIn("zvec/default/match_count", ds[0])
+
+    def test_raw_match_count_within_and_beyond_tolerance(self) -> None:
+        # raw_match_count is the pre-collapse candidate count of the
+        # same re-embedding output (score.py copies it from the
+        # collector entry): a threshold-boundary candidate appearing
+        # cross-platform moves it by 1 — same ±1 mechanism rule
+        a, b = score_report(), score_report()
+        for report in (a, b):
+            report["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"][
+                "raw_match_count"] = 15
+        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["raw_match_count"] = 16
+        self.assertEqual(diffs(_ci_score_diffs, a, b), [])
+        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["raw_match_count"] = 18
+        ds = diffs(_ci_score_diffs, a, b)
+        self.assertTrue(ds)
+        self.assertIn("zvec/default/raw_match_count", ds[0])
+
+    def test_bool_never_passes_numeric_tolerance(self) -> None:
+        # bool is an int subclass: True vs 2 differs by 1 and would
+        # pass the ±1 count rule if _num accepted bools — a boolean
+        # artifact value is a shape change and must fail
+        a, b = score_report(), score_report()
+        for report in (a, b):
+            report["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"][
+                "match_count"] = 2
+        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["match_count"] = True
+        ds = diffs(_ci_score_diffs, a, b)
+        self.assertTrue(ds)
+        self.assertIn("zvec/default/match_count", ds[0])
+
+    def test_set_metric_boundary_is_conservative_under_float_arithmetic(self) -> None:
+        # within tolerance passes; a nominal 0.01 delta fails because
+        # 0.5 -> 0.51 is 0.010000000000000009 in float arithmetic —
+        # the gate errs closed, which is the documented direction
+        a, b = score_report(), score_report()
+        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["set_recall"] = 0.505
+        self.assertEqual(diffs(_ci_score_diffs, a, b), [])
+        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["set_recall"] = 0.51
+        ds = diffs(_ci_score_diffs, a, b)
+        self.assertTrue(ds)
+        self.assertIn("zvec/default/set_recall", ds[0])
+
+    def test_summary_tolerance_boundary(self) -> None:
+        # exactly-at-tolerance passes (0.5 -> 0.7 is 0.1999... <= 0.2);
+        # one notch beyond fails
+        a, b = score_report(), score_report()
+        for report in (a, b):
+            report["fixtures"][FX]["summary"]["c"]["zvec"]["default"]["mrr"] = 0.5
+        b["fixtures"][FX]["summary"]["c"]["zvec"]["default"]["mrr"] = 0.7
+        self.assertEqual(diffs(_ci_score_diffs, a, b), [])
+        b["fixtures"][FX]["summary"]["c"]["zvec"]["default"]["mrr"] = 0.71
+        ds = diffs(_ci_score_diffs, a, b)
+        self.assertTrue(ds)
+        self.assertIn("summary/c/zvec/default", ds[0])
+
+    def test_rg_mode_null_vs_float_mrr_fails_closed(self) -> None:
+        # a mode flip across the two sides (one run rg, the other
+        # hybrid for the same query) must fail: either-side-null
+        # classifies rg_mode, and the byte-exact branch has no
+        # tolerance for None vs float
+        a, b = score_report(), score_report()
+        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["mrr"] = None
+        ds = diffs(_ci_score_diffs, a, b)
+        self.assertTrue(ds)
+        self.assertIn("zvec/default/mrr", ds[0])
 
     def test_rg_mode_rows_are_fully_byte_exact(self) -> None:
         # text/regex queries: rank metrics are null by construction
@@ -506,6 +573,67 @@ class CiScopePoolsTests(unittest.TestCase):
             ci_drift_check(out / "pools.json", committed, failures)
         self.assertEqual(len(failures), 1)
         self.assertIn("arms/ast-grep", failures[0])
+
+
+class CommittedArtifactShapeTests(unittest.TestCase):
+    """Pin the ci-scope classification assumptions to the REAL
+    committed out/score-report.json (reference-platform artifact).
+
+    The synthetic fixtures above exercise the branches; these tests
+    fail when a future artifact or scorer change invalidates the
+    assumptions the classification rests on, so the author must
+    re-classify consciously instead of drifting into a wrong gate."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.report = json.loads(
+            (HERE / "out" / "score-report.json").read_text())
+
+    def test_rg_mode_discriminator_holds_on_real_rows(self) -> None:
+        # every category-a (text/regex) zvec row must carry null rank
+        # metrics on every config (rg_mode), every category-b/c row
+        # must carry floats — the either-side-null discriminator is
+        # sound only while this holds
+        checked = 0
+        for fx, data in self.report["fixtures"].items():
+            for cat, rows in data["rows"].items():
+                for row in rows:
+                    for cfg, cell in row.get("zvec", {}).items():
+                        if cat == "a":
+                            for m in RANK_METRICS:
+                                self.assertIsNone(
+                                    cell.get(m),
+                                    f"{fx}/rows/{cat}/{row.get('query_id')}/"
+                                    f"zvec/{cfg}/{m}: category-a row must be "
+                                    f"rg-mode (null rank metrics)")
+                        else:
+                            for m in RANK_METRICS:
+                                self.assertIsInstance(
+                                    cell.get(m), float,
+                                    f"{fx}/rows/{cat}/{row.get('query_id')}/"
+                                    f"zvec/{cfg}/{m}: category-{cat} row must "
+                                    f"be re-embedded (float rank metrics)")
+                        checked += 1
+        self.assertGreater(checked, 0, "no zvec rows found to pin")
+
+    def test_aggregate_cells_only_carry_classified_metrics(self) -> None:
+        # every summary/rollup zvec cell key must be one of the six
+        # classified metrics — a new key is unclassified (byte-exact
+        # in the code) and must be pinned here so the tolerance
+        # coverage claim stays true of the real artifact
+        for fx, data in self.report["fixtures"].items():
+            for cat, tools in data.get("summary", {}).items():
+                for cfg, cell in tools.get("zvec", {}).items():
+                    for k in cell:
+                        self.assertIn(k, AGGREGATE_TOLERATED_METRICS,
+                                      f"{fx}/summary/{cat}/zvec/{cfg}/{k}: "
+                                      f"unclassified key in a real cell")
+        for cat, tools in self.report.get("rollup", {}).items():
+            for cfg, cell in tools.get("zvec", {}).items():
+                for k in cell:
+                    self.assertIn(k, AGGREGATE_TOLERATED_METRICS,
+                                  f"rollup/{cat}/zvec/{cfg}/{k}: "
+                                  f"unclassified key in a real cell")
 
 
 class OutDirGuardTests(unittest.TestCase):
