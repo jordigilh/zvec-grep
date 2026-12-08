@@ -205,6 +205,21 @@ class CiScopeStillGatesTests(unittest.TestCase):
             self.assertTrue(ds, cfg)
             self.assertIn(f"zvec/{cfg}/set_recall", ds[0])
 
+    def test_identical_null_set_metrics_pass_but_mismatch_fails(self) -> None:
+        # empty graded sets score null set metrics on both sides —
+        # identical nulls are not drift; null-vs-numeric is
+        a, b = score_report(), score_report()
+        for report in (a, b):
+            report["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"][
+                "set_precision"] = None
+            report["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"][
+                "set_recall"] = None
+        self.assertEqual(diffs(_ci_score_diffs, a, b), [])
+        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["set_recall"] = 0.5
+        ds = diffs(_ci_score_diffs, a, b)
+        self.assertTrue(ds)
+        self.assertIn("zvec/default/set_recall", ds[0])
+
     def test_match_count_within_and_beyond_tolerance(self) -> None:
         a, b = score_report(), score_report()
         b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["match_count"] = 5
@@ -276,6 +291,18 @@ class CiScopeStillGatesTests(unittest.TestCase):
             ds = diffs(_ci_score_diffs, a, b)
             self.assertTrue(ds, cfg)
             self.assertIn(f"summary/c/zvec/{cfg}", ds[0])
+
+    def test_summary_unclassified_numeric_key_is_byte_exact(self) -> None:
+        # a future numeric field in a metric cell must not silently
+        # inherit the aggregate tolerance — only the six classified
+        # metrics are toleranced
+        a, b = score_report(), score_report()
+        for report in (a, b):
+            report["fixtures"][FX]["summary"]["c"]["zvec"]["default"]["queries"] = 8
+        b["fixtures"][FX]["summary"]["c"]["zvec"]["default"]["queries"] = 9
+        ds = diffs(_ci_score_diffs, a, b)
+        self.assertEqual(ds, ["fixtures/%s/summary/c/zvec/default/queries: "
+                              "8 vs 9 (tolerance 0.2)" % FX])
 
     def test_rollup_beyond_tolerance_fails(self) -> None:
         a, b = score_report(), score_report()

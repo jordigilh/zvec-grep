@@ -156,7 +156,11 @@ def _ci_zvec_row_diffs(path, a, b, rg_mode):
         elif k in RANK_METRICS:
             continue  # documented: no CI gate for re-embedding rank metrics
         elif k in ("set_precision", "set_recall"):
-            if not (_num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_SET):
+            # equal values (including None==None for empty graded
+            # sets) pass; a null-vs-numeric or beyond-tolerance
+            # difference fails
+            if a[k] != b[k] and not (
+                    _num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_SET):
                 yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {CI_TOL_QUERY_SET})"
         elif k in ("match_count", "unmatched_count"):
             # routing counts: a near-tie flip moves one unit between
@@ -165,23 +169,31 @@ def _ci_zvec_row_diffs(path, a, b, rg_mode):
             # byte-stable in the #121 measurements, but #134 showed
             # classifications age — classify by mechanism, not by
             # which field happened to move first)
-            if not (_num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_COUNT):
+            if a[k] != b[k] and not (
+                    _num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_COUNT):
                 yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {CI_TOL_QUERY_COUNT})"
         elif a[k] != b[k]:
             yield f"{here}: {a[k]!r} vs {b[k]!r}"
 
 
+# metric names the aggregate tolerances were measured for; any other
+# key in a summary/rollup cell is unclassified and compared byte-exact
+AGGREGATE_TOLERATED_METRICS = RANK_METRICS + ("set_precision", "set_recall")
+
+
 def _ci_metric_dict_diffs(path, a, b, tol):
-    """A summary/rollup metric cell dict; tolerance for the zvec
-    re-embedding-unstable cells (every model config, per the CI scope
-    note above), byte-exact semantics for everything else via callers."""
+    """A summary/rollup metric cell dict; tolerance applies only to
+    the classified metrics (every model config, per the CI scope note
+    above) — unclassified keys are compared byte-exact, so a future
+    cell field can never silently inherit a tolerance."""
     for k in sorted(set(a) | set(b)):
         here = f"{path}/{k}"
         if k not in a or k not in b:
             yield f"{here}: present on only one side"
         elif a[k] == b[k]:
             continue
-        elif _num(a[k], b[k]) and abs(a[k] - b[k]) <= tol:
+        elif (k in AGGREGATE_TOLERATED_METRICS and _num(a[k], b[k])
+              and abs(a[k] - b[k]) <= tol):
             continue
         else:
             yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {tol})"
