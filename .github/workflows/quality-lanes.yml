@@ -521,6 +521,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Run the lane's Python unit tests
+        run: python3 -m unittest discover -s benchmarks/cross-tool-eval -p 'test_*.py'
+
       - name: Install ast-grep 0.51.3 (checksum-verified release binary)
         run: |
           set -euo pipefail

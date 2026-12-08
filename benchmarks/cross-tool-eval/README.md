@@ -24,20 +24,26 @@ CI regenerates them on ubuntu and drift-checks under a two-scope rule
 
 - **reference scope** (default; the local regeneration gate): byte-exact
   JSON equality, platform-dependent provenance excluded. This is the
-  only gate for candidate order (`ranked_units`) and for
-  best-per-language per-query rank metrics.
+  only gate for candidate order (`ranked_units`) and for per-query
+  rank metrics of any model config.
 - **ci scope** (what the workflow passes): byte-exact everywhere the
-  ubuntu-vs-reference diff proved stability (ast-grep rows, all
-  default/model2vec metrics, set metrics, counts, non-bpl summaries and
-  rollups); measured tolerances only where cross-platform re-embedding
-  instability is documented (best-per-language rank metrics, candidate
-  order). Unclassified fields are compared byte-exact — differences
-  fail, never silently skip.
+  ubuntu-vs-reference diff proved stability (ast-grep rows, set
+  metrics, counts, non-metric sections); measured tolerances only
+  where cross-platform re-embedding instability is documented
+  (per-fixture summaries and rollups, per-query set metrics and
+  match counts). Per-query rank metrics and candidate order of every
+  zvec model config have no CI gate — the classification originally
+  covered only best-per-language (PR #121 measurements), and eroded
+  in issue #134 when the default arm (and smaller model2vec deltas)
+  began drifting flakily on ubuntu with identical inputs. The
+  reference-scope run remains the gate for those fields.
+  Unclassified fields are compared byte-exact — differences fail,
+  never silently skip.
 
-Stated plainly: best-per-language per-query rank metrics and candidate
-order have no CI gate; the reference-scope run is the gate for them.
-See the CI drift-scope comment block in `run_lane.py` for the measured
-deltas behind each tolerance.
+Stated plainly: per-query rank metrics and candidate order have no CI
+gate; the reference-scope run is the gate for them. See the CI
+drift-scope comment block in `run_lane.py` for the measured deltas
+behind each tolerance and the #134 re-classification evidence.
 
 ## Adjudication outcome (M2)
 
