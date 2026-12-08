@@ -103,19 +103,11 @@ jobs:
             | jq -r '.packages[] | select(.name == "zg") | .version')"
           echo "VERSION=${workspace_version}-dev+$(git rev-parse --short HEAD)" >> "${GITHUB_ENV}"
 
-      - name: Build zg (macOS, CLT sysroot)
-        if: runner.os == 'macOS'
-        run: |
-          set -euo pipefail
-          S="$(xcrun --sdk macosx --show-sdk-path)"
-          env -u DEVELOPER_DIR SDKROOT="$S" CPATH="$S/usr/include" \
-            BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$S -isysroot=$S -I$S/usr/include -I$S/usr/include/c++/v1" \
-            CFLAGS="-isysroot=$S -I$S/usr/include -I$S/usr/include/c++/v1" \
-            CXXFLAGS="-isysroot=$S -I$S/usr/include -I$S/usr/include/c++/v1" \
-            cargo build --release --locked -p zg
-
-      - name: Build zg (Linux)
-        if: runner.os == 'Linux'
+      - name: Build zg
+        # No CLT-sysroot recipe here: that workaround (rust/NATIVE_MACOS.md)
+        # exists for CLT-only hosts without Xcode.app. GitHub macOS runners
+        # ship full Xcode with a working default toolchain, and forcing
+        # SDKROOT/-isysroot overrides there breaks libc++ header resolution.
         run: cargo build --release --locked -p zg
 
       - name: Smoke-test binary
