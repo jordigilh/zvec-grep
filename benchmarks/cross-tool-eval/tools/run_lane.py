@@ -101,7 +101,9 @@ def drift_check(path: Path, committed_root: Path, failures: list):
 # flips up to 0.875, default-arm 0.3333 vs 0.5 in #134), per-fixture
 # summary deltas up to 0.175 (default-arm 0.0208 in #134), rollup up
 # to 0.027, and candidate order everywhere (near-tie permutations with
-# identical rounded metrics). Everything else — ast-grep rows,
+# identical rounded metrics). Per-query set metrics (±0.01) and
+# routing counts (±1) of re-embedded rows tolerate the same
+# mechanism's smaller moves. Everything else — ast-grep rows,
 # rg-mode (text/regex) zvec rows, which are ripgrep-derived and
 # deterministic, non-metric sections — measured byte-identical
 # cross-platform and is compared byte-exact.

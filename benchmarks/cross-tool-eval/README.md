@@ -27,16 +27,17 @@ CI regenerates them on ubuntu and drift-checks under a two-scope rule
   only gate for candidate order (`ranked_units`) and for per-query
   rank metrics of any model config.
 - **ci scope** (what the workflow passes): byte-exact everywhere the
-  ubuntu-vs-reference diff proved stability (ast-grep rows, set
-  metrics, counts, non-metric sections); measured tolerances only
-  where cross-platform re-embedding instability is documented
-  (per-fixture summaries and rollups, per-query set metrics and
-  match counts). Per-query rank metrics and candidate order of every
-  zvec model config have no CI gate — the classification originally
-  covered only best-per-language (PR #121 measurements), and eroded
-  in issue #134 when the default arm (and smaller model2vec deltas)
-  began drifting flakily on ubuntu with identical inputs. The
-  reference-scope run remains the gate for those fields.
+  ubuntu-vs-reference diff proved stability (ast-grep rows, rg-mode
+  text/regex zvec rows, non-metric sections); measured tolerances
+  only where cross-platform re-embedding instability is documented
+  (per-query set metrics ±0.01 and routing counts ±1 of re-embedded
+  rows, per-fixture summaries ±0.2, rollups ±0.05). Per-query rank
+  metrics and candidate order of re-embedded zvec rows have no CI
+  gate — the classification originally covered only best-per-language
+  (PR #121 measurements), and eroded in issue #134 when the default
+  arm (and smaller model2vec deltas) began drifting flakily on
+  ubuntu with identical inputs. The reference-scope run remains the
+  gate for those fields.
   Unclassified fields are compared byte-exact — differences fail,
   never silently skip.
 

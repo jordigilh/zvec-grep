@@ -241,14 +241,19 @@ class CiScopeStillGatesTests(unittest.TestCase):
             self.assertIn(f"zvec/default/{field}", ds[0])
 
     def test_rg_mode_classification_is_fail_closed(self) -> None:
-        # a future row shape that loses the rank-metric floats is
-        # classified rg-mode and compared byte-exact — never silently
-        # toleranced (mrr present on one side only => rg_mode wins)
+        # a future row shape that loses the rank-metric floats on both
+        # sides is classified rg-mode and compared byte-exact — a
+        # within-tolerance count change must still fail, proving the
+        # discriminator (not the tolerance table) gated the row
         a, b = score_report(), score_report()
-        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"].pop("mrr")
+        for report in (a, b):
+            cell = report["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]
+            cell.pop("mrr")
+            cell["match_count"] = 4
+        b["fixtures"][FX]["rows"]["c"][0]["zvec"]["default"]["match_count"] = 5
         ds = diffs(_ci_score_diffs, a, b)
-        self.assertEqual(ds, ["fixtures/%s/rows/c[0]/zvec/default/mrr: "
-                              "present on only one side" % FX])
+        self.assertEqual(ds, ["fixtures/%s/rows/c[0]/zvec/default/match_count: "
+                              "4 vs 5" % FX])
 
     def test_unmatched_count_within_and_beyond_tolerance(self) -> None:
         # routing counts share the re-embedding mechanism: a near-tie
