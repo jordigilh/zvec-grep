@@ -37,7 +37,13 @@ hmac-sha256 = "1.1.14"
 httpdate = "1.0.3"
 hyper.workspace = true
 hyper-util = { workspace = true, features = ["client-legacy", "client-proxy"] }
-llama-cpp-2 = { version = "0.1.154", default-features = false }
+# NOTE (issue #138): 0.1.161 vendors llama.cpp v0.6.0. The load-time
+# gguf_get_key SIGSEGV/SIGBUS on macOS/arm64 reproduces identically on
+# v0.6.0, v0.9.0 (git main), and v1.1.1 (fork pin) vendor snapshots,
+# while official llama.cpp b13077 loads the same byte-perfect GGUFs
+# cleanly — suspected bindgen/build-env ABI mismatch in llama-cpp-sys-2,
+# not a llama.cpp version regression. Tracked in #138.
+llama-cpp-2 = { version = "0.1.161", default-features = false }
 # Fork pin: the ONNX dynamic-link remediation requires this exact ort runtime.
 # Shared with zg-ort-version so both crates link (and report the version of)
 # the same ORT build; keep the two declarations in sync.

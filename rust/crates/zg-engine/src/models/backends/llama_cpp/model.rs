@@ -19,7 +19,7 @@ use llama_cpp_2::{
     list_llama_ggml_backend_devices,
     llama_backend::LlamaBackend,
     llama_batch::LlamaBatch,
-    model::{AddBos, LlamaModel, params::LlamaModelParams},
+    model::{LlamaModel, params::LlamaModelParams},
     token::LlamaToken,
 };
 use tokio::{fs, sync::Mutex};
@@ -576,18 +576,19 @@ fn embed_texts(
     let mut inputs = Vec::with_capacity(texts.len());
     for (index, text) in texts.iter().enumerate() {
         check_cancelled(signal)?;
-        let mut tokens = loaded
-            .model
-            .str_to_token(text, AddBos::Always)
-            .map_err(|error| {
-                ModelError::internal("Unable to tokenize llama.cpp embedding input")
-                    .with_cause(error)
-            })?;
+        let mut tokens = loaded.model.vocab().tokenize(
+            text.as_bytes(),
+            // add_special: BOS (and EOS where the vocab declares it) —
+            // the 0.1.154 equivalent was str_to_token(.., AddBos::Always)
+            true,
+            false,
+        );
         if tokens.len() > context_size {
             let final_token = tokens.last().copied();
             tokens.truncate(context_size.saturating_sub(4).max(1));
             if let Some(final_token) = final_token.filter(|token| {
-                loaded.model.is_eog_token(*token) || *token == loaded.model.token_sep()
+                let vocab = loaded.model.vocab();
+                vocab.is_eog(*token) || *token == vocab.sep()
             }) && tokens.last() != Some(&final_token)
             {
                 tokens.push(final_token);
