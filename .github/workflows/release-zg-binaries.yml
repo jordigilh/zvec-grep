@@ -1,0 +1,280 @@
+name: Release zg binaries
+
+# Builds versioned release artifacts for zg and attaches them to a GitHub
+# Release on zg-v* tags. Automates the packaging spec from issue #75
+# (rust/NATIVE_MACOS.md "Open items") — issue #136.
+#
+# macOS: ONNX Runtime is statically linked (ort download-binaries), so no
+# libonnxruntime.dylib ships. The tarball carries libzvec_c_api.dylib and the
+# jieba dictionaries (the FTS tokenizer resolves them relative to the binary;
+# a missing dict changes tokenization silently). Binaries are re-signed ad hoc
+# after staging because cp invalidates the build-tree signature (#111) — that
+# is an AMFI functional requirement, not distribution signing.
+#
+# Supply-chain integrity (the actual signing goal, #136): every release
+# artifact gets an SPDX SBOM and a SLSA build-provenance attestation, signed
+# with the workflow's GitHub OIDC identity via the official
+# actions/attest-sbom / actions/attest-build-provenance actions. Consumers
+# verify with `gh attestation verify <file> --repo jordigilh/zvec-grep`.
+
+on:
+  push:
+    tags:
+      - "zg-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            runner: ubuntu-24.04
+          - platform: macos-arm64
+            runner: macos-15
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+
+      - name: Rust cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: ${{ runner.os }}-${{ runner.arch }}-zg-release-v1-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-zg-release-v1-
+
+      - name: Verify native runner architecture
+        run: |
+          set -euo pipefail
+          case "${{ matrix.platform }}" in
+            linux-amd64) expected=x86_64 ;;
+            macos-arm64) expected=arm64 ;;
+            *) echo "unknown platform ${{ matrix.platform }}" >&2; exit 1 ;;
+          esac
+          actual="$(uname -m)"
+          echo "expected=${expected} actual=${actual}"
+          test "${actual}" = "${expected}"
+
+      - name: Verify release tag matches workspace version
+        if: github.ref_type == 'tag'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag_version="${RELEASE_TAG#zg-v}"
+          # allow -test.N / -rc.N suffixes on the tag
+          tag_version="${tag_version%%-*}"
+          workspace_version="$(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "zg") | .version')"
+          if [[ -z "${workspace_version}" || "${tag_version}" != "${workspace_version}" ]]; then
+            echo "Release tag '${RELEASE_TAG}' does not match zg workspace version '${workspace_version}'." >&2
+            echo "Bump rust/Cargo.toml zg version before tagging." >&2
+            exit 1
+          fi
+          echo "VERSION=${workspace_version}" >> "${GITHUB_ENV}"
+
+      - name: Resolve version (dispatch builds)
+        if: github.ref_type != 'tag'
+        run: |
+          set -euo pipefail
+          workspace_version="$(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "zg") | .version')"
+          echo "VERSION=${workspace_version}-dev+$(git rev-parse --short HEAD)" >> "${GITHUB_ENV}"
+
+      - name: Build zg (macOS, CLT sysroot)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          S="$(xcrun --sdk macosx --show-sdk-path)"
+          env -u DEVELOPER_DIR SDKROOT="$S" CPATH="$S/usr/include" \
+            BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$S -isysroot=$S -I$S/usr/include -I$S/usr/include/c++/v1" \
+            CFLAGS="-isysroot=$S -I$S/usr/include -I$S/usr/include/c++/v1" \
+            CXXFLAGS="-isysroot=$S -I$S/usr/include -I$S/usr/include/c++/v1" \
+            cargo build --release --locked -p zg
+
+      - name: Build zg (Linux)
+        if: runner.os == 'Linux'
+        run: cargo build --release --locked -p zg
+
+      - name: Smoke-test binary
+        run: |
+          set -euo pipefail
+          ./target/release/zg --version
+          ./target/release/zg --help >/dev/null
+
+      - name: Package release artifacts
+        run: |
+          set -euo pipefail
+          dist="${GITHUB_WORKSPACE}/dist/${{ matrix.platform }}"
+          stage="zg-${VERSION}-${{ matrix.platform }}"
+          mkdir -p "${dist}/${stage}/bin" "${dist}/${stage}/lib/data/jieba_dict"
+
+          cp target/release/zg "${dist}/${stage}/bin/"
+
+          cp target/release/libzvec_c_api.* "${dist}/${stage}/lib/" 2>/dev/null \
+            || echo "no libzvec_c_api sibling library; skipping"
+
+          D=$(find target/release/build -path '*zvec-prebuilt/data/jieba_dict' | head -1)
+          if [[ -z "$D" ]]; then
+            echo "jieba dictionaries not found under target/release/build" >&2
+            exit 1
+          fi
+          cp "$D"/* "${dist}/${stage}/lib/data/jieba_dict/"
+
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            # cp invalidates the build-tree ad-hoc signature; re-sign staged
+            # files or AMFI SIGKILLs on first exec (issue #111). This is an
+            # AMFI functional requirement, not distribution signing.
+            codesign --force --sign - "${dist}/${stage}/bin/zg"
+            for f in "${dist}/${stage}/lib/"libzvec_c_api.*; do
+              [[ -e "$f" ]] && codesign --force --sign - "$f"
+            done
+          fi
+
+          cat > "${dist}/${stage}/UPGRADE.md" <<'EOF'
+          # Install / upgrade
+
+          PREFIX=$HOME/.local/zvec-grep-native
+          mkdir -p "$PREFIX/bin" "$PREFIX/lib/data/jieba_dict" "$PREFIX/home" "$PREFIX/logs"
+          tar -xzf zg-*-*.tar.gz
+          cp zg-*/bin/zg "$PREFIX/bin/"
+          cp zg-*/lib/libzvec_c_api.* "$PREFIX/lib/" 2>/dev/null || true
+          cp zg-*/lib/data/jieba_dict/* "$PREFIX/lib/data/jieba_dict/"
+
+          # macOS only: re-sign after copying (cp invalidates the shipped
+          # ad-hoc AMFI signature); see rust/NATIVE_MACOS.md and issue #111.
+          # Supply-chain integrity is separate: verify the release artifacts
+          # with `gh attestation verify <file> --repo jordigilh/zvec-grep`.
+          command -v codesign >/dev/null && {
+            codesign --force --sign - "$PREFIX/bin/zg"
+            for f in "$PREFIX/lib/"libzvec_c_api.*; do
+              [[ -e "$f" ]] && codesign --force --sign - "$f"
+            done
+          }
+
+          Full install, staged migration, verification and rollback:
+          rust/NATIVE_MACOS.md in the zvec-grep repository.
+          EOF
+
+          tar -C "${dist}" -czf "${dist}/${stage}.tar.gz" "${stage}"
+
+          cd "${dist}"
+          assets=("${stage}.tar.gz")
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${assets[@]}" > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          else
+            shasum -a 256 "${assets[@]}" > SHA256SUMS
+            shasum -a 256 -c SHA256SUMS
+          fi
+
+      - name: Install syft
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh \
+            | sh -s -- -b /usr/local/bin v1.29.0
+          syft version
+
+      - name: Generate SBOM
+        run: |
+          set -euo pipefail
+          syft scan "dir:${{ github.workspace }}/dist/${{ matrix.platform }}" \
+            -o "spdx-json=${{ github.workspace }}/sbom-${{ matrix.platform }}.spdx.json"
+          ls -l "${{ github.workspace }}/sbom-${{ matrix.platform }}.spdx.json"
+
+      - name: Attest SBOM
+        uses: actions/attest-sbom@v2
+        with:
+          subject-path: ${{ github.workspace }}/dist/${{ matrix.platform }}/*.tar.gz
+          sbom-path: ${{ github.workspace }}/sbom-${{ matrix.platform }}.spdx.json
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ github.workspace }}/dist/${{ matrix.platform }}/*.tar.gz
+
+      - name: Record provenance
+        run: |
+          set -euo pipefail
+          dist="${GITHUB_WORKSPACE}/dist/${{ matrix.platform }}"
+          {
+            echo "ref: $(git rev-parse HEAD)"
+            echo "tag: ${GITHUB_REF_NAME:-dispatch}"
+            echo "platform: ${{ matrix.platform }}"
+            shasum -a 256 "${dist}"/zg-*.tar.gz 2>/dev/null || sha256sum "${dist}"/zg-*.tar.gz
+            rustc --version
+          } > "${dist}/zg-build-provenance.txt"
+          cat "${dist}/zg-build-provenance.txt"
+
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.platform }}
+          path: |
+            dist/${{ matrix.platform }}/zg-*.tar.gz
+            dist/${{ matrix.platform }}/zg-build-provenance.txt
+            ${{ github.workspace }}/sbom-${{ matrix.platform }}.spdx.json
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Assemble combined checksums
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cp artifacts/zg-*.tar.gz artifacts/zg-build-provenance.txt artifacts/sbom-*.spdx.json release-assets/
+          cd release-assets
+          sha256sum zg-*.tar.gz zg-*.zip > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          ls -l
+
+      - name: Create GitHub release with checksummed binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#zg-v}"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" release-assets/* --clobber
+          else
+            gh release create "${RELEASE_TAG}" release-assets/* \
+              --verify-tag \
+              --title "zg ${version}" \
+              --generate-notes
+          fi
