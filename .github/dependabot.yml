@@ -27,6 +27,17 @@ updates:
       npm-dependencies:
         patterns:
           - "*"
+  - package-ecosystem: npm
+    directory: /tools/python-callfacts
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      npm-dependencies:
+        patterns:
+          - "*"
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -38,3 +49,17 @@ updates:
       github-actions-dependencies:
         patterns:
           - "*"
+  - package-ecosystem: github-actions
+    directory: /.github/actions/retrieval-authorize
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(deps)"
+  - package-ecosystem: github-actions
+    directory: /.github/actions/rust-candidate-package
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(deps)"
