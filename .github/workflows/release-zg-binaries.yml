@@ -108,7 +108,13 @@ jobs:
         # exists for CLT-only hosts without Xcode.app. GitHub macOS runners
         # ship full Xcode with a working default toolchain, and forcing
         # SDKROOT/-isysroot overrides there breaks libc++ header resolution.
-        run: cargo build --release --locked -p zg
+        #
+        # macOS enables the MLX backend (Apple GPU, #74): opt-in feature
+        # zg-engine/mlx. On Linux the feature is resolvable but not linkable
+        # (mlx-sys always links Apple frameworks), so it stays off there.
+        run: >
+          cargo build --release --locked -p zg
+          ${{ runner.os == 'macOS' && '--features zg-engine/mlx' || '' }}
 
       - name: Smoke-test binary
         run: |
