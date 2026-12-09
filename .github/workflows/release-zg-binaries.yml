@@ -108,7 +108,13 @@ jobs:
         # exists for CLT-only hosts without Xcode.app. GitHub macOS runners
         # ship full Xcode with a working default toolchain, and forcing
         # SDKROOT/-isysroot overrides there breaks libc++ header resolution.
-        run: cargo build --release --locked -p zg
+        #
+        # macOS enables the MLX backend (Apple GPU, #74): opt-in feature
+        # zg-engine/mlx. On Linux the feature is resolvable but not linkable
+        # (mlx-sys always links Apple frameworks), so it stays off there.
+        run: >
+          cargo build --release --locked -p zg
+          ${{ runner.os == 'macOS' && '--features zg-engine/mlx' || '' }}
 
       - name: Smoke-test binary
         run: |
@@ -216,8 +222,8 @@ jobs:
             echo "platform: ${{ matrix.platform }}"
             shasum -a 256 "${dist}"/zg-*.tar.gz 2>/dev/null || sha256sum "${dist}"/zg-*.tar.gz
             rustc --version
-          } > "${dist}/zg-build-provenance.txt"
-          cat "${dist}/zg-build-provenance.txt"
+          } > "${dist}/zg-build-provenance-${{ matrix.platform }}.txt"
+          cat "${dist}/zg-build-provenance-${{ matrix.platform }}.txt"
 
       - name: Upload platform artifacts
         uses: actions/upload-artifact@v7
@@ -225,7 +231,7 @@ jobs:
           name: release-${{ matrix.platform }}
           path: |
             dist/${{ matrix.platform }}/zg-*.tar.gz
-            dist/${{ matrix.platform }}/zg-build-provenance.txt
+            dist/${{ matrix.platform }}/zg-build-provenance-${{ matrix.platform }}.txt
             ${{ github.workspace }}/sbom-${{ matrix.platform }}.spdx.json
           if-no-files-found: error
 
@@ -248,9 +254,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          cp artifacts/zg-*.tar.gz artifacts/zg-build-provenance.txt artifacts/sbom-*.spdx.json release-assets/
+          # download-artifact preserves the upload path structure
+          # (artifacts/dist/<platform>/...) and merges both platforms.
+          find artifacts -name 'zg-*.tar.gz' -exec cp {} release-assets/ \;
+          find artifacts -name 'sbom-*.spdx.json' -exec cp {} release-assets/ \;
+          find artifacts -name 'zg-build-provenance-*.txt' -exec cp {} release-assets/ \;
           cd release-assets
-          sha256sum zg-*.tar.gz zg-*.zip > SHA256SUMS
+          sha256sum zg-*.tar.gz > SHA256SUMS
           sha256sum -c SHA256SUMS
           ls -l
 
