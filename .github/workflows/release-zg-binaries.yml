@@ -42,7 +42,7 @@ jobs:
           - platform: linux-amd64
             runner: ubuntu-24.04
           - platform: macos-arm64
-            runner: macos-15
+            runner: macos-latest
     defaults:
       run:
         working-directory: rust
@@ -112,6 +112,15 @@ jobs:
         # macOS enables the MLX backend (Apple GPU, #74): opt-in feature
         # zg-engine/mlx. On Linux the feature is resolvable but not linkable
         # (mlx-sys always links Apple frameworks), so it stays off there.
+        #
+        # macos-latest tracks the newest GA image (macOS 26 / Xcode 26.x as
+        # of 2026-12); the deployment target is pinned so an SDK bump cannot
+        # silently raise the binary's minimum macOS. A toolchain jump is a
+        # new embedding-runtime identity: expect lane-floor re-pinning and a
+        # fleet reindex (rust/NATIVE_MACOS.md, backend identity) — treat the
+        # first release from a new image as a versioned event.
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{ runner.os == 'macOS' && '15.5' || '' }}
         run: >
           cargo build --release --locked -p zg
           ${{ runner.os == 'macOS' && '--features zg-engine/mlx' || '' }}
