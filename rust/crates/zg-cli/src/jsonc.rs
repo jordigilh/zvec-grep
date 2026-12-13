@@ -75,7 +75,10 @@ impl<'a> Parser<'a> {
             }
             Some(_) => {
                 while let Some(byte) = self.byte() {
-                    if byte.is_ascii_whitespace() || matches!(byte, b',' | b']' | b'}') {
+                    if byte.is_ascii_whitespace()
+                        || matches!(byte, b',' | b']' | b'}')
+                        || (byte == b'/' && matches!(self.byte_at(1), Some(b'/' | b'*')))
+                    {
                         break;
                     }
                     self.position += 1;
@@ -586,6 +589,61 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&normalized).expect("valid JSON"),
             json!({"mcp": {"other": [1]}})
+        );
+    }
+
+    #[test]
+    fn edits_scalars_without_consuming_adjacent_comments() {
+        for scalar in ["true", "false", "null", "42", "-1.25e2"] {
+            for comment in ["//keep\n", "/* keep */"] {
+                let source = format!("{{\"custom\":{scalar}{comment}}}");
+                let original: Value =
+                    serde_json::from_str(&source.replace(comment, "")).expect("original JSON");
+                let installed = set_path(&source, &["added"], &json!(7)).expect("insert");
+                assert!(installed.contains(comment), "{installed}");
+                let mut expected = original.clone();
+                expected["added"] = json!(7);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&installed.replace(comment, ""))
+                        .expect("inserted JSON"),
+                    expected
+                );
+
+                let replaced = set_path(&source, &["custom"], &json!(0)).expect("replace");
+                assert_eq!(replaced, source.replacen(scalar, "0", 1));
+                let removed = remove_path(&installed, &["added"]).expect("remove added");
+                assert!(removed.contains(comment), "{removed}");
+                assert_eq!(
+                    serde_json::from_str::<Value>(&removed.replace(comment, ""))
+                        .expect("removed JSON"),
+                    original
+                );
+                let removed = remove_path(&source, &["custom"]).expect("remove scalar");
+                assert!(removed.contains(comment), "{removed}");
+                assert_eq!(
+                    serde_json::from_str::<Value>(&removed.replace(comment, ""))
+                        .expect("empty JSON"),
+                    json!({})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unique_key_check_accepts_comments_after_scalars_and_rejects_duplicates() {
+        check_unique_object_keys(
+            "{\"mcpServers\":{\"custom\": true/* note */}}",
+            &["mcpServers"],
+        )
+        .expect("comment after scalar must parse");
+        let error = check_unique_object_keys(
+            "{\"mcpServers\":{\"a\": true, \"a\": false// dup\n}}",
+            &["mcpServers"],
+        )
+        .expect_err("duplicate must be rejected");
+        assert!(
+            matches!(error, JsoncEditError::DuplicateProperty(ref key) if key == "a"),
+            "{error:?}"
         );
     }
 }
