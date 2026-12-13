@@ -12,6 +12,7 @@ use zg_engine::api::index::progress::{
 /// Owns terminal progress state and finishes the live line on success or failure.
 pub struct IndexProgressDisplay {
     state: Arc<Mutex<ProgressOutput>>,
+    shown_warning: Arc<std::sync::OnceLock<Arc<str>>>,
 }
 
 struct ProgressOutput {
@@ -21,11 +22,13 @@ struct ProgressOutput {
     last: Option<(String, Instant, String)>,
     finished: bool,
     last_indexing: Option<IndexProgress>,
+    shown_warning: Arc<std::sync::OnceLock<Arc<str>>>,
 }
 
 impl IndexProgressDisplay {
     #[must_use]
     pub fn new(writer: impl Write + Send + 'static, terminal: bool, color: ColorMode) -> Self {
+        let shown_warning = Arc::new(std::sync::OnceLock::new());
         Self {
             state: Arc::new(Mutex::new(ProgressOutput {
                 writer: Box::new(writer),
@@ -37,7 +40,9 @@ impl IndexProgressDisplay {
                 last: None,
                 finished: false,
                 last_indexing: None,
+                shown_warning: Arc::clone(&shown_warning),
             })),
+            shown_warning,
         }
     }
 
@@ -50,6 +55,13 @@ impl IndexProgressDisplay {
                 let _ = output.report(&progress);
             }
         })
+    }
+
+    /// Keep result-only notices, including when an older daemon sent no setup progress.
+    pub fn remove_reported_warnings(&self, warnings: &mut Vec<String>) {
+        if let Some(shown) = self.shown_warning.get() {
+            warnings.retain(|warning| warning != shown.as_ref());
+        }
     }
 
     pub fn finish(&self) {
@@ -69,6 +81,22 @@ impl ProgressOutput {
     fn report(&mut self, progress: &IndexProgress) -> io::Result<()> {
         if self.finished {
             return Ok(());
+        }
+        // The setup notice is shown exactly once, ahead of the progress line,
+        // so coalesced daemon snapshots cannot repeat or drop it.
+        if let Some(warning) = &progress.setup_warning
+            && self.shown_warning.set(Arc::clone(warning)).is_ok()
+        {
+            if self.terminal {
+                write!(self.writer, "\r\x1b[2K")?;
+            }
+            let prefix = if self.color {
+                "\x1b[33mWarning:\x1b[0m "
+            } else {
+                "Warning: "
+            };
+            writeln!(self.writer, "{prefix}{warning}")?;
+            self.writer.flush()?;
         }
         let (stage, plain) = format_progress(progress);
         let line = if self.terminal {

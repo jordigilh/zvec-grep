@@ -435,6 +435,7 @@ Index options:
   --fts-tokenizer <name>            Native tokenizer name for this workspace
   --fts-filter <filters>            Ordered comma-separated native filter names; empty clears
   --fts-extra-params <json>         JSON object of analysis parameters; {} clears
+  --no-auto-code-filter             Keep the requested filters unchanged in code-dominant workspaces
   --drop                            Permanently remove the workspace index
   --yes                             Confirm --drop without prompting
   --debug                           Print skipped-file diagnostics to stderr
@@ -456,6 +457,13 @@ List effective presets with zg --config fts langs. ~/.zvec-grep/fts-languages.js
 can replace or add complete presets. CLI presets are expanded before
 direct/server dispatch. Editing mappings does not change saved analysis; use
 --rebuild --fts-lang <name> to apply an updated preset.
+
+Code-dominant workspaces: first builds and rebuilds automatically prepend the
+'code' filter, which indexes identifiers such as getHTTP_response alongside
+their camelCase and snake_case subwords, and print a one-time notice. Disable
+it with --no-auto-code-filter. Existing indexes keep their saved analysis
+otherwise; watch refreshes never re-run the detection. Only the completed
+filter list persists, keeping the index format at version 3.
 
 Embedding options:
   --embedding <model>               Single text embedding model for this workspace

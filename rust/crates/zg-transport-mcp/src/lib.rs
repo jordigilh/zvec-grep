@@ -245,6 +245,11 @@ pub trait IndexOperationProvider: Send + Sync {
     fn runtime_snapshot(&self, _root: &Path) -> Option<IndexRuntimeSnapshot> {
         None
     }
+
+    /// Only explicit status polls need the last manual job's warning payload.
+    fn index_warnings(&self, _root: &Path) -> Option<(String, Vec<String>)> {
+        None
+    }
 }
 
 struct DirectIndexOperationProvider {
@@ -613,7 +618,8 @@ impl ZvecGrepMcpServer {
             match self.index_operations.info(&self.engine, request).await {
                 Ok(reply) => {
                     let runtime = self.index_operations.runtime_snapshot(&reply.root);
-                    info_result_to_tool_result(reply, runtime)
+                    let warnings = self.index_operations.index_warnings(&reply.root);
+                    info_result_to_tool_result(reply, runtime, warnings)
                 }
                 Err(error) => error_result(&error),
             },
@@ -1177,8 +1183,11 @@ pub struct IndexInput {
     pub fts_lang: Option<String>,
     /// Full-text tokenizer for this workspace. New workspaces inherit the global tokenizer (default: standard), including when only filters or extra parameters are set. Existing indexes keep their saved analysis or historical jieba + lowercase. Changes require rebuild.
     pub fts_tokenizer: Option<String>,
-    /// Ordered native full-text filter names replacing the saved list. An empty list disables filters.
+    /// Ordered native full-text filters before automatic code detection. To disable all filters, set [] and autoCodeFilter to false.
     pub fts_filters: Option<Vec<String>>,
+    /// Prepend code on code-dominant first builds and rebuilds (default true). Does not remove an existing code filter.
+    #[schemars(extend("type" = "boolean"))]
+    pub auto_code_filter: Option<bool>,
     /// Extra full-text analysis parameters replacing the saved object. Use an empty object to clear parameters. Jieba dictionary paths must be absolute.
     pub fts_extra_params: Option<serde_json::Map<String, serde_json::Value>>,
     /// Absolute workspace root visible to the daemon.
@@ -1396,6 +1405,8 @@ struct IndexOutput {
     error: Option<IndexJobErrorOutput>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     failed_files: Vec<FailedFileOutput>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
     /// Completed indexing statistics, timings and skipped files when debug is requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     debug: Option<serde_json::Value>,
@@ -1547,6 +1558,11 @@ struct IndexRuntimeStatusOutput {
     active_job_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     job_state: Option<IndexJobState>,
+    /// Manual job that produced these warnings, even after a watcher refresh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning_job_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     progress: Option<IndexJobProgressOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2175,6 +2191,7 @@ impl IndexInput {
                 rebuild: self.rebuild.unwrap_or(false),
                 reset_paths: self.reset_paths.unwrap_or(false),
                 scan,
+                auto_code_filter: self.auto_code_filter,
                 embedding,
                 endpoint: self.endpoint,
                 device: self.device.map(Into::into),
@@ -2200,6 +2217,7 @@ impl IndexInput {
         self.fts_lang.is_some()
             || self.fts_tokenizer.is_some()
             || self.fts_filters.is_some()
+            || self.auto_code_filter.is_some()
             || self.fts_extra_params.is_some()
             || self.name.is_some()
             || self.api_key.is_some()
@@ -2575,6 +2593,11 @@ fn index_operation_to_result(reply: &IndexOperationResult, debug: bool) -> CallT
         action: Some(IndexActionOutput::Index),
         dropped: None,
         error: reply.error.as_ref().map(index_job_error_output),
+        warnings: reply
+            .result
+            .as_ref()
+            .map(|result| result.warnings.clone())
+            .unwrap_or_default(),
         failed_files: reply.result.as_ref().map_or_else(Vec::new, |result| {
             result
                 .failed_files
@@ -2605,6 +2628,7 @@ fn drop_result_to_index_result(root: &Path, removed: bool) -> CallToolResult {
         dropped: Some(removed),
         error: None,
         failed_files: Vec::new(),
+        warnings: Vec::new(),
         debug: None,
         scan_diagnostics: None,
     })
@@ -2620,9 +2644,14 @@ fn drop_result_to_result(root: &Path, removed: bool) -> CallToolResult {
 fn info_result_to_tool_result(
     reply: InfoResult,
     runtime: Option<IndexRuntimeSnapshot>,
+    warnings: Option<(String, Vec<String>)>,
 ) -> CallToolResult {
     let mut output = IndexStatusOutput::from(reply);
     output.runtime = runtime.map(IndexRuntimeStatusOutput::from);
+    if let (Some(runtime), Some((job_id, warnings))) = (&mut output.runtime, warnings) {
+        runtime.warning_job_id = Some(job_id);
+        runtime.warnings = warnings;
+    }
     structured_result(output)
 }
 
@@ -2738,6 +2767,8 @@ impl From<IndexRuntimeSnapshot> for IndexRuntimeStatusOutput {
             indexed_revision: runtime.indexed_revision,
             active_job_id: runtime.active_job_id,
             job_state: runtime.job_state.map(index_job_state),
+            warning_job_id: None,
+            warnings: Vec::new(),
             progress: runtime.progress.map(|progress| IndexJobProgressOutput {
                 phase: match progress.phase {
                     zg_engine::api::index::progress::IndexProgressPhase::Scanning => "scanning",
@@ -3039,7 +3070,7 @@ mod tests {
                 status: None,
                 suggestion: Some("zg --index --rebuild".into()),
             };
-            let output = super::info_result_to_tool_result(reply, None)
+            let output = super::info_result_to_tool_result(reply, None, None)
                 .structured_content
                 .expect("status output");
             assert_eq!(output["status"], "rebuild_required");
@@ -3097,7 +3128,7 @@ mod tests {
             }),
             suggestion: None,
         };
-        let output = super::info_result_to_tool_result(reply, None)
+        let output = super::info_result_to_tool_result(reply, None, None)
             .structured_content
             .expect("status output");
         let files = &output["persistent"]["files"];
@@ -3215,6 +3246,65 @@ mod tests {
     }
 
     #[test]
+    fn manual_job_warnings_thread_through_status_polls() {
+        let runtime = super::IndexRuntimeSnapshot {
+            index_status: None,
+            completion_baseline: None,
+            watcher_active: false,
+            dirty_revision: 0,
+            indexed_revision: 0,
+            active_job_id: None,
+            job_state: None,
+            progress: None,
+            error: None,
+        };
+        let root = test_root();
+        let reply = super::InfoResult {
+            home: root.join(".zvec-grep"),
+            index_path: root.join(".zvec-grep/storage"),
+            root: root.clone(),
+            indexed: true,
+            compatibility: super::IndexCompatibility::Compatible { version: 2 },
+            index_policy: super::WorkspaceIndexPolicy::Enabled,
+            source: super::InfoSource::Index,
+            workspace_index: None,
+            status: None,
+            suggestion: None,
+        };
+        let output = super::info_result_to_tool_result(
+            reply,
+            Some(runtime),
+            Some(("manual-job".into(), vec!["added code filter".into()])),
+        )
+        .structured_content
+        .expect("status output with warnings");
+        let runtime = &output["runtime"];
+        assert_eq!(runtime["warning_job_id"], "manual-job");
+        assert_eq!(
+            runtime["warnings"],
+            serde_json::json!(["added code filter"])
+        );
+
+        // Without a payload the fields stay absent from the wire shape.
+        let reply = super::InfoResult {
+            root: test_root(),
+            indexed: false,
+            compatibility: super::IndexCompatibility::Unbuilt,
+            index_policy: super::WorkspaceIndexPolicy::Uninitialized,
+            source: super::InfoSource::Unindexed,
+            workspace_index: None,
+            status: None,
+            suggestion: None,
+            home: test_root().join(".zvec-grep"),
+            index_path: test_root().join(".zvec-grep/storage"),
+        };
+        let output = super::info_result_to_tool_result(reply, None, None)
+            .structured_content
+            .expect("status output");
+        assert!(output.get("runtime").is_none());
+    }
+
+    #[test]
     fn index_debug_is_opt_in_and_requires_completed_statistics() {
         let mut reply = super::IndexOperationResult {
             root: test_root(),
@@ -3224,6 +3314,7 @@ mod tests {
             error: None,
             result: Some(zg_engine::api::index::IndexResult {
                 files_scanned: 3,
+                warnings: vec!["added code filter".into()],
                 ..Default::default()
             }),
         };
@@ -3233,6 +3324,7 @@ mod tests {
                 .expect("output")
         };
         assert!(output(&reply, false).get("debug").is_none());
+        assert_eq!(output(&reply, false)["warnings"][0], "added code filter");
         assert_eq!(output(&reply, true)["debug"]["files_scanned"], 3);
         assert!(output(&reply, true)["debug"]["timings"].is_array());
         reply.result = None;
@@ -3986,6 +4078,10 @@ mod tests {
         let completion = output.completion.expect("running completion");
         assert_eq!((completion.completed, completion.total), (1001, 1001));
 
+        // Manual-job warnings survive beyond the active job on status polls.
+        assert!(output.warning_job_id.is_none());
+        assert!(output.warnings.is_empty());
+
         let mut detached = runtime;
         detached.completion_baseline = detached.index_status.take();
         let output = super::IndexRuntimeStatusOutput::from(detached);
@@ -4212,7 +4308,8 @@ mod tests {
     #[test]
     fn fts_mcp_options_preserve_empty_values_and_are_rejected_for_drop() {
         let input = serde_json::json!({
-            "root": test_root(), "ftsTokenizer": "standard", "ftsFilters": [], "ftsExtraParams": {}, "rebuild": true
+            "root": test_root(), "ftsTokenizer": "standard", "ftsFilters": [], "ftsExtraParams": {}, "rebuild": true,
+            "autoCodeFilter": false
         });
         let parsed: IndexInput = serde_json::from_value(input.clone()).expect("FTS input");
         let super::IndexToolRequest::Index { options, .. } = parsed.into_request().expect("index")
@@ -4222,7 +4319,13 @@ mod tests {
         assert_eq!(options.fts.tokenizer.as_deref(), Some("standard"));
         assert_eq!(options.fts.filters, Some(vec![]));
         assert_eq!(options.fts.extra_params, Some(serde_json::Map::new()));
-        for field in ["ftsTokenizer", "ftsFilters", "ftsExtraParams"] {
+        assert_eq!(options.auto_code_filter, Some(false));
+        for field in [
+            "ftsTokenizer",
+            "ftsFilters",
+            "ftsExtraParams",
+            "autoCodeFilter",
+        ] {
             let mut drop = serde_json::json!({"root": test_root(), "drop": true});
             drop[field] = input[field].clone();
             let parsed: IndexInput = serde_json::from_value(drop).expect("drop input");
@@ -4270,6 +4373,7 @@ mod tests {
             fts_lang: None,
             fts_tokenizer: None,
             fts_filters: None,
+            auto_code_filter: None,
             fts_extra_params: None,
             name: Some("search-engine".to_owned()),
             api_key: None,

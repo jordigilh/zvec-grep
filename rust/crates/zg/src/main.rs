@@ -586,7 +586,11 @@ async fn ensure_query_index(
         result.map_err(Into::into)
     };
     progress.finish();
-    result?;
+    let mut indexed = result?;
+    progress.remove_reported_warnings(&mut indexed.warnings);
+    for warning in &indexed.warnings {
+        eprintln!("Warning: {warning}");
+    }
     Ok(true)
 }
 
@@ -767,6 +771,14 @@ async fn execute_index(
                 result
             };
             progress.finish();
+            // Result-only notices skip setup warnings already shown during the
+            // run; print any remainder to stderr before the stdout summary.
+            let mut result = result;
+            progress.remove_reported_warnings(&mut result.warnings);
+            let summary_warnings = result.warnings.clone();
+            for warning in &summary_warnings {
+                eprintln!("Warning: {warning}");
+            }
             // Inspect saved metadata so omitted flags and --reset-paths are
             // reflected in the summary without rescanning workspace files.
             let info = read_workspace_info(
