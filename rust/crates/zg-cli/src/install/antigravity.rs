@@ -13,7 +13,7 @@ use super::{
     resolve_server_url, stdio_args,
 };
 
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 const MANAGED_KEY: &str = "x-zvec-grep-managed";
 const GUIDANCE_START: &str = "<!-- ZVEC_GREP_AGY_START -->";
 const GUIDANCE_END: &str = "<!-- ZVEC_GREP_AGY_END -->";
@@ -192,11 +192,12 @@ enum GuidanceOutcome {
     /// recovery sibling was retained when a replaced file was recovered
     /// there instead of returned to its path.
     Foreign { retained: Option<PathBuf> },
-    /// The restore could not complete; the managed guidance was left in
-    /// place (or the created file could not be removed).
+    /// The restore could not complete or was not attempted; the guidance
+    /// file was left exactly as this operation last wrote it.
     FailedRestoration,
-    /// Both the restore and its recovery write failed; the file may be torn.
-    Damaged,
+    /// The restore and its recovery write both failed; the file may be torn.
+    /// The safety copy of the pre-restore content was kept.
+    Damaged { backup: PathBuf },
 }
 
 /// Rolls the guidance file back to its pre-install state without letting a
@@ -206,22 +207,42 @@ enum GuidanceOutcome {
 /// handle, bound to the opened file across POSIX renames and Windows
 /// replacements; a rename-replacement is never reachable by the restore
 /// write. The proof is byte-wise, so a non-UTF-8 user replacement simply
-/// mismatches. The rolling back of a pre-existing file happens in place
-/// with an in-memory recovery: everything the file can lose mid-write is
-/// the install's own content (`next`, held in memory), so a failed write is
-/// repaired by re-writing `next`, never losing user data. An I/O *signal*
-/// (for example SIGXFSZ) that kills the process mid-write bypasses that
-/// recovery and can leave torn content — installer bytes only. A created
-/// file is removed through a steal-inspect-decide rename dance: the file is
-/// renamed to a unique sibling first, so the removal decision is bound to a
-/// verified, exclusively-held object rather than a pathname, and a replaced
-/// file is returned to its path or retained in the sibling instead of being
-/// deleted; a kill there leaves at worst a vacant path with the content
-/// preserved at the named sibling.
+/// mismatches. A verified on-disk copy of the current content (which on
+/// uninstall carries the user's notes outside the managed block) is written
+/// to a uniquely named sibling before any destructive write: without the
+/// copy the restore is not attempted, and a process kill mid-write leaves
+/// the content recoverable from that sibling, which a `Damaged` outcome
+/// retains and names. A failed restore is repaired by re-writing the
+/// verified content from memory, and a created file is removed through a
+/// steal-inspect-decide rename dance: the file is renamed to a unique
+/// sibling first, so the removal decision is bound to a verified,
+/// exclusively-held object rather than a pathname; a replaced file is
+/// returned to its path via an atomic no-replace link, or retained in the
+/// sibling instead of being deleted; a kill there leaves at worst a vacant
+/// path with the content preserved at the named sibling.
 ///
 /// The helper never converts the install's config error into a different
 /// error class: every outcome is reported to the caller for messaging.
 fn restore_written_guidance(path: &Path, next: &str, original: Option<&str>) -> GuidanceOutcome {
+    restore_written_guidance_via(
+        path,
+        next,
+        original,
+        io::Write::write_all,
+        io::Write::write_all,
+    )
+}
+
+/// [`restore_written_guidance`] with injectable write steps for the rollback
+/// fault-injection tests. The production path passes `write_all` twice.
+#[allow(clippy::too_many_lines, reason = "the safety-copy walk is one story")]
+fn restore_written_guidance_via(
+    path: &Path,
+    next: &str,
+    original: Option<&str>,
+    restore_write: impl Fn(&mut fs::File, &[u8]) -> io::Result<()>,
+    recovery_write: impl Fn(&mut fs::File, &[u8]) -> io::Result<()>,
+) -> GuidanceOutcome {
     let Some(original) = original else {
         return remove_created_file(path, next, &unique_recovery_sibling(path));
     };
@@ -232,25 +253,34 @@ fn restore_written_guidance(path: &Path, next: &str, original: Option<&str>) -> 
     if file.read_to_end(&mut current).is_err() || current != next.as_bytes() {
         return GuidanceOutcome::Foreign { retained: None };
     }
+    // The verified `next` may carry user notes outside the managed block
+    // (the uninstall flow), and it is the only on-disk instance: keep a
+    // durable, uniquely named copy before any destructive write. Without
+    // the copy, do not attempt the restore.
+    let safety = unique_recovery_sibling(path);
+    if atomic_write(&safety, next).is_err() {
+        return GuidanceOutcome::FailedRestoration;
+    }
     let restored = file
         .seek(SeekFrom::Start(0))
-        .and_then(|_| file.write_all(original.as_bytes()))
+        .and_then(|_| restore_write(&mut file, original.as_bytes()))
         .and_then(|()| file.set_len(original.len() as u64));
     if restored.is_ok() {
+        let _ = fs::remove_file(&safety);
         return GuidanceOutcome::Restored;
     }
-    // The write stopped mid-content at position k: seek back and restore the
-    // install's own write from memory, so a partial restore never leaves a
-    // torn mix of the original and the managed guidance.
+    // The write stopped mid-content at position k: seek back and restore
+    // the verified content from memory, so a partial restore never leaves
+    // a torn mix behind when the recovery write succeeds.
     let recovered = file
         .seek(SeekFrom::Start(0))
-        .and_then(|_| file.write_all(next.as_bytes()))
+        .and_then(|_| recovery_write(&mut file, next.as_bytes()))
         .and_then(|()| file.set_len(next.len() as u64));
     if recovered.is_ok() {
-        GuidanceOutcome::FailedRestoration
-    } else {
-        GuidanceOutcome::Damaged
+        let _ = fs::remove_file(&safety);
+        return GuidanceOutcome::FailedRestoration;
     }
+    GuidanceOutcome::Damaged { backup: safety }
 }
 
 /// Renames the created guidance file to a unique sibling so its fate is
@@ -278,17 +308,21 @@ fn settle_stolen_file(path: &Path, stolen_path: &Path, next: &str) -> GuidanceOu
             Err(_) => GuidanceOutcome::FailedRestoration,
         },
         Ok(_) => {
-            if path.exists() {
-                GuidanceOutcome::Foreign {
+            // hard_link never replaces an existing target (link(2) /
+            // CreateHardLinkW fail with AlreadyExists), so the return of the
+            // stolen file is a single atomic no-replace syscall: a save that
+            // reaches the path in the meantime survives, and occupancy and
+            // return are decided together. Hardlink-less filesystems and
+            // permission errors alike degrade to retaining the sibling —
+            // always the safe direction.
+            match fs::hard_link(stolen_path, path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(stolen_path);
+                    GuidanceOutcome::Foreign { retained: None }
+                }
+                Err(_) => GuidanceOutcome::Foreign {
                     retained: Some(stolen_path.to_path_buf()),
-                }
-            } else {
-                match fs::rename(stolen_path, path) {
-                    Ok(()) => GuidanceOutcome::Foreign { retained: None },
-                    Err(_) => GuidanceOutcome::Foreign {
-                        retained: Some(stolen_path.to_path_buf()),
-                    },
-                }
+                },
             }
         }
         Err(_) => GuidanceOutcome::Foreign {
@@ -331,12 +365,13 @@ fn rollback_message(err: InstallError, path: &Path, outcome: GuidanceOutcome) ->
             kept.display()
         )),
         GuidanceOutcome::FailedRestoration => InstallError::Message(format!(
-            "{err}\nAdditionally, restoration of {} failed; the zvec-grep guidance was left in place",
+            "{err}\nAdditionally, restoration of {} failed; the guidance file was left as this operation last wrote it",
             path.display()
         )),
-        GuidanceOutcome::Damaged => InstallError::Message(format!(
-            "{err}\nAdditionally, {} may have been partially written; the pre-install guidance was not restored",
-            path.display()
+        GuidanceOutcome::Damaged { backup } => InstallError::Message(format!(
+            "{err}\nAdditionally, {} may have been partially written; a copy of the guidance before the failed restore was kept at {}",
+            path.display(),
+            backup.display()
         )),
     }
 }
@@ -524,10 +559,75 @@ mod tests {
 
         let err = InstallError::Message("config failed".into());
         let failed = rollback_message(err, path, GuidanceOutcome::FailedRestoration);
-        assert!(format!("{failed}").contains("restoration of AGENTS.md failed"));
+        let text = format!("{failed}");
+        assert!(text.contains("restoration of AGENTS.md failed"));
+        assert!(text.contains("left as this operation last wrote it"));
 
         let err = InstallError::Message("config failed".into());
-        let damaged = rollback_message(err, path, GuidanceOutcome::Damaged);
-        assert!(format!("{damaged}").contains("may have been partially written"));
+        let backup = unique_recovery_sibling(path);
+        let damaged = rollback_message(
+            err,
+            path,
+            GuidanceOutcome::Damaged {
+                backup: backup.clone(),
+            },
+        );
+        let text = format!("{damaged}");
+        assert!(text.contains("may have been partially written"));
+        assert!(text.contains("a copy of the guidance before the failed restore was kept at"));
+        assert!(text.contains(backup.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn a_torn_restore_with_a_failed_recovery_keeps_the_safety_copy() {
+        use std::io::Write as _;
+        let (directory, path) = guidance_file();
+        let original = "line-a\nline-b\n";
+        let next = "USER NOTES\nblock\n";
+        fs::write(&path, next).expect("verified write");
+        let restore_write = |file: &mut fs::File, data: &[u8]| {
+            file.write_all(&data[..5])?;
+            Err(io::Error::new(io::ErrorKind::FileTooLarge, "EFBIG-shaped"))
+        };
+        let recovery_write = |_: &mut fs::File, _: &[u8]| Err(io::Error::other("disk gone"));
+        let outcome = restore_written_guidance_via(
+            &path,
+            next,
+            Some(original),
+            restore_write,
+            recovery_write,
+        );
+        let GuidanceOutcome::Damaged { backup } = outcome else {
+            panic!("torn restore with failed recovery must report Damaged: {outcome:?}");
+        };
+        // The set_len steps were skipped on Err: the file is the torn mix of
+        // the restore prefix and the verified tail.
+        let mut torn = original.as_bytes()[..5].to_vec();
+        torn.extend_from_slice(&next.as_bytes()[5..]);
+        assert_eq!(fs::read(&path).expect("torn file"), torn);
+        // The user's notes remain recoverable from the safety copy.
+        assert_eq!(fs::read_to_string(&backup).expect("safety copy"), next);
+        let _ = fs::remove_file(&backup);
+        drop(directory);
+    }
+
+    #[test]
+    fn a_torn_restore_that_recovers_reports_it_and_cleans_up() {
+        let (directory, path) = guidance_file();
+        let original = "line-a\nline-b\n";
+        let next = "USER NOTES\nblock\n";
+        fs::write(&path, next).expect("verified write");
+        let restore_write = |_: &mut fs::File, _: &[u8]| Err(io::Error::other("write failed"));
+        let outcome = restore_written_guidance_via(
+            &path,
+            next,
+            Some(original),
+            restore_write,
+            io::Write::write_all,
+        );
+        assert_eq!(outcome, GuidanceOutcome::FailedRestoration);
+        assert_eq!(fs::read_to_string(&path).expect("recovered"), next);
+        assert_no_recovery_sibling(directory.path());
+        drop(directory);
     }
 }
