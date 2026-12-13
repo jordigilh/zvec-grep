@@ -647,17 +647,18 @@ fn embeddings_round_trip_as_fp16_and_remain_searchable() {
         .fetch(&[entries[1].fragment_id.as_str()])
         .expect("fetch fragment");
     assert_eq!(stored.len(), 1);
-    let decoded = zg_zvec_fp16::decode_embedding(&stored[0], "embedding")
+    let decoded = stored[0]
+        .get_vector_f16("embedding")
         .expect("decode embedding")
         .expect("stored vector");
     assert_eq!(decoded.len(), entries[1].vector.len());
     for (decoded, original) in decoded.iter().zip(&entries[1].vector) {
-        assert_eq!(
-            decoded.to_bits(),
-            half::f16::from_f32(*original).to_f32().to_bits()
-        );
+        assert_eq!(decoded.to_bits(), f16::from_f32(*original).to_bits());
     }
-    assert_ne!(decoded[0].to_bits(), entries[1].vector[0].to_bits());
+    assert_ne!(
+        decoded[0].to_f32().to_bits(),
+        entries[1].vector[0].to_bits()
+    );
 
     let hits = store
         .search_vector("fixture/fixture", &entries[1].vector, 1, None)
@@ -665,6 +666,52 @@ fn embeddings_round_trip_as_fp16_and_remain_searchable() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].document_id, entries[1].fragment_id.as_str());
     assert_eq!(hits[0].path, StorageSearchPath::Vector);
+}
+
+/// An empty query vector is rejected before zvec sees it, as the native
+/// `SearchQuery::new_f16` would otherwise surface an opaque error later.
+#[test]
+fn an_empty_vector_query_is_rejected_as_invalid_argument() {
+    let Err(error) = embedding_query(&[], 3) else {
+        panic!("an empty query vector must be rejected");
+    };
+    assert_eq!(error.code, zvec_rust::ErrorCode::InvalidArgument);
+    assert!(error.message.contains("empty"), "{error:?}");
+}
+
+/// The hazard the index version gate exists for: a pre-FP16 (version 2)
+/// collection stores FP32 vectors and cannot answer an FP16 query. The
+/// failure comes from zvec storage itself, not from the manifest gate.
+#[test]
+fn fp32_storage_rejects_fp16_queries() {
+    super::super::zvec::initialize().expect("initialize zvec");
+    let directory = tempfile::tempdir().expect("collection directory");
+    let path = directory.path().join("legacy");
+    let schema = zvec_rust::CollectionSchema::builder("legacy")
+        .add_vector_field(
+            "embedding",
+            zvec_rust::DataType::VectorFp32,
+            4,
+            zvec_rust::IndexParams::flat(zvec_rust::MetricType::Cosine).expect("flat index"),
+        )
+        .build()
+        .expect("schema");
+    let collection =
+        zvec_rust::Collection::create_and_open(path.to_str().expect("utf-8 path"), &schema, None)
+            .expect("create collection");
+
+    let vector = [0.1_f32, -0.2, 1.25, 0.0];
+    let mut doc = zvec_rust::Doc::new().expect("document");
+    doc.set_pk("legacy");
+    doc.add_vector_f32("embedding", &vector)
+        .expect("fp32 embedding");
+    collection.insert(&[&doc]).expect("insert");
+
+    let query = embedding_query(&vector, 3).expect("fp16 query");
+    let Err(error) = collection.query(&query) else {
+        panic!("binary16 bytes must not match an fp32 field");
+    };
+    assert!(!error.message.is_empty(), "zvec reports a reason");
 }
 
 #[test]
