@@ -339,19 +339,62 @@ fn return_stolen(path: &Path, stolen: &Path) -> GuidanceOutcome {
     }
 }
 
-/// Writes the restored content to a fresh uniquely named file, copying the
-/// stolen object's permission bits; a permission-copy failure is tolerated
-/// and skipped (cosmetic only — the content still publishes).
+/// Writes the restored content to a fresh uniquely named file, private
+/// from its first byte: the scratch is created never wider than 0o600 on
+/// Unix (umask may only narrow it further), and the copy of the stolen
+/// object's permission bits afterwards is best-effort parity — a copy
+/// failure leaves the sibling at its private creation mode, the safe
+/// direction. The published file ends at the stolen object's exact mode
+/// whenever the parity copy succeeds.
 fn prepare_restored_file(
     restored: &Path,
     stolen: &Path,
     original: &str,
 ) -> Result<(), InstallError> {
-    atomic_write(restored, original)?;
+    private_atomic_write(restored, original)?;
     if let Ok(metadata) = fs::metadata(stolen) {
         let _ = fs::set_permissions(restored, metadata.permissions());
     }
     Ok(())
+}
+
+/// [`atomic_write`](super::atomic_write)'s discipline with a scratch that is
+/// private from creation:
+/// on Unix the scratch is opened with mode 0o600, and umask can only narrow
+/// it, so a sibling holding the user's pre-install content is never
+/// group- or other-readable before the parity permission copy runs. The
+/// scratch's kill-window survivor class and uuid naming match
+/// [`atomic_write`](super::atomic_write)'s
+/// (install.rs) — that shared helper and its consumers stay untouched.
+fn private_atomic_write(path: &Path, content: &str) -> Result<(), InstallError> {
+    use std::io::Write as _;
+    let target = resolve_atomic_target(path, &mut HashSet::new())?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = target.with_file_name(format!(
+        "{}.{}.{}.tmp",
+        target.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let result = (|| -> Result<(), io::Error> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temporary, &target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.map_err(InstallError::Io)
 }
 
 /// Renames the created guidance file to a unique sibling so its fate is
@@ -731,6 +774,25 @@ mod tests {
         fs::remove_file(&stolen).expect("drop retained sibling");
         let _ = fs::remove_file(directory.path().join("probe"));
         assert_no_recovery_sibling(directory.path());
+        drop(directory);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_prepared_sibling_is_never_group_or_world_readable() {
+        // open(2) applies mode & ~umask, and umask can only clear bits, so
+        // the umask-independent invariant of private_atomic_write is that no
+        // group or other permission bit can ever appear — the exact
+        // not-world-readable property the permissions review asked for.
+        use std::os::unix::fs::PermissionsExt;
+        let (directory, _path) = guidance_file();
+        let target = directory.path().join("prepared");
+        private_atomic_write(&target, "original\n").expect("prepare");
+        let mode = fs::metadata(&target)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "group and other bits must never appear");
         drop(directory);
     }
 }
