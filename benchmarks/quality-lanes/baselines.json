@@ -5,10 +5,10 @@
     "go-workflow-discovery-v1": {
       "role": "tuning",
       "retrieval": {
-        "ndcg@10": 0.5887735493745122,
-        "mrr@10": 0.7333333333333333,
-        "recall@10": 0.6770833333333334,
-        "precision@10": 0.25
+        "ndcg@10": 0.6701927535392846,
+        "mrr@10": 0.8229166666666666,
+        "recall@10": 0.7645833333333334,
+        "precision@10": 0.2875
       },
       "graph": {
         "edge_count": 43,
@@ -391,10 +391,10 @@
     "go-inventory-audit-v1": {
       "role": "holdout",
       "retrieval": {
-        "ndcg@10": 0.6308114991329224,
-        "mrr@10": 0.78125,
-        "recall@10": 0.7833333333333333,
-        "precision@10": 0.3
+        "ndcg@10": 0.6841512867426162,
+        "mrr@10": 0.8888888888888888,
+        "recall@10": 0.7520833333333333,
+        "precision@10": 0.2875
       },
       "graph": {
         "edge_count": 49,
