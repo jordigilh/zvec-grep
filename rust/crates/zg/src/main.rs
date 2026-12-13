@@ -89,7 +89,15 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let runtime = Builder::new_multi_thread().enable_all().build()?;
 
-    runtime.block_on(Box::pin(execute_plan(plan)))
+    // Checked before the plan is moved into execute_plan.
+    let stdio_bridge = matches!(&plan, CliPlan::Server(ServerPlan::Stdio(_)));
+    let result = runtime.block_on(Box::pin(execute_plan(plan)));
+    if stdio_bridge {
+        // Tokio's blocking stdin read cannot be cancelled. Once the relay ends,
+        // exit without waiting for a client that is itself waiting for our EOF.
+        runtime.shutdown_background();
+    }
+    result
 }
 
 #[cfg(target_os = "macos")]
