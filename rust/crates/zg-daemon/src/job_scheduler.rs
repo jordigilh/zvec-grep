@@ -162,7 +162,8 @@ struct ScheduledJob {
     snapshot: Mutex<IndexJobSnapshot>,
     options: Mutex<Option<IndexOptions>>,
     cancellation: CancellationToken,
-    /// The job was created with an explicit FTS update and must keep it.
+    /// The job was created with an FTS-affecting request (an explicit analysis
+    /// update or an automatic-code-filter choice) and must keep it.
     explicit_fts: bool,
     shared: AtomicBool,
     result: Mutex<Option<IndexResult>>,
