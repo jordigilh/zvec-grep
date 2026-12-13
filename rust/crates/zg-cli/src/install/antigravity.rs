@@ -194,8 +194,13 @@ enum GuidanceOutcome {
     /// The restore could not complete or was not attempted. Without a
     /// retained sibling the published file still holds the verified
     /// pre-rollback content; with one, that content is preserved at the
-    /// named sibling instead.
-    FailedRestoration { retained: Option<PathBuf> },
+    /// named sibling instead. `prepared` names the sibling holding the
+    /// pre-install content when preparation succeeded but publication
+    /// failed.
+    FailedRestoration {
+        retained: Option<PathBuf>,
+        prepared: Option<PathBuf>,
+    },
 }
 
 /// Rolls the guidance file back to its pre-install state without letting a
@@ -248,7 +253,10 @@ fn restore_written_guidance(path: &Path, next: &str, original: Option<&str>) -> 
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             GuidanceOutcome::Foreign { retained: None }
         }
-        Err(_) => GuidanceOutcome::FailedRestoration { retained: None },
+        Err(_) => GuidanceOutcome::FailedRestoration {
+            retained: None,
+            prepared: None,
+        },
     }
 }
 
@@ -262,6 +270,20 @@ fn settle_stolen_original(
     next: &str,
     original: &str,
 ) -> GuidanceOutcome {
+    settle_stolen_original_with_perm_copy(path, stolen, next, original, |path, permissions| {
+        fs::set_permissions(path, permissions.clone())
+    })
+}
+
+/// [`settle_stolen_original`] with an injectable permission-copy step for
+/// the rollback fault-injection test.
+fn settle_stolen_original_with_perm_copy(
+    path: &Path,
+    stolen: &Path,
+    next: &str,
+    original: &str,
+    perm_copy: impl Fn(&Path, &fs::Permissions) -> io::Result<()>,
+) -> GuidanceOutcome {
     match fs::read(stolen) {
         Ok(bytes) if bytes == next.as_bytes() => {
             // Verified installer content: prepare and publish the restore.
@@ -274,21 +296,33 @@ fn settle_stolen_original(
         }
     }
     let restored = unique_recovery_sibling(path);
-    if prepare_restored_file(&restored, stolen, original).is_err() {
-        // The published file was never touched. Try to hand the verified
-        // content back; whoever reoccupied the vacated path in the meantime
-        // keeps their file either way.
+    if prepare_restored_file_via(&restored, stolen, original, perm_copy).is_err() {
+        // The published file was never touched. If preparation got far
+        // enough to create the sibling, it holds the pre-install content
+        // and must stay named — never deleted un-named. Try to hand the
+        // verified content back; whoever reoccupied the vacated path in
+        // the meantime keeps their file either way.
+        let prepared = fs::symlink_metadata(&restored).is_ok().then_some(restored);
         return match fs::hard_link(stolen, path) {
             Ok(()) => {
                 let _ = fs::remove_file(stolen);
-                GuidanceOutcome::FailedRestoration { retained: None }
+                GuidanceOutcome::FailedRestoration {
+                    retained: None,
+                    prepared,
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 let _ = fs::remove_file(stolen);
-                GuidanceOutcome::Foreign { retained: None }
+                match prepared {
+                    Some(restored) => GuidanceOutcome::Foreign {
+                        retained: Some(restored),
+                    },
+                    None => GuidanceOutcome::Foreign { retained: None },
+                }
             }
             Err(_) => GuidanceOutcome::FailedRestoration {
                 retained: Some(stolen.to_path_buf()),
+                prepared,
             },
         };
     }
@@ -309,7 +343,10 @@ fn settle_stolen_original(
         Err(_) => match fs::hard_link(stolen, path) {
             Ok(()) => {
                 let _ = fs::remove_file(stolen);
-                GuidanceOutcome::FailedRestoration { retained: None }
+                GuidanceOutcome::FailedRestoration {
+                    retained: None,
+                    prepared: Some(restored),
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 let _ = fs::remove_file(stolen);
@@ -319,6 +356,7 @@ fn settle_stolen_original(
             }
             Err(_) => GuidanceOutcome::FailedRestoration {
                 retained: Some(stolen.to_path_buf()),
+                prepared: Some(restored),
             },
         },
     }
@@ -341,21 +379,20 @@ fn return_stolen(path: &Path, stolen: &Path) -> GuidanceOutcome {
 
 /// Writes the restored content to a fresh uniquely named file, private
 /// from its first byte: the scratch is created never wider than 0o600 on
-/// Unix (umask may only narrow it further), and the copy of the stolen
-/// object's permission bits afterwards is best-effort parity — a copy
-/// failure leaves the sibling at its private creation mode, the safe
-/// direction. The published file ends at the stolen object's exact mode
-/// whenever the parity copy succeeds.
-fn prepare_restored_file(
+/// Unix (umask may only narrow it further). The stolen object's permission
+/// bits are then copied for exact-mode parity as a hard step — a copy
+/// failure is an error, and the restored file is never published with an
+/// unverified mode. The prepared sibling is never deleted un-named on
+/// failure: it holds the pre-install content and is reported by name.
+fn prepare_restored_file_via(
     restored: &Path,
     stolen: &Path,
     original: &str,
+    perm_copy: impl Fn(&Path, &fs::Permissions) -> io::Result<()>,
 ) -> Result<(), InstallError> {
     private_atomic_write(restored, original)?;
-    if let Ok(metadata) = fs::metadata(stolen) {
-        let _ = fs::set_permissions(restored, metadata.permissions());
-    }
-    Ok(())
+    let metadata = fs::metadata(stolen).map_err(InstallError::Io)?;
+    perm_copy(restored, &metadata.permissions()).map_err(InstallError::Io)
 }
 
 /// [`atomic_write`](super::atomic_write)'s discipline with a scratch that is
@@ -406,7 +443,10 @@ fn remove_created_file(path: &Path, next: &str, stolen_path: &Path) -> GuidanceO
             GuidanceOutcome::Restored
         } else {
             // The file still sits untouched at the published path.
-            GuidanceOutcome::FailedRestoration { retained: None }
+            GuidanceOutcome::FailedRestoration {
+                retained: None,
+                prepared: None,
+            }
         };
     }
     settle_stolen_file(path, stolen_path, next)
@@ -424,6 +464,7 @@ fn settle_stolen_file(path: &Path, stolen_path: &Path, next: &str) -> GuidanceOu
             // the named sibling; name it truthfully.
             Err(_) => GuidanceOutcome::FailedRestoration {
                 retained: Some(stolen_path.to_path_buf()),
+                prepared: None,
             },
         },
         Ok(_) => return_stolen(path, stolen_path),
@@ -466,16 +507,37 @@ fn rollback_message(err: InstallError, path: &Path, outcome: GuidanceOutcome) ->
             path.display(),
             kept.display()
         )),
-        GuidanceOutcome::FailedRestoration { retained: None } => InstallError::Message(format!(
+        GuidanceOutcome::FailedRestoration {
+            retained: None,
+            prepared: None,
+        } => InstallError::Message(format!(
             "{err}\nAdditionally, restoration of {} failed; the guidance file was left as this operation last wrote it",
             path.display()
         )),
         GuidanceOutcome::FailedRestoration {
             retained: Some(kept),
+            prepared: None,
         } => InstallError::Message(format!(
             "{err}\nAdditionally, restoration of {} failed; the zvec-grep guidance was kept at {}",
             path.display(),
             kept.display()
+        )),
+        GuidanceOutcome::FailedRestoration {
+            retained: None,
+            prepared: Some(kept),
+        } => InstallError::Message(format!(
+            "{err}\nAdditionally, restoration of {} failed; the pre-install guidance was kept at {}",
+            path.display(),
+            kept.display()
+        )),
+        GuidanceOutcome::FailedRestoration {
+            retained: Some(next_copy),
+            prepared: Some(original_copy),
+        } => InstallError::Message(format!(
+            "{err}\nAdditionally, restoration of {} failed; the zvec-grep guidance was kept at {}; the pre-install guidance was kept at {}",
+            path.display(),
+            next_copy.display(),
+            original_copy.display()
         )),
     }
 }
@@ -680,7 +742,10 @@ mod tests {
         let failed = rollback_message(
             err,
             path,
-            GuidanceOutcome::FailedRestoration { retained: None },
+            GuidanceOutcome::FailedRestoration {
+                retained: None,
+                prepared: None,
+            },
         );
         let text = format!("{failed}");
         assert!(text.contains("restoration of AGENTS.md failed"));
@@ -693,12 +758,46 @@ mod tests {
             path,
             GuidanceOutcome::FailedRestoration {
                 retained: Some(kept.clone()),
+                prepared: None,
             },
         );
         let text = format!("{failed}");
         assert!(text.contains("restoration of AGENTS.md failed"));
         assert!(text.contains("the zvec-grep guidance was kept at"));
         assert!(text.contains(kept.to_string_lossy().as_ref()));
+
+        let err = InstallError::Message("config failed".into());
+        let kept = unique_recovery_sibling(path);
+        let failed = rollback_message(
+            err,
+            path,
+            GuidanceOutcome::FailedRestoration {
+                retained: None,
+                prepared: Some(kept.clone()),
+            },
+        );
+        let text = format!("{failed}");
+        assert!(text.contains("restoration of AGENTS.md failed"));
+        assert!(text.contains("the pre-install guidance was kept at"));
+        assert!(text.contains(kept.to_string_lossy().as_ref()));
+
+        let err = InstallError::Message("config failed".into());
+        let next_copy = unique_recovery_sibling(path);
+        let original_copy = unique_recovery_sibling(path);
+        let failed = rollback_message(
+            err,
+            path,
+            GuidanceOutcome::FailedRestoration {
+                retained: Some(next_copy.clone()),
+                prepared: Some(original_copy.clone()),
+            },
+        );
+        let text = format!("{failed}");
+        assert!(text.contains("restoration of AGENTS.md failed"));
+        assert!(text.contains("the zvec-grep guidance was kept at"));
+        assert!(text.contains(next_copy.to_string_lossy().as_ref()));
+        assert!(text.contains("the pre-install guidance was kept at"));
+        assert!(text.contains(original_copy.to_string_lossy().as_ref()));
     }
 
     #[test]
@@ -764,7 +863,8 @@ mod tests {
         assert_eq!(
             outcome,
             GuidanceOutcome::FailedRestoration {
-                retained: Some(stolen.clone())
+                retained: Some(stolen.clone()),
+                prepared: None
             }
         );
         assert_eq!(fs::read_to_string(&stolen).expect("intact"), next);
@@ -774,6 +874,47 @@ mod tests {
         fs::remove_file(&stolen).expect("drop retained sibling");
         let _ = fs::remove_file(directory.path().join("probe"));
         assert_no_recovery_sibling(directory.path());
+        drop(directory);
+    }
+
+    #[test]
+    fn a_failed_permission_copy_never_publishes_an_unverified_mode() {
+        // The parity permission copy fails after the pre-install content is
+        // already on disk. Nothing may be published with an unverified mode;
+        // the prepared sibling must survive and be reported with its
+        // content identity, and the verified guidance returns to the path.
+        let (directory, path) = guidance_file();
+        let next = "USER NOTES\nblock\n";
+        let original = "USER NOTES\nblock\noriginal lines\n";
+        fs::write(&path, next).expect("verified write");
+        let stolen = unique_recovery_sibling(&path);
+        fs::rename(&path, &stolen).expect("steal");
+        let outcome =
+            settle_stolen_original_with_perm_copy(&path, &stolen, next, original, |_, _| {
+                Err(io::Error::other("copy failed"))
+            });
+        let GuidanceOutcome::FailedRestoration {
+            retained: None,
+            prepared: Some(kept),
+        } = outcome
+        else {
+            panic!("failed parity copy must retain the prepared sibling: {outcome:?}");
+        };
+        assert_eq!(fs::read_to_string(&path).expect("guidance back"), next);
+        assert_eq!(fs::read_to_string(&kept).expect("kept original"), original);
+        #[cfg(unix)]
+        {
+            // perm_copy failed, so the sibling still has its creation-private
+            // mode: no group or other bit can have appeared.
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&kept)
+                .expect("kept metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0, "unverified sibling must stay private");
+        }
+        assert!(!stolen.exists(), "the verified content is back at the path");
+        let _ = fs::remove_file(&kept);
         drop(directory);
     }
 
