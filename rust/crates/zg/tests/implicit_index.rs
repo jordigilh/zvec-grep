@@ -476,7 +476,8 @@ fn metal_startup_reexec_depends_on_the_query_and_environment() {
 
     // The separate executable-path pinning step can re-exec a symlinked Cargo target.
     let executable = fs::canonicalize(env!("CARGO_BIN_EXE_zg")).expect("physical executable");
-    let command = |fixture: &Fixture, args: &[&str]| {
+    let fixture = Fixture::new();
+    let command = |args: &[&str]| {
         let mut command = fixture.command_with_executable(&executable, args);
         command
             .args(["--mode", "direct"])
@@ -484,29 +485,42 @@ fn metal_startup_reexec_depends_on_the_query_and_environment() {
             .env("DYLD_PRINT_LIBRARIES", "1");
         command
     };
-    // This fork builds a missing index implicitly for every non-rg query, so each
-    // probe runs against a fresh workspace: any non-rg query can start Metal and
-    // must keep the re-exec. One shared model cache keeps the implicitly built
-    // indexes from preparing the embedding model once per probe.
-    let model_cache = TempDir::new().expect("shared model cache");
+    // This fork builds a missing index implicitly for every non-rg query, so any
+    // non-rg query can still start Metal and must keep the re-exec. A policy-
+    // disabled workspace keeps every probe short of model preparation: each
+    // query fails fast with a missing-index error and never builds, so all
+    // probes share one fixture and the default test run downloads no model.
+    let root = fs::canonicalize(fixture.root.path()).expect("canonical workspace");
+    let manifest = fixture.root.path().join(".zvec-grep");
+    fs::create_dir(&manifest).expect("workspace metadata directory");
+    fs::write(
+        manifest.join("manifest.json"),
+        serde_json::to_vec(&json!({
+            "name": "disabled-workspace",
+            "path": manifest,
+            "root": root,
+            "indexPolicy": "disabled",
+            "indexVersion": null,
+            "createdTime": 0,
+            "updatedTime": 0
+        }))
+        .expect("disabled metadata"),
+    )
+    .expect("save disabled workspace");
     let query = |args: &[&str], setting: Option<(&str, &str)>| {
-        let fixture = Fixture::new();
-        let mut command = command(&fixture, args);
+        let mut command = command(args);
         if let Some((key, value)) = setting {
             command.env(key, value);
         }
-        command.env("ZVEC_GREP_MODEL_CACHE", model_cache.path());
         let output = command.output().expect("run direct query");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("No index found"), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("index storage is missing"),
+            "{args:?}: {stderr}"
+        );
         image_loads(&output)
     };
-    let status_fixture = Fixture::new();
-    let status = success(
-        command(&status_fixture, &["--status"])
-            .output()
-            .expect("run direct status"),
-    );
+    let status = success(command(&["--status"]).output().expect("run direct status"));
     assert_eq!(image_loads(&status), 1);
     assert_eq!(query(&["--fts", "needle"], None), 2);
     assert_eq!(query(&["--hybrid", "needle"], None), 2);
@@ -518,8 +532,7 @@ fn metal_startup_reexec_depends_on_the_query_and_environment() {
         1
     );
     // Managed rg never inspects or builds an index, so it skips the re-exec.
-    let rg_fixture = Fixture::new();
-    let rg = command(&rg_fixture, &["--rg", "needle"])
+    let rg = command(&["--rg", "needle"])
         .output()
         .expect("run managed rg");
     assert_eq!(image_loads(&rg), 1);
