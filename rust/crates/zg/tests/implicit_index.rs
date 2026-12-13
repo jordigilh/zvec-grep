@@ -486,13 +486,16 @@ fn metal_startup_reexec_depends_on_the_query_and_environment() {
     };
     // This fork builds a missing index implicitly for every non-rg query, so each
     // probe runs against a fresh workspace: any non-rg query can start Metal and
-    // must keep the re-exec.
+    // must keep the re-exec. One shared model cache keeps the implicitly built
+    // indexes from preparing the embedding model once per probe.
+    let model_cache = TempDir::new().expect("shared model cache");
     let query = |args: &[&str], setting: Option<(&str, &str)>| {
         let fixture = Fixture::new();
         let mut command = command(&fixture, args);
         if let Some((key, value)) = setting {
             command.env(key, value);
         }
+        command.env("ZVEC_GREP_MODEL_CACHE", model_cache.path());
         let output = command.output().expect("run direct query");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("No index found"), "{args:?}: {stderr}");
