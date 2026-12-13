@@ -450,3 +450,95 @@ fn explicit_remote_credentials_and_consent_reach_index_execution() {
         "https://example.test/updated"
     );
 }
+
+/// End-to-end FTS analysis lifecycle: new workspaces start from the global
+/// defaults (standard + lowercase), explicit presets validate against the
+/// saved analysis, and changing it requires --rebuild.
+#[test]
+fn fts_defaults_and_language_presets_control_workspace_analysis() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.path().join("note.txt"),
+        "Orchard documentation.\n",
+    )
+    .expect("source");
+
+    // A new workspace without global FTS defaults uses standard + lowercase.
+    fixture.success(&["--index", "--mode", "direct", "--model-cache", "cache"]);
+    let status =
+        String::from_utf8_lossy(&fixture.success(&["--status", "--mode", "direct"]).stdout)
+            .to_string();
+    assert!(
+        status.contains("tokenizer=standard filters=lowercase"),
+        "{status}"
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.root.path().join(".zvec-grep/manifest.json")).expect("manifest"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        manifest["fts"],
+        json!({
+            "tokenizer": "standard",
+            "filters": ["lowercase"],
+            "extraParams": {}
+        })
+    );
+
+    // Changing the saved analysis without --rebuild is rejected.
+    let rejected = fixture.run(&["--index", "--mode", "direct", "--fts-lang", "zh"]);
+    assert!(
+        !rejected.status.success(),
+        "an analysis change must require --rebuild"
+    );
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("rebuild"),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+
+    // An explicit preset change rebuilds and persists the new analysis.
+    fixture.success(&[
+        "--index",
+        "--mode",
+        "direct",
+        "--rebuild",
+        "--fts-lang",
+        "zh",
+    ]);
+    let status =
+        String::from_utf8_lossy(&fixture.success(&["--status", "--mode", "direct"]).stdout)
+            .to_string();
+    assert!(
+        status.contains("tokenizer=jieba filters=lowercase"),
+        "{status}"
+    );
+
+    // Global defaults apply to brand-new workspaces only.
+    fixture.success(&["--config", "fts", "set", "--fts-lang", "en"]);
+    let defaults = fs::read_to_string(fixture.user.path().join(".zvec-grep").join("fts.json"))
+        .expect("FTS defaults file");
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&defaults)
+            .expect("FTS defaults JSON")
+            .get("filters")
+            .is_some_and(|filters| filters
+                .as_array()
+                .is_some_and(|filters| filters.iter().any(|filter| filter == "stemmer"))),
+        "{defaults}"
+    );
+    let status =
+        String::from_utf8_lossy(&fixture.success(&["--status", "--mode", "direct"]).stdout)
+            .to_string();
+    assert!(
+        status.contains("tokenizer=jieba filters=lowercase"),
+        "the existing index keeps its saved analysis: {status}"
+    );
+
+    // Preset listing includes built-ins and the override source.
+    let langs =
+        String::from_utf8_lossy(&fixture.success(&["--config", "fts", "langs"]).stdout).to_string();
+    assert!(langs.contains("en  "), "{langs}");
+    assert!(langs.contains("zh  "), "{langs}");
+    assert!(langs.contains("source=built-in"), "{langs}");
+}

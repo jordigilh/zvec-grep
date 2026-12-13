@@ -183,11 +183,17 @@ It rotates at 10 MiB and keeps five numbered backups by default. The global
 are written to `<home>/daemon/bootstrap.log`.
 
 The instance record at `<home>/daemon/instance.lock` carries
-`daemonProtocolVersion: 1`. Status checks and daemon-backed CLI requests reject
-live legacy daemons without this field, including Node.js daemons; `auto` mode
-does not silently fall back to direct execution. Run `zg --server on` with the
-same home and any required token file to stop the legacy daemon and start Rust.
-The stdio bootstrap performs the same replacement automatically. Concurrent
+`daemonProtocolVersion: 2`, the current instance-record epoch. Status checks and
+daemon-backed CLI requests reject live legacy daemons without this field,
+including Node.js daemons, and also daemons of a known older epoch: epoch 1
+predates FTS-aware index requests, so its daemons cannot decode `IndexOptions.
+fts` and default new workspaces to the historical Jieba analysis — this client
+refuses them instead of silently changing analysis. `auto` mode does not
+silently fall back to direct execution. Run `zg --server on` with the
+same home and any required token file to stop the legacy daemon and start Rust
+(only records without a version are replaced automatically; a record with an
+older known version must be stopped explicitly first). The stdio bootstrap
+performs the same replacement automatically. Concurrent
 starts serialize shutdown and startup. Automatic migration only requests graceful
 shutdown: an unreachable endpoint, HTTP rejection, or exit timeout preserves the
 process instead of sending termination signals. OS process start times are checked

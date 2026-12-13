@@ -137,7 +137,7 @@ struct SchedulerInner {
 struct SchedulerState {
     jobs: HashMap<Uuid, Arc<ScheduledJob>>,
     active_by_root: HashMap<PathBuf, Arc<ScheduledJob>>,
-    followup_by_root: HashMap<PathBuf, Arc<ScheduledJob>>,
+    followup_by_root: HashMap<PathBuf, VecDeque<Arc<ScheduledJob>>>,
     latest_by_root: HashMap<PathBuf, Arc<ScheduledJob>>,
     finished_job_ids: VecDeque<Uuid>,
 }
@@ -162,6 +162,8 @@ struct ScheduledJob {
     snapshot: Mutex<IndexJobSnapshot>,
     options: Mutex<Option<IndexOptions>>,
     cancellation: CancellationToken,
+    /// The job was created with an explicit FTS update and must keep it.
+    explicit_fts: bool,
     shared: AtomicBool,
     result: Mutex<Option<IndexResult>>,
     finished: AtomicBool,
@@ -208,62 +210,63 @@ impl IndexJobScheduler {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(SchedulerError::Closed);
         }
-        if let Some(active) = state.active_by_root.get(&canonical_root).cloned() {
-            // Once another caller relies on a job, request cancellation must not stop it.
-            active.shared.store(true, Ordering::Release);
-            let active_snapshot = lock(&active.snapshot).clone();
+        if let Some(active) = state.active_by_root.get(&canonical_root) {
+            let tail = state
+                .followup_by_root
+                .get(&canonical_root)
+                .and_then(VecDeque::back)
+                .unwrap_or(active);
+            let snapshot = lock(&tail.snapshot).clone();
             let needs_followup = reason == JobReason::Watch
-                || active_snapshot.reason == JobReason::Watch
+                || snapshot.reason == JobReason::Watch
                 || options.rebuild
                 || options.name.is_some()
                 || has_selection_update(&options);
-            if needs_followup && active_snapshot.state == JobState::Queued {
-                let queued_full_manual = active_snapshot.reason == JobReason::Manual
-                    && reason == JobReason::Watch
-                    && lock(&active.options)
-                        .as_ref()
-                        .is_some_and(|options| options.changes.is_empty());
-                if !queued_full_manual {
-                    merge_options(&mut lock(&active.options), options);
-                }
-                if reason == JobReason::Manual {
-                    lock(&active.snapshot).reason = JobReason::Manual;
-                }
-                return Ok(SubmitIndexJobResult {
-                    job: lock(&active.snapshot).clone(),
-                    reused: true,
-                });
-            }
-            if needs_followup {
-                if let Some(followup) = state.followup_by_root.get(&canonical_root) {
-                    followup.shared.store(true, Ordering::Release);
-                    merge_options(&mut lock(&followup.options), options);
-                    if reason == JobReason::Manual {
-                        lock(&followup.snapshot).reason = JobReason::Manual;
+            // An explicit FTS request must check the saved analysis with its own
+            // rebuild flag, after every preceding request has finished.
+            if !tail.cancellation.is_cancelled()
+                && !tail.explicit_fts
+                && options.fts.is_empty()
+                && (!needs_followup || snapshot.state == JobState::Queued)
+            {
+                // Once another caller relies on a job, request cancellation must not stop it.
+                tail.shared.store(true, Ordering::Release);
+                if needs_followup {
+                    let mut current = lock(&tail.options);
+                    let queued_full_manual = snapshot.reason == JobReason::Manual
+                        && reason == JobReason::Watch
+                        && current
+                            .as_ref()
+                            .is_some_and(|options| options.changes.is_empty());
+                    if !queued_full_manual {
+                        merge_options(&mut current, options);
                     }
-                    return Ok(SubmitIndexJobResult {
-                        job: lock(&followup.snapshot).clone(),
-                        reused: true,
-                    });
+                    if reason == JobReason::Manual {
+                        lock(&tail.snapshot).reason = JobReason::Manual;
+                    }
                 }
-                self.reserve_slot()?;
-                let followup = create_job(canonical_root.clone(), options, reason);
-                let snapshot = lock(&followup.snapshot).clone();
-                state.jobs.insert(followup.id, Arc::clone(&followup));
-                state.followup_by_root.insert(canonical_root, followup);
                 return Ok(SubmitIndexJobResult {
-                    job: snapshot,
+                    job: lock(&tail.snapshot).clone(),
                     reused: true,
                 });
             }
+            self.reserve_slot()?;
+            let followup = create_job(&self.inner, canonical_root.clone(), options, reason);
+            let snapshot = lock(&followup.snapshot).clone();
+            state.jobs.insert(followup.id, Arc::clone(&followup));
+            state
+                .followup_by_root
+                .entry(canonical_root)
+                .or_default()
+                .push_back(followup);
             return Ok(SubmitIndexJobResult {
-                job: active_snapshot,
+                job: snapshot,
                 reused: true,
             });
         }
 
         self.reserve_slot()?;
-        let job = create_job(canonical_root.clone(), options, reason);
+        let job = create_job(&self.inner, canonical_root.clone(), options, reason);
         let snapshot = lock(&job.snapshot).clone();
         state.jobs.insert(job.id, Arc::clone(&job));
         state
@@ -328,8 +331,11 @@ impl IndexJobScheduler {
         let (active, followup) = {
             let mut state = lock(&self.inner.state);
             let active = state.active_by_root.get(canonical_root).cloned();
-            let followup = state.followup_by_root.remove(canonical_root);
-            if let Some(ref followup) = followup {
+            let followup = state
+                .followup_by_root
+                .remove(canonical_root)
+                .map(|jobs| jobs.into_iter().collect::<Vec<_>>());
+            for followup in followup.iter().flatten() {
                 followup.cancellation.cancel();
                 finish_cancelled(followup, "indexing was cancelled");
                 mark_finished(&self.inner, &mut state, followup);
@@ -398,7 +404,7 @@ impl IndexJobScheduler {
                 let followups = state
                     .followup_by_root
                     .drain()
-                    .map(|(_, job)| job)
+                    .flat_map(|(_, jobs)| jobs)
                     .collect::<Vec<_>>();
                 for job in followups {
                     job.cancellation.cancel();
@@ -442,12 +448,14 @@ impl IndexJobScheduler {
 }
 
 fn create_job(
+    inner: &Arc<SchedulerInner>,
     canonical_root: PathBuf,
     options: IndexOptions,
     reason: JobReason,
 ) -> Arc<ScheduledJob> {
     let id = Uuid::new_v4();
-    Arc::new(ScheduledJob {
+    let request_signal = options.signal.clone();
+    let job = Arc::new(ScheduledJob {
         id,
         canonical_root: canonical_root.clone(),
         snapshot: Mutex::new(IndexJobSnapshot {
@@ -458,21 +466,16 @@ fn create_job(
             progress: None,
             error: None,
         }),
+        explicit_fts: !options.fts.is_empty(),
         options: Mutex::new(Some(options)),
         cancellation: CancellationToken::new(),
         shared: AtomicBool::new(reason == JobReason::Watch),
         result: Mutex::new(None),
         finished: AtomicBool::new(false),
         completed: Notify::new(),
-    })
-}
-
-fn spawn_job(inner: Arc<SchedulerInner>, job: Arc<ScheduledJob>) {
-    if let Some(signal) = lock(&job.options)
-        .as_ref()
-        .and_then(|options| options.signal.clone())
-    {
-        let inner = Arc::clone(&inner);
+    });
+    if let Some(signal) = request_signal {
+        let inner = Arc::clone(inner);
         let job = Arc::clone(&job);
         tokio::spawn(async move {
             let completed = job.completed.notified();
@@ -483,15 +486,34 @@ fn spawn_job(inner: Arc<SchedulerInner>, job: Arc<ScheduledJob>) {
             }
             tokio::select! {
                 () = completed => {},
-                () = signal.cancelled() => {
-                    let _state = lock(&inner.state);
-                    if !job.shared.load(Ordering::Acquire) {
-                        job.cancellation.cancel();
-                    }
-                }
+                () = signal.cancelled() => cancel_exclusive_job(&inner, &job),
             }
         });
     }
+    job
+}
+
+fn cancel_exclusive_job(inner: &SchedulerInner, job: &ScheduledJob) {
+    let mut state = lock(&inner.state);
+    if job.shared.load(Ordering::Acquire) || job.finished.load(Ordering::Acquire) {
+        return;
+    }
+    job.cancellation.cancel();
+    // A followup has no worker until promotion. Complete it in the same
+    // critical section that removes it, so promotion cannot release its slot twice.
+    if let Some(queue) = state.followup_by_root.get_mut(&job.canonical_root)
+        && let Some(position) = queue.iter().position(|queued| queued.id == job.id)
+    {
+        queue.remove(position);
+        if queue.is_empty() {
+            state.followup_by_root.remove(&job.canonical_root);
+        }
+        finish_cancelled(job, "indexing was cancelled");
+        mark_finished(inner, &mut state, job);
+    }
+}
+
+fn spawn_job(inner: Arc<SchedulerInner>, job: Arc<ScheduledJob>) {
     tokio::spawn(async move {
         let permit = tokio::select! {
             () = job.cancellation.cancelled() => {
@@ -514,11 +536,25 @@ fn spawn_job(inner: Arc<SchedulerInner>, job: Arc<ScheduledJob>) {
         let mut options = {
             // submit inspects state and merges options under this same lock.
             // Claiming must be atomic with that decision or a queued grant can be lost.
-            let _state = lock(&inner.state);
-            lock(&job.snapshot).state = JobState::Running;
-            lock(&job.options)
+            let state = lock(&inner.state);
+            let options = lock(&job.options)
                 .take()
-                .expect("a queued daemon job must retain its index options")
+                .expect("a queued daemon job must retain its index options");
+            if job.cancellation.is_cancelled()
+                || (!job.shared.load(Ordering::Acquire)
+                    && options
+                        .signal
+                        .as_ref()
+                        .is_some_and(CancellationToken::is_cancelled))
+            {
+                job.cancellation.cancel();
+                drop(state);
+                finish_cancelled(&job, "indexing was cancelled");
+                finish_job(&inner, &job);
+                return;
+            }
+            lock(&job.snapshot).state = JobState::Running;
+            options
         };
         options.signal = Some(job.cancellation.clone());
         let weak_job = Arc::downgrade(&job);
@@ -561,7 +597,17 @@ fn finish_job(inner: &Arc<SchedulerInner>, job: &Arc<ScheduledJob>) {
         {
             state.active_by_root.remove(&job.canonical_root);
         }
-        let followup = state.followup_by_root.remove(&job.canonical_root);
+        let followup = state
+            .followup_by_root
+            .get_mut(&job.canonical_root)
+            .and_then(VecDeque::pop_front);
+        if state
+            .followup_by_root
+            .get(&job.canonical_root)
+            .is_some_and(VecDeque::is_empty)
+        {
+            state.followup_by_root.remove(&job.canonical_root);
+        }
         if let Some(followup) = &followup {
             state
                 .active_by_root
@@ -575,12 +621,7 @@ fn finish_job(inner: &Arc<SchedulerInner>, job: &Arc<ScheduledJob>) {
         followup
     };
     if let Some(followup) = followup {
-        if inner.closed.load(Ordering::Acquire) {
-            finish_cancelled(&followup, "the daemon job scheduler closed");
-            finish_job(inner, &followup);
-        } else {
-            spawn_job(Arc::clone(inner), followup);
-        }
+        spawn_job(Arc::clone(inner), followup);
     }
 }
 
@@ -603,6 +644,18 @@ fn merge_options(current: &mut Option<IndexOptions>, mut incoming: IndexOptions)
     }
     current.reset_paths |= incoming.reset_paths;
     current.rebuild |= incoming.rebuild;
+    // The submit guard gives explicit FTS updates their own job, so merged
+    // requests never carry analysis changes; replace field-wise so a future
+    // guard change keeps last-writer-wins semantics like the other fields.
+    if incoming.fts.tokenizer.is_some() {
+        current.fts.tokenizer = incoming.fts.tokenizer.take();
+    }
+    if incoming.fts.filters.is_some() {
+        current.fts.filters = incoming.fts.filters.take();
+    }
+    if incoming.fts.extra_params.is_some() {
+        current.fts.extra_params = incoming.fts.extra_params.take();
+    }
     if incoming.scan.globs.is_some() {
         current.scan.sensitive_globs = None;
         current.scan.insensitive_globs = None;
@@ -2316,6 +2369,165 @@ mod tests {
         assert_eq!(scheduler.snapshot().queued, 0);
         scheduler.cancel_root(&first_root);
         scheduler.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn queued_fts_changes_require_their_own_rebuild_in_both_orders() {
+        for rebuild_first in [true, false] {
+            let executor = Arc::new(RecordingExecutor {
+                calls: Mutex::new(Vec::new()),
+                started: Notify::new(),
+                releases: tokio::sync::Semaphore::new(0),
+            });
+            let scheduler = IndexJobScheduler::new(
+                executor.clone(),
+                SchedulerConfig {
+                    concurrency: 1,
+                    queue_capacity: 8,
+                },
+            );
+            let root = std::env::temp_dir().join(format!("fts-isolation-{rebuild_first}"));
+            let submit = |fts: zg_engine::api::index::FtsConfigUpdate, rebuild: bool| {
+                scheduler
+                    .submit(
+                        root.clone(),
+                        IndexOptions {
+                            rebuild,
+                            fts,
+                            ..Default::default()
+                        },
+                        JobReason::Manual,
+                    )
+                    .expect("submit job")
+            };
+            let jieba = zg_engine::api::index::FtsConfigUpdate {
+                tokenizer: Some("jieba".into()),
+                filters: Some(Vec::new()),
+                extra_params: Some(serde_json::Map::new()),
+            };
+            // Hold the single permit so submissions coalesce in the queue.
+            let permits = scheduler
+                .inner
+                .permits
+                .acquire_many(1)
+                .await
+                .expect("hold queued jobs");
+            let (rebuild, change) = if rebuild_first {
+                (
+                    submit(zg_engine::api::index::FtsConfigUpdate::default(), true),
+                    submit(jieba.clone(), false),
+                )
+            } else {
+                let change = submit(jieba.clone(), false);
+                (
+                    submit(zg_engine::api::index::FtsConfigUpdate::default(), true),
+                    change,
+                )
+            };
+            // A same-analysis request after both checks the index left by them.
+            let unchanged = submit(zg_engine::api::index::FtsConfigUpdate::default(), false);
+            // An explicit FTS request is never absorbed by a rebuild, and a
+            // rebuild is never absorbed by an FTS request, in either order.
+            assert_ne!(rebuild.job.id, change.job.id);
+            drop(permits);
+            executor.releases.add_permits(3);
+            for submission in [rebuild, change, unchanged] {
+                assert_eq!(
+                    scheduler
+                        .wait(submission.job.id)
+                        .await
+                        .expect("job")
+                        .job
+                        .state,
+                    JobState::Succeeded
+                );
+            }
+            scheduler.shutdown().await;
+            let calls = executor.calls.lock().expect("recorded calls");
+            let tokenizers = calls
+                .iter()
+                .filter_map(|options| options.fts.tokenizer.clone())
+                .collect::<Vec<_>>();
+            // The jieba update runs as its own job, and the request queued
+            // behind it does not inherit the analysis change.
+            assert_eq!(tokenizers.as_slice(), ["jieba"]);
+            assert_eq!(calls.iter().filter(|options| options.rebuild).count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_fts_followup_frees_its_slot_while_the_root_is_running() {
+        let executor = Arc::new(RecordingExecutor {
+            calls: Mutex::new(Vec::new()),
+            started: Notify::new(),
+            releases: tokio::sync::Semaphore::new(0),
+        });
+        let scheduler = IndexJobScheduler::new(
+            executor.clone(),
+            SchedulerConfig {
+                concurrency: 1,
+                queue_capacity: 2,
+            },
+        );
+        let root = std::env::temp_dir().join("fts-followup");
+        let submit = |tokenizer: &str, signal| {
+            scheduler.submit(
+                root.clone(),
+                IndexOptions {
+                    signal,
+                    fts: zg_engine::api::index::FtsConfigUpdate {
+                        tokenizer: Some(tokenizer.into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                JobReason::Manual,
+            )
+        };
+        let first = submit("standard", None).expect("first job");
+        executor.started.notified().await;
+        let signal = tokio_util::sync::CancellationToken::new();
+        let cancelled = submit("jieba", Some(signal.clone())).expect("first followup");
+        let next = submit("whitespace", None).expect("second followup");
+        assert!(matches!(
+            submit("ngram", None),
+            Err(SchedulerError::QueueFull)
+        ));
+
+        signal.cancel();
+        let completed = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            scheduler.wait(cancelled.job.id),
+        )
+        .await
+        .expect("cancel without releasing the first job")
+        .expect("job retained");
+        assert_eq!(completed.job.state, JobState::Cancelled);
+        let last = submit("ngram", None).expect("reuse the cancelled slot");
+        assert_eq!(scheduler.snapshot().running, 1);
+        assert_eq!(scheduler.snapshot().queued, 2);
+
+        executor.releases.add_permits(3);
+        for submission in [first, next, last] {
+            assert_eq!(
+                scheduler
+                    .wait(submission.job.id)
+                    .await
+                    .expect("finished job")
+                    .job
+                    .state,
+                JobState::Succeeded
+            );
+        }
+        scheduler.shutdown().await;
+        let calls = executor.calls.lock().expect("recorded calls");
+        assert_eq!(
+            calls
+                .iter()
+                .filter_map(|options| options.fts.tokenizer.as_deref())
+                .collect::<Vec<_>>(),
+            ["standard", "whitespace", "ngram"]
+        );
     }
 
     #[tokio::test]

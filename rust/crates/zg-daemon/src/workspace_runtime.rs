@@ -1342,6 +1342,9 @@ fn index_template(options: &IndexOptions) -> IndexOptions {
     template.changes.clear();
     template.scan = ScanRulesUpdate::default();
     template.embedding = None;
+    // Watcher followups never replay one request's analysis change: the
+    // saved workspace analysis is authoritative for background refreshes.
+    template.fts = zg_engine::api::index::FtsConfigUpdate::default();
     template
 }
 

@@ -30,7 +30,12 @@ const STARTUP_FILE: &str = "startup.lock";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
 const SIGNAL_GRACE: Duration = Duration::from_secs(2);
-const DAEMON_PROTOCOL_VERSION: u32 = 1;
+// Instance-record epoch, independent of the wire envelope version
+// (CURRENT_DAEMON_PROTOCOL_VERSION). Epoch 1 predates FTS-aware index
+// requests: those daemons cannot decode `IndexOptions.fts` and default new
+// workspaces to the historical Jieba analysis, so this client refuses them
+// rather than silently changing analysis or dropping the field.
+const DAEMON_PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum StopMode {
