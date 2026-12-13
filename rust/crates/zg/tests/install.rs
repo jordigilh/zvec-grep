@@ -281,6 +281,65 @@ fn antigravity_uninstall_preserves_unmarked_rules_and_rolls_back_on_config_failu
 }
 
 #[test]
+fn antigravity_rollback_keeps_a_concurrent_save_and_reports_a_recovery_conflict() {
+    let temporary = TempDir::new().expect("tempdir");
+    let home = temporary.path();
+    let config = home.join(".gemini/config/mcp_config.json");
+    let rules = home.join(".gemini/AGENTS.md");
+    fs::create_dir_all(config.parent().expect("parent")).expect("config dir");
+    fs::write(&config, "{invalid").expect("broken config");
+    let user_save = home.join("user-save.bin");
+    let user_bytes = b"\xffUSER\xfeSAVE\n";
+    fs::write(&user_save, user_bytes).expect("user save");
+    let output = zg()
+        .args(["--install", "--target", "agy", "--yes"])
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("ZVEC_GREP_TEST_USER_EDIT_AFTER_GUIDANCE", &user_save)
+        .output()
+        .expect("run zg");
+    assert!(
+        !output.status.success(),
+        "broken config must fail the install"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("changed or was removed after install; keeping the current file"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("mcp_config.json"), "{stderr}");
+    assert_eq!(fs::read(&rules).expect("kept user save"), user_bytes);
+}
+
+#[test]
+fn antigravity_rollback_removes_a_guidance_file_the_install_created() {
+    let temporary = TempDir::new().expect("tempdir");
+    let home = temporary.path();
+    let config = home.join(".gemini/config/mcp_config.json");
+    let rules = home.join(".gemini/AGENTS.md");
+    fs::create_dir_all(config.parent().expect("parent")).expect("config dir");
+    fs::write(&config, "{invalid").expect("broken config");
+    let output = zg()
+        .args(["--install", "--target", "agy", "--yes"])
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .output()
+        .expect("run zg");
+    assert!(
+        !output.status.success(),
+        "broken config must fail the install"
+    );
+    assert!(
+        !rules.exists(),
+        "the rollback must remove the file this install created"
+    );
+    assert_eq!(
+        fs::read_to_string(&config).expect("unmodified config"),
+        "{invalid"
+    );
+}
+
+#[test]
 fn antigravity_rejects_http_token_env_before_modifying_any_target() {
     let temporary = TempDir::new().expect("tempdir");
     let home = temporary.path();
