@@ -40,7 +40,15 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zg"));
+        self.command_with_executable(env!("CARGO_BIN_EXE_zg"), args)
+    }
+
+    fn command_with_executable(
+        &self,
+        executable: impl AsRef<std::ffi::OsStr>,
+        args: &[&str],
+    ) -> Command {
+        let mut command = Command::new(executable);
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("ZVEC_GREP_") {
                 command.env_remove(key);
@@ -454,6 +462,64 @@ async fn indexed_cli_queries_do_not_wait_for_incremental_writer() {
     indexed.expect("incremental index completes after gate release");
     success(stopped.expect("stop daemon"));
     result.expect("indexed CLI queries must finish before the writer is released");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn metal_startup_reexec_depends_on_the_query_and_environment() {
+    fn image_loads(output: &Output) -> usize {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter(|line| line.ends_with("/libzvec_c_api.dylib"))
+            .count()
+    }
+
+    // The separate executable-path pinning step can re-exec a symlinked Cargo target.
+    let executable = fs::canonicalize(env!("CARGO_BIN_EXE_zg")).expect("physical executable");
+    let command = |fixture: &Fixture, args: &[&str]| {
+        let mut command = fixture.command_with_executable(&executable, args);
+        command
+            .args(["--mode", "direct"])
+            .env_remove("GGML_METAL_NO_RESIDENCY")
+            .env("DYLD_PRINT_LIBRARIES", "1");
+        command
+    };
+    // This fork builds a missing index implicitly for every non-rg query, so each
+    // probe runs against a fresh workspace: any non-rg query can start Metal and
+    // must keep the re-exec.
+    let query = |args: &[&str], setting: Option<(&str, &str)>| {
+        let fixture = Fixture::new();
+        let mut command = command(&fixture, args);
+        if let Some((key, value)) = setting {
+            command.env(key, value);
+        }
+        let output = command.output().expect("run direct query");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("No index found"), "{args:?}: {stderr}");
+        image_loads(&output)
+    };
+    let status_fixture = Fixture::new();
+    let status = success(
+        command(&status_fixture, &["--status"])
+            .output()
+            .expect("run direct status"),
+    );
+    assert_eq!(image_loads(&status), 1);
+    assert_eq!(query(&["--fts", "needle"], None), 2);
+    assert_eq!(query(&["--hybrid", "needle"], None), 2);
+    let vector = ["--vector", "needle"];
+    assert_eq!(query(&vector, None), 2);
+    assert_eq!(query(&vector, Some(("GGML_METAL_NO_RESIDENCY", "0"))), 1);
+    assert_eq!(
+        query(&vector, Some(("ZVEC_GREP_METAL_KEEP_RESIDENCY", "1"))),
+        1
+    );
+    // Managed rg never inspects or builds an index, so it skips the re-exec.
+    let rg_fixture = Fixture::new();
+    let rg = command(&rg_fixture, &["--rg", "needle"])
+        .output()
+        .expect("run managed rg");
+    assert_eq!(image_loads(&rg), 1);
 }
 
 #[test]
