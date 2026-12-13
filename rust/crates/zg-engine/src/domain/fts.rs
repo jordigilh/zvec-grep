@@ -26,6 +26,15 @@ impl Default for FtsConfig {
 }
 
 impl FtsConfig {
+    pub(crate) fn has_code_filter(&self) -> bool {
+        self.filters.iter().any(|filter| filter == "code")
+    }
+
+    /// Split identifiers before lowercase or stemming can erase case boundaries.
+    pub(crate) fn prepend_code_filter(&mut self) {
+        self.filters.insert(0, "code".into());
+    }
+
     /// Historical analysis for indexes created before FTS settings were persisted.
     pub(crate) fn jieba_lowercase() -> Self {
         Self {
@@ -67,6 +76,12 @@ impl FtsConfigUpdate {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.tokenizer.is_none() && self.filters.is_none() && self.extra_params.is_none()
+    }
+
+    /// Whether this update supplies an explicit filter list. Presets are
+    /// resolved before transport, so a preset request arrives with filters set.
+    pub(crate) fn specifies_filters(&self) -> bool {
+        self.filters.is_some()
     }
 
     /// Applies explicit overrides without merging filter lists or parameter objects.
@@ -169,5 +184,36 @@ mod tests {
         };
         assert!(config.validate().is_err());
         FtsConfig::default().validate().expect("valid config");
+    }
+
+    #[test]
+    fn code_filter_detection_and_prepending_keep_existing_positions() {
+        let mut config = FtsConfig {
+            filters: vec!["lowercase".into()],
+            ..FtsConfig::default()
+        };
+        assert!(!config.has_code_filter());
+        config.prepend_code_filter();
+        assert_eq!(config.filters, ["code", "lowercase"]);
+        assert!(config.has_code_filter());
+        let explicit = FtsConfig {
+            filters: vec!["lowercase".into(), "code".into()],
+            ..FtsConfig::default()
+        };
+        assert!(explicit.has_code_filter());
+        assert!(
+            FtsConfigUpdate {
+                filters: Some(Vec::new()),
+                ..FtsConfigUpdate::default()
+            }
+            .specifies_filters()
+        );
+        assert!(
+            !FtsConfigUpdate {
+                tokenizer: Some("standard".into()),
+                ..FtsConfigUpdate::default()
+            }
+            .specifies_filters()
+        );
     }
 }

@@ -42,6 +42,7 @@ fn index_progress(progress: ModelProgress, concurrency: usize) -> IndexProgress 
     };
     IndexProgress {
         phase: IndexProgressPhase::Indexing,
+        setup_warning: None,
         files_total: None,
         files_indexed: None,
         files_failed: None,

@@ -806,6 +806,25 @@ fn configured_fts_analysis_controls_real_queries_and_survives_reopening() {
     }
 }
 
+/// The safest rebuild for a legacy Jieba index in a code-dominant workspace:
+/// the automatic code filter prepend keeps the saved tokenizer, so zvec must
+/// accept jieba combined with the identifier-splitting filter.
+#[test]
+fn jieba_tokenizer_accepts_the_automatic_code_filter() {
+    super::super::zvec::initialize().expect("initialize zvec");
+    let mut fts = FtsConfig::jieba_lowercase();
+    assert!(!fts.has_code_filter());
+    fts.prepend_code_filter();
+    super::super::zvec::validate_fts(&fts).expect("jieba accepts the code filter");
+    let root = tempfile::tempdir().expect("storage");
+    let (file, entities, entries) = metadata_fragments(1, "fixture");
+    let store = Fragments::open(root.path(), &[model()], &fts, false).expect("open storage");
+    write_fixture(&store, &file, &entities, &entries);
+    store.flush().expect("flush");
+    let hits = store.search_fts("orchard", 10, None).expect("query");
+    assert_eq!(hits.len(), 1);
+}
+
 #[test]
 fn empty_selection_lists_compile_to_false_without_native_in_syntax() {
     for filter in [

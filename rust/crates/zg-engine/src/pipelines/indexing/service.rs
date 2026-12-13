@@ -7,7 +7,7 @@ use std::{
 
 use std::sync::Arc;
 
-use zg_host_native::NativeScanner;
+use zg_host_native::{NativeScanner, WorkspaceScannerPort};
 
 use crate::{
     EngineError,
@@ -19,7 +19,7 @@ use crate::{
         },
     },
     domain::{
-        FtsConfig, IndexDescriptor, IndexState, Workspace,
+        FtsConfig, IndexDescriptor, IndexState, ScanRules, Workspace,
         model::{Device, ModelConfig},
     },
     models::{
@@ -48,6 +48,7 @@ use crate::{
 
 use super::pipeline::{
     IndexEmbeddingRuntime, IndexingContext, get_workspace_index_status, index_workspace,
+    workspace_is_code_dominant,
 };
 
 const DEFAULT_LOCAL_EMBEDDING: &str = "local/potion-code-16m-v2";
@@ -202,23 +203,21 @@ impl WorkspaceIndexService {
         if let Some(active) = &mut existing {
             active.workspace.name = name;
         }
-        let rebuilding = options.rebuild
-            || existing
-                .as_ref()
-                .is_none_or(|manifest| !is_indexed(manifest));
-        // Validate before model acquisition; invalid globs must not trigger downloads or inference.
-        let scan = resolve_scan(existing.as_ref(), &options);
-        crate::file_selection::GlobMatcher::new(&location.root, &scan.globs)?;
-        if options.reset_paths
-            || options.scan != crate::api::index::options::ScanRulesUpdate::default()
-        {
-            // A changed selection can admit files outside a watcher's narrow change scope.
-            options.changes.clear();
-        }
+        let (rebuilding, scan) =
+            resolve_index_scope(&location.root, existing.as_ref(), &mut options)?;
+        let (fts, code_warning) = resolve_index_analysis(
+            &self.scanner,
+            existing.as_ref(),
+            &scan,
+            &location.root,
+            &options,
+            rebuilding,
+        )
+        .await?;
         let IndexModels {
             runtimes: acquired,
             descriptor,
-        } = acquire_index_models(models, existing.as_ref(), &options, rebuilding)?;
+        } = acquire_index_models(models, existing.as_ref(), &options, fts)?;
         if !rebuilding
             && let Some(previous) = existing
                 .as_ref()
@@ -226,6 +225,9 @@ impl WorkspaceIndexService {
         {
             previous.ensure_index_compatible(&descriptor)?;
         }
+        // Surface the automatic-code-filter notice on every coalesced progress
+        // snapshot and once in the result.
+        inject_setup_warning(&mut options, code_warning.as_deref());
         let mut manifest = index_manifest(
             &location,
             existing.as_ref(),
@@ -243,9 +245,14 @@ impl WorkspaceIndexService {
             None
         };
         let pending = build.clone();
-        let result = self
+        let mut result = self
             .run_index(manifest, build, acquired, options, Arc::clone(&home_lock))
             .await;
+        if let Ok(indexed) = &mut result
+            && let Some(warning) = code_warning
+        {
+            indexed.warnings.push(warning);
+        }
         if result.is_err()
             && let Some(build) = pending
         {
@@ -567,9 +574,8 @@ fn acquire_index_models(
     models: &ModelRuntimeManager,
     existing: Option<&WorkspaceManifest>,
     options: &IndexOptions,
-    rebuilding: bool,
+    fts: FtsConfig,
 ) -> Result<IndexModels, EngineError> {
-    let fts = resolve_index_fts(existing, options, rebuilding)?;
     let model = acquire_model(models, existing, options)?;
     let descriptor = IndexDescriptor::single(model.info().clone(), fts);
     descriptor.validate()?;
@@ -579,29 +585,87 @@ fn acquire_index_models(
     })
 }
 
-/// Resolves the full-text analysis for this operation before any storage
-/// is opened, so invalid analyzers fail before downloads or inference.
-///
-/// An existing index keeps its persisted analysis: explicit `fts` updates
-/// are validated and require a rebuild (enforced by descriptor
-/// compatibility). A brand-new index starts from the global defaults,
-/// which use standard analysis unless `~/.zvec-grep/fts.json` says otherwise.
-fn resolve_index_fts(
+/// Rebuild decision and effective scan rules, validated before model
+/// acquisition: invalid globs must not trigger downloads or inference.
+fn resolve_index_scope(
+    root: &Path,
     existing: Option<&WorkspaceManifest>,
+    options: &mut IndexOptions,
+) -> Result<(bool, ScanRules), EngineError> {
+    let rebuilding = options.rebuild || existing.is_none_or(|manifest| !is_indexed(manifest));
+    let scan = resolve_scan(existing, options);
+    crate::file_selection::GlobMatcher::new(root, &scan.globs)?;
+    if options.reset_paths || options.scan != crate::api::index::options::ScanRulesUpdate::default()
+    {
+        // A changed selection can admit files outside a watcher's narrow change scope.
+        options.changes.clear();
+    }
+    Ok((rebuilding, scan))
+}
+
+/// Keeps a workspace setup notice on every coalesced progress snapshot.
+fn inject_setup_warning(options: &mut IndexOptions, warning: Option<&str>) {
+    if let Some(warning) = warning
+        && let Some(reporter) = options.on_progress.take()
+    {
+        let warning: std::sync::Arc<str> = std::sync::Arc::from(warning);
+        options.on_progress = Some(crate::api::index::progress::IndexProgressReporter::new(
+            move |mut progress| {
+                progress.setup_warning = Some(std::sync::Arc::clone(&warning));
+                reporter.report(progress);
+            },
+        ));
+    }
+}
+
+/// Resolves the effective analysis for this operation before any storage is
+/// opened, so invalid analyzers fail before downloads or inference.
+///
+/// An existing index keeps its saved analysis: explicit `fts` updates are
+/// validated and require a rebuild (enforced by descriptor compatibility).
+/// A brand-new workspace starts from the global defaults; a known workspace
+/// without an enabled index keeps the historical analysis. In code-dominant
+/// workspaces, builds prepend the identifier-splitting `code` filter unless
+/// the request opts out, and emit a one-time setup notice.
+async fn resolve_index_analysis(
+    scanner: &dyn WorkspaceScannerPort,
+    existing: Option<&WorkspaceManifest>,
+    scan: &ScanRules,
+    root: &Path,
     options: &IndexOptions,
     rebuilding: bool,
-) -> Result<FtsConfig, EngineError> {
+) -> Result<(FtsConfig, Option<String>), EngineError> {
     let previous = existing.and_then(|manifest| manifest.workspace.index.descriptor());
-    if let Some(previous) = previous {
-        let fts = options.fts.apply(&previous.fts)?;
-        if rebuilding || !options.fts.is_empty() {
-            crate::storage::validate_fts(&fts)?;
+    let base = match (existing, previous) {
+        (Some(_), Some(previous)) => previous.fts.clone(),
+        // A known workspace without an enabled index keeps the historical
+        // analysis; only a brand-new workspace starts from the global defaults.
+        (Some(_), None) => FtsConfig::jieba_lowercase(),
+        (None, _) => crate::config::fts_defaults()?,
+    };
+    let mut fts = options.fts.apply(&base)?;
+    // A refresh inherits the saved filters unless a list (or an already
+    // resolved preset) was supplied; only then may the automatic code filter
+    // apply. Watch refreshes never supply filters, so they keep saved analysis.
+    let resolve_filters = rebuilding || options.fts.specifies_filters();
+    let mut code_warning = None;
+    if resolve_filters
+        && options.auto_code_filter != Some(false)
+        && !fts.has_code_filter()
+        && workspace_is_code_dominant(scanner, root, scan, options.signal.clone()).await?
+    {
+        fts.prepend_code_filter();
+        if rebuilding {
+            code_warning = Some(format!(
+                "Code-dominant workspace detected. Automatically added 'code' to workspace FTS filters [{}]. Use --no-auto-code-filter to disable automatic insertion.",
+                fts.filters.join(", ")
+            ));
         }
-        return Ok(fts);
     }
-    let fts = options.fts.apply(&crate::config::fts_defaults()?)?;
-    crate::storage::validate_fts(&fts)?;
-    Ok(fts)
+    if rebuilding || !options.fts.is_empty() {
+        crate::storage::validate_fts(&fts)?;
+    }
+    Ok((fts, code_warning))
 }
 
 fn acquire_model(

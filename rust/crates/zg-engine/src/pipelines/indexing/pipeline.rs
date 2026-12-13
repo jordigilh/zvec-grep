@@ -143,6 +143,7 @@ pub(crate) async fn index_workspace(
             context,
             IndexProgress {
                 phase: IndexProgressPhase::Scanning,
+                setup_warning: None,
                 files_total: Some(files_total),
                 files_indexed: Some(succeeded),
                 files_failed: Some(passes[0].stats.files_failed),
@@ -174,6 +175,7 @@ pub(crate) async fn index_workspace(
         context,
         IndexProgress {
             phase: IndexProgressPhase::Indexing,
+            setup_warning: None,
             files_total: Some(final_pass.diff.pending_count()),
             files_indexed: Some(final_pass.stats.files_indexed + final_pass.stats.files_failed),
             files_failed: Some(final_pass.stats.files_failed),
@@ -193,6 +195,7 @@ pub(crate) async fn index_workspace(
             context,
             IndexProgress {
                 phase: IndexProgressPhase::Done,
+                setup_warning: None,
                 files_total: Some(final_pass.diff.pending_count()),
                 files_indexed: Some(final_pass.stats.files_indexed),
                 files_failed: Some(result.files_failed),
@@ -207,6 +210,7 @@ pub(crate) async fn index_workspace(
         context,
         IndexProgress {
             phase: IndexProgressPhase::Done,
+            setup_warning: None,
             files_total: Some(final_pass.diff.pending_count()),
             files_indexed: Some(final_pass.stats.files_indexed),
             files_failed: Some(0),
@@ -373,20 +377,7 @@ async fn run_index_pass(
     throw_if_cancelled(context.signal.as_ref())?;
     report(
         context,
-        IndexProgress {
-            phase: IndexProgressPhase::Scanning,
-            files_total: progress_base.map(|base| base.files_total),
-            files_indexed: progress_base.map(|base| base.files_succeeded),
-            files_failed: None,
-            detail: Some(if progress_base.is_some() {
-                "scanning retry candidates".to_owned()
-            } else if context.changes.is_empty() {
-                "scanning files".to_owned()
-            } else {
-                "scanning changed paths".to_owned()
-            }),
-            embedding: None,
-        },
+        scanning_progress(progress_base, context.changes.is_empty()),
     );
 
     let mut scope = if progress_base.is_some() {
@@ -434,6 +425,7 @@ async fn run_index_pass(
         context,
         IndexProgress {
             phase: IndexProgressPhase::Scanning,
+            setup_warning: None,
             files_total: Some(progress_base.map_or(diff.candidates.len(), |base| base.files_total)),
             files_indexed: Some(progress_base.map_or(0, |base| base.files_succeeded)),
             files_failed: None,
@@ -1814,6 +1806,7 @@ fn report_embedding_progress(
     if let Some(reporter) = reporter {
         reporter.report(IndexProgress {
             phase: IndexProgressPhase::Indexing,
+            setup_warning: None,
             files_total: None,
             files_indexed: None,
             files_failed: None,
@@ -1835,6 +1828,7 @@ fn report_indexing(
         context,
         IndexProgress {
             phase: IndexProgressPhase::Indexing,
+            setup_warning: None,
             files_total: Some(progress_base.map_or(diff.pending_count(), |base| base.files_total)),
             files_indexed: Some(
                 progress_base.map_or(0, |base| base.files_succeeded)
@@ -1911,6 +1905,82 @@ fn validate_context(context: &IndexingContext<'_>) -> Result<(), EngineError> {
 
 fn host_root(workspace: &Workspace) -> Result<RootSpec, EngineError> {
     ScanPolicy::root_spec(&workspace.root, &workspace.scan)
+}
+
+/// The opening scan snapshot, before file counts or setup decisions are known.
+fn scanning_progress(progress_base: Option<ProgressBase>, full_scan: bool) -> IndexProgress {
+    IndexProgress {
+        phase: IndexProgressPhase::Scanning,
+        setup_warning: None,
+        files_total: progress_base.map(|base| base.files_total),
+        files_indexed: progress_base.map(|base| base.files_succeeded),
+        files_failed: None,
+        detail: Some(if progress_base.is_some() {
+            "scanning retry candidates".to_owned()
+        } else if full_scan {
+            "scanning files".to_owned()
+        } else {
+            "scanning changed paths".to_owned()
+        }),
+        embedding: None,
+    }
+}
+
+/// Byte-weight cap used by the code-dominance estimate: each file contributes
+/// at most this many bytes, so a workspace is not dominated by a few huge files.
+const CODE_DOMINANCE_FILE_WEIGHT_CAP: u64 = 64 * 1024;
+/// Code must cover at least this share of classified code and document bytes.
+const CODE_DOMINANCE_THRESHOLD: u64 = 6;
+
+/// Estimates whether the workspace's indexable surface is code-dominant.
+///
+/// Discovery is metadata-only, so this never reads file contents. Each
+/// discovered file is classified from its path; a file contributes at most
+/// 64 KiB to its category. Categories other than code and document do not
+/// participate (assets carry no analysis signal).
+///
+/// # Errors
+/// Returns scanner or classification errors.
+pub(crate) async fn workspace_is_code_dominant(
+    scanner: &dyn WorkspaceScannerPort,
+    root: &Path,
+    scan: &crate::domain::ScanRules,
+    signal: Option<CancellationToken>,
+) -> Result<bool, EngineError> {
+    let control = task_control(signal);
+    let root_spec = ScanPolicy::root_spec(root, scan)?;
+    let snapshot = scanner
+        .discover(
+            &ScanRequest {
+                roots: vec![root_spec],
+                scope_paths: Vec::new(),
+            },
+            &control,
+        )
+        .await
+        .map_err(map_host_error)?;
+    let mut code_bytes = 0_u64;
+    let mut document_bytes = 0_u64;
+    for file in &snapshot.files {
+        let Ok(formats) = FileFormat::from_path(&root.join(&file.relative_path)) else {
+            continue;
+        };
+        let weight = file.size_bytes.min(CODE_DOMINANCE_FILE_WEIGHT_CAP);
+        let is_code = formats
+            .iter()
+            .any(|format| format.categories().contains(&FileCategory::Code));
+        let is_document = formats
+            .iter()
+            .any(|format| format.categories().contains(&FileCategory::Document));
+        if is_code {
+            code_bytes += weight;
+        } else if is_document {
+            document_bytes += weight;
+        }
+    }
+    let combined = code_bytes.saturating_add(document_bytes);
+    Ok(combined > 0
+        && code_bytes.saturating_mul(10) >= combined.saturating_mul(CODE_DOMINANCE_THRESHOLD))
 }
 
 async fn classify_files(
@@ -2297,6 +2367,7 @@ fn build_index_result(
         files_deleted: passes.iter().map(|pass| pass.diff.deleted.len()).sum(),
         files_unchanged: first.diff.unchanged,
         files_failed: final_pass.stats.files_failed,
+        warnings: Vec::new(),
         failed_files: final_pass
             .stats
             .failed_files

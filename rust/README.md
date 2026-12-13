@@ -166,6 +166,15 @@ history and prevents old callbacks from restarting its watcher. A later request
 can activate a new runtime without deleting the persisted index. Model runtimes
 remain shared at engine scope and follow their own lease lifetime.
 
+Full-text analysis is resolved per operation before storage opens. Existing
+indexes keep their saved analysis (explicit changes require `--rebuild`);
+brand-new workspaces start from the global `~/.zvec-grep/fts.json` defaults
+(initially standard + lowercase). First builds and rebuilds in code-dominant
+workspaces automatically prepend the identifier-splitting `code` filter, which
+indexes whole identifiers such as `getHTTP_response` alongside their camelCase
+and snake_case subwords; opt out with `--no-auto-code-filter`. Watch refreshes
+never re-run the detection and never change the saved analysis.
+
 The native engine supports indexing, indexed FTS and vector search, `zg --rg`,
 workspace discovery, `info`, and idempotent `drop_index`.
 

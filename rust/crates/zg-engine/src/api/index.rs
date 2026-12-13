@@ -79,6 +79,10 @@ pub mod options {
         /// existing index or applies to a brand-new workspace's defaults.
         #[serde(default, skip_serializing_if = "FtsConfigUpdate::is_empty")]
         pub fts: FtsConfigUpdate,
+        /// Prepend the code filter on code-dominant builds unless explicitly disabled.
+        /// Only the resulting filter list is persisted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub auto_code_filter: Option<bool>,
     }
 
     pub use crate::domain::{ContentKind, GlobRule, ScanRules};
@@ -374,6 +378,7 @@ pub mod progress {
             .prioritize_model_progress();
             let indexing = IndexProgress {
                 phase: IndexProgressPhase::Indexing,
+                setup_warning: None,
                 files_total: Some(10),
                 files_indexed: Some(0),
                 files_failed: Some(0),
@@ -460,6 +465,9 @@ pub mod progress {
     #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
     pub struct IndexProgress {
         pub phase: IndexProgressPhase,
+        /// A workspace setup notice retained across coalesced progress snapshots.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub setup_warning: Option<std::sync::Arc<str>>,
         pub files_total: Option<usize>,
         pub files_indexed: Option<usize>,
         pub files_failed: Option<usize>,
@@ -483,6 +491,10 @@ pub mod result {
         pub files_deleted: usize,
         pub files_unchanged: usize,
         pub files_failed: usize,
+        /// Non-fatal indexing notices, including automatic FTS defaults and
+        /// PDFs without searchable native text.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub warnings: Vec<String>,
         /// Files that could not be indexed; successful files remain published.
         #[serde(default)]
         pub failed_files: Vec<crate::api::info::result::FailedFile>,

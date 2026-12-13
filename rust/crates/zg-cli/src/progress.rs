@@ -359,6 +359,7 @@ mod tests {
             let reporter = display.reporter();
             let progress = IndexProgress {
                 phase: IndexProgressPhase::Scanning,
+                setup_warning: None,
                 files_total: Some(1),
                 files_indexed: None,
                 files_failed: None,
@@ -385,6 +386,7 @@ mod tests {
     fn formats_download_bytes_and_index_counts() {
         let mut progress = IndexProgress {
             phase: IndexProgressPhase::Indexing,
+            setup_warning: None,
             files_total: Some(8),
             files_indexed: Some(3),
             files_failed: Some(1),

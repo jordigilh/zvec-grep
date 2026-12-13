@@ -353,6 +353,7 @@ mod tests {
                 kind: RequestEventKind::IndexProgress {
                     progress: IndexProgress {
                         phase: IndexProgressPhase::Indexing,
+                        setup_warning: None,
                         files_total: Some(10),
                         files_indexed: Some(3),
                         files_failed: Some(1),
