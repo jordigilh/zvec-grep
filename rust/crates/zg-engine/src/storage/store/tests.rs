@@ -1,5 +1,6 @@
 use super::super::types::StoragePathFilter;
 use super::*;
+use crate::domain::FtsConfig;
 use crate::domain::SourcePath;
 use crate::domain::model::Metric;
 use crate::domain::{
@@ -386,6 +387,7 @@ fn stored_model_info_preserves_metadata_and_only_checks_index_fields() {
     IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
         storage_path: home.to_owned(),
         embeddings: vec![original.clone()],
+        fts: FtsConfig::default(),
     })
     .expect("create index")
     .close()
@@ -393,12 +395,19 @@ fn stored_model_info_preserves_metadata_and_only_checks_index_fields() {
     let descriptor = home.join("storage/schema.json");
     let persisted = fs::read(&descriptor).expect("read descriptor");
     let record: serde_json::Value = serde_json::from_slice(&persisted).expect("descriptor JSON");
-    assert_eq!(record, serde_json::json!({"embeddings": [original]}));
+    assert_eq!(
+        record,
+        serde_json::json!({
+            "embeddings": [original],
+            "fts": {"tokenizer": "standard", "filters": ["lowercase"], "extraParams": {}}
+        })
+    );
     assert_eq!(
         read_json::<SchemaRecord>(&descriptor)
             .expect("read model info")
-            .embeddings()
-            .expect("valid model info"),
+            .validate()
+            .expect("valid model info")
+            .embeddings,
         vec![original.clone()]
     );
 
@@ -409,6 +418,7 @@ fn stored_model_info_preserves_metadata_and_only_checks_index_fields() {
     IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
         storage_path: home.to_owned(),
         embeddings: vec![current.clone()],
+        fts: FtsConfig::default(),
     })
     .expect("runtime metadata changes do not invalidate an index")
     .close()
@@ -419,6 +429,7 @@ fn stored_model_info_preserves_metadata_and_only_checks_index_fields() {
     let error = IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
         storage_path: home.to_owned(),
         embeddings: vec![invalid],
+        fts: FtsConfig::default(),
     })
     .err()
     .expect("reopening must validate incoming metadata too");
@@ -446,6 +457,7 @@ fn stored_model_info_preserves_metadata_and_only_checks_index_fields() {
         let error = IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
             storage_path: home.to_owned(),
             embeddings: vec![changed],
+            fts: FtsConfig::default(),
         })
         .err()
         .expect("index fields must match");
@@ -463,8 +475,8 @@ fn rejects_corrupt_embedding_limits_before_opening_native_storage() {
     let path = directory.path().join("storage");
     fs::create_dir(&path).expect("storage directory");
     for field in ["maxBatchSize", "maxInputTokens", "maxImageBytes"] {
-        let mut record =
-            serde_json::to_value(SchemaRecord::new(&[schema()])).expect("descriptor JSON");
+        let mut record = serde_json::to_value(SchemaRecord::new(&[schema()], FtsConfig::default()))
+            .expect("descriptor JSON");
         record["embeddings"][0][field] = serde_json::json!(0);
         fs::write(
             path.join("schema.json"),
@@ -478,6 +490,7 @@ fn rejects_corrupt_embedding_limits_before_opening_native_storage() {
             WorkspaceIndexStorageOptions::ReadWrite {
                 storage_path: directory.path().to_owned(),
                 embeddings: vec![schema()],
+                fts: FtsConfig::default(),
             },
         ] {
             let error = IndexStore::open(options).err().expect("corrupt metadata");
@@ -522,6 +535,7 @@ fn rejects_existing_collections_without_schema_before_opening_them() {
             WorkspaceIndexStorageOptions::ReadWrite {
                 storage_path: directory.path().to_owned(),
                 embeddings: vec![schema()],
+                fts: FtsConfig::default(),
             },
         ] {
             let error = IndexStore::open(options)
@@ -548,9 +562,45 @@ fn open(path: &Path, read_only: bool) -> IndexStore {
         WorkspaceIndexStorageOptions::ReadWrite {
             storage_path: path.to_owned(),
             embeddings: vec![schema()],
+            fts: FtsConfig::default(),
         }
     };
     IndexStore::open(options).expect("open real zvec storage")
+}
+
+/// Storage written before FTS settings were persisted has no `fts` in its
+/// schema; it reads and continues to write with the historical Jieba
+/// analysis, and any analyzer change is rejected without touching the file.
+#[test]
+fn legacy_storage_uses_historical_fts_and_rejects_analyzer_changes() {
+    let root = tempfile::tempdir().expect("storage");
+    let open_writer = |fts| {
+        IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
+            storage_path: root.path().to_owned(),
+            embeddings: vec![schema()],
+            fts,
+        })
+    };
+    let historical = FtsConfig::jieba_lowercase();
+    open_writer(historical.clone())
+        .expect("create Jieba index")
+        .close()
+        .expect("close");
+    let path = root.path().join("storage/schema.json");
+    let mut record: serde_json::Value = read_json(&path).expect("schema");
+    record.as_object_mut().expect("object").remove("fts");
+    let legacy = serde_json::to_vec(&record).expect("legacy schema");
+    fs::write(&path, &legacy).expect("historical metadata");
+    open(root.path(), true).close().expect("legacy reader");
+    open_writer(historical)
+        .expect("legacy writer")
+        .close()
+        .expect("close");
+    let error = open_writer(FtsConfig::default())
+        .err()
+        .expect("incompatible writer");
+    assert!(error.message().contains("FTS configuration changed"));
+    assert_eq!(fs::read(path).expect("unchanged schema"), legacy);
 }
 
 fn fixture(
@@ -923,6 +973,7 @@ fn rejects_invalid_writes_without_poisoning_storage() {
         IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
             storage_path: home.to_owned(),
             embeddings: vec![incompatible],
+            fts: FtsConfig::default(),
         })
         .is_err()
     );
@@ -1192,6 +1243,7 @@ fn open_multi_model(path: &Path) -> IndexStore {
     IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
         storage_path: path.to_owned(),
         embeddings: multi_model_schema(),
+        fts: FtsConfig::default(),
     })
     .expect("multi-model storage")
 }
@@ -1329,6 +1381,7 @@ fn model_set_changes_require_rebuild_and_order_does_not() {
     IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
         storage_path: home.path().to_owned(),
         embeddings: reversed,
+        fts: FtsConfig::default(),
     })
     .expect("same models in different order")
     .close()
@@ -1338,6 +1391,7 @@ fn model_set_changes_require_rebuild_and_order_does_not() {
             IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
                 storage_path: home.path().to_owned(),
                 embeddings,
+                fts: FtsConfig::default(),
             })
             .is_err()
         );

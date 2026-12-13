@@ -304,6 +304,7 @@ mod tests {
                 fts: Some(zg_engine::api::info::result::WorkspaceIndexFts {
                     tokenizer: "jieba".into(),
                     filters: vec!["lowercase".into()],
+                    extra_params: serde_json::Map::new(),
                 }),
                 index_version: Some(2),
 

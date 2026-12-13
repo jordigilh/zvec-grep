@@ -338,7 +338,7 @@ mod tests {
     use tempfile::tempdir;
 
     use crate::domain::{
-        IndexDescriptor, IndexState, Workspace,
+        FtsConfig, IndexDescriptor, IndexState, Workspace,
         model::{EmbeddingModelInfo, Metric, ModelConfig},
     };
     use crate::workspace::manifest::read_workspace_manifest;
@@ -355,18 +355,21 @@ mod tests {
                 name: "workspace".to_owned(),
                 root: root.to_path_buf(),
                 scan: crate::domain::ScanRules::default(),
-                index: IndexState::Enabled(IndexDescriptor::single(EmbeddingModelInfo {
-                    model: crate::domain::model::ModelInfo {
-                        provider: "local".into(),
-                        name: "example".into(),
-                        endpoint: None,
+                index: IndexState::Enabled(IndexDescriptor::single(
+                    EmbeddingModelInfo {
+                        model: crate::domain::model::ModelInfo {
+                            provider: "local".into(),
+                            name: "example".into(),
+                            endpoint: None,
+                        },
+                        dimension: 8,
+                        metric: Metric::Cosine,
+                        max_batch_size: 32,
+                        max_input_tokens: None,
+                        max_image_bytes: None,
                     },
-                    dimension: 8,
-                    metric: Metric::Cosine,
-                    max_batch_size: 32,
-                    max_input_tokens: None,
-                    max_image_bytes: None,
-                })),
+                    FtsConfig::default(),
+                )),
                 created_epoch_ms: 1,
                 updated_epoch_ms: 2,
             },

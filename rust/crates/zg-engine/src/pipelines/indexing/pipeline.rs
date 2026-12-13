@@ -3054,6 +3054,7 @@ mod tests {
                     max_input_tokens: Some(64),
                     max_image_bytes: None,
                 },
+                crate::domain::FtsConfig::default(),
             )),
             created_epoch_ms: 1,
             updated_epoch_ms: 1,
@@ -3438,7 +3439,7 @@ mod tests {
         for multiple in [true, false] {
             let mut workspace = workspace(directory.path());
             workspace.index = crate::domain::IndexState::Enabled(IndexDescriptor {
-                fts: crate::domain::FTS_CONFIG,
+                fts: crate::domain::FtsConfig::jieba_lowercase(),
                 embeddings: if multiple {
                     vec![first.info.clone(), second.info.clone()]
                 } else {

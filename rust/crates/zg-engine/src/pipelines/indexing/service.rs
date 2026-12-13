@@ -19,7 +19,7 @@ use crate::{
         },
     },
     domain::{
-        IndexDescriptor, IndexState, Workspace,
+        FtsConfig, IndexDescriptor, IndexState, Workspace,
         model::{Device, ModelConfig},
     },
     models::{
@@ -218,7 +218,7 @@ impl WorkspaceIndexService {
         let IndexModels {
             runtimes: acquired,
             descriptor,
-        } = acquire_index_models(models, existing.as_ref(), &options)?;
+        } = acquire_index_models(models, existing.as_ref(), &options, rebuilding)?;
         if !rebuilding
             && let Some(previous) = existing
                 .as_ref()
@@ -267,6 +267,11 @@ impl WorkspaceIndexService {
         let storage = IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
             storage_path: manifest.storage_home(),
             embeddings: models.iter().map(|model| model.info().clone()).collect(),
+            fts: manifest
+                .workspace
+                .index
+                .descriptor()
+                .map_or_else(FtsConfig::jieba_lowercase, |index| index.fts.clone()),
         })?;
         let writer = self.writers.register(
             crate::pipelines::indexed_search::writer::WriterSession::new(
@@ -562,14 +567,41 @@ fn acquire_index_models(
     models: &ModelRuntimeManager,
     existing: Option<&WorkspaceManifest>,
     options: &IndexOptions,
+    rebuilding: bool,
 ) -> Result<IndexModels, EngineError> {
+    let fts = resolve_index_fts(existing, options, rebuilding)?;
     let model = acquire_model(models, existing, options)?;
-    let descriptor = IndexDescriptor::single(model.info().clone());
+    let descriptor = IndexDescriptor::single(model.info().clone(), fts);
     descriptor.validate()?;
     Ok(IndexModels {
         runtimes: vec![model],
         descriptor,
     })
+}
+
+/// Resolves the full-text analysis for this operation before any storage
+/// is opened, so invalid analyzers fail before downloads or inference.
+///
+/// An existing index keeps its persisted analysis: explicit `fts` updates
+/// are validated and require a rebuild (enforced by descriptor
+/// compatibility). A brand-new index starts from the global defaults,
+/// which use standard analysis unless `~/.zvec-grep/fts.json` says otherwise.
+fn resolve_index_fts(
+    existing: Option<&WorkspaceManifest>,
+    options: &IndexOptions,
+    rebuilding: bool,
+) -> Result<FtsConfig, EngineError> {
+    let previous = existing.and_then(|manifest| manifest.workspace.index.descriptor());
+    if let Some(previous) = previous {
+        let fts = options.fts.apply(&previous.fts)?;
+        if rebuilding || !options.fts.is_empty() {
+            crate::storage::validate_fts(&fts)?;
+        }
+        return Ok(fts);
+    }
+    let fts = options.fts.apply(&crate::config::fts_defaults()?)?;
+    crate::storage::validate_fts(&fts)?;
+    Ok(fts)
 }
 
 fn acquire_model(

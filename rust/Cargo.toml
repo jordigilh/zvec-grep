@@ -59,7 +59,7 @@ zvec-rust = "=0.9.0"
 zvec-rust-build = "=0.9.0"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

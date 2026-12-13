@@ -3,6 +3,8 @@
 pub use options::IndexOptions;
 pub use result::IndexResult;
 
+pub use crate::domain::{FtsConfig, FtsConfigUpdate};
+
 /// Input types for [`crate::ZvecGrep::index`].
 pub mod options {
     use std::path::PathBuf;
@@ -11,6 +13,8 @@ pub mod options {
     use tokio_util::sync::CancellationToken;
 
     use super::progress::IndexProgressReporter;
+    use crate::domain::FtsConfigUpdate;
+
     #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
     #[serde(deny_unknown_fields)]
     #[allow(clippy::struct_excessive_bools)]
@@ -68,6 +72,13 @@ pub mod options {
         /// serialized across the daemon protocol.
         #[serde(skip)]
         pub signal: Option<CancellationToken>,
+        /// Explicit full-text analysis overrides for this operation.
+        ///
+        /// Omitted fields inherit the workspace's persisted analysis; an empty
+        /// update means "no change". A non-empty update requires a rebuild of an
+        /// existing index or applies to a brand-new workspace's defaults.
+        #[serde(default, skip_serializing_if = "FtsConfigUpdate::is_empty")]
+        pub fts: FtsConfigUpdate,
     }
 
     pub use crate::domain::{ContentKind, GlobRule, ScanRules};

@@ -679,7 +679,7 @@ mod tests {
     use super::*;
     use crate::{
         api::index::{IndexOptions, options::EmbeddingModelSpec},
-        domain::model::Device,
+        domain::{FtsConfig, model::Device},
     };
 
     fn isolated_authorization_root(test_name: &str) -> Option<PathBuf> {
@@ -1081,18 +1081,21 @@ mod tests {
                 name: "workspace".to_owned(),
                 root: directory.path().to_path_buf(),
                 scan: crate::domain::ScanRules::default(),
-                index: IndexState::Enabled(IndexDescriptor::single(EmbeddingModelInfo {
-                    model: crate::domain::model::ModelInfo {
-                        provider: "qwen".into(),
-                        name: "text-embedding-v4".into(),
-                        endpoint: None,
+                index: IndexState::Enabled(IndexDescriptor::single(
+                    EmbeddingModelInfo {
+                        model: crate::domain::model::ModelInfo {
+                            provider: "qwen".into(),
+                            name: "text-embedding-v4".into(),
+                            endpoint: None,
+                        },
+                        dimension: 1024,
+                        metric: Metric::Cosine,
+                        max_batch_size: 32,
+                        max_input_tokens: None,
+                        max_image_bytes: None,
                     },
-                    dimension: 1024,
-                    metric: Metric::Cosine,
-                    max_batch_size: 32,
-                    max_input_tokens: None,
-                    max_image_bytes: None,
-                })),
+                    FtsConfig::default(),
+                )),
                 created_epoch_ms: 1,
                 updated_epoch_ms: 1,
             },

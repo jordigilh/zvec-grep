@@ -35,7 +35,7 @@ fn model() -> EmbeddingModelInfo {
 
 fn metadata_store(path: &Path) -> Fragments {
     super::super::zvec::initialize().expect("initialize zvec");
-    Fragments::open(path, &[model()], false).expect("fragment storage")
+    Fragments::open(path, &[model()], &FtsConfig::default(), false).expect("fragment storage")
 }
 
 const DIRECTORY_LOOKUP: fn(&SourcePath) -> EngineResult<Option<DirectoryId>> =
@@ -469,7 +469,7 @@ fn assert_filter_file_ids(store: &Fragments, path: &StoragePathFilter, expected:
 }
 
 fn reopen_filter_store(path: &Path) -> Fragments {
-    Fragments::open(path, &[model()], true).expect("reopen fragments")
+    Fragments::open(path, &[model()], &FtsConfig::default(), true).expect("reopen fragments")
 }
 
 #[test]
@@ -604,7 +604,8 @@ fn fragment_ownership_is_checked_across_model_collections() {
     let home = tempfile::tempdir().expect("storage");
     let mut other = model();
     other.model.name = "other".into();
-    let store = Fragments::open(home.path(), &[model(), other], false).expect("two models");
+    let store = Fragments::open(home.path(), &[model(), other], &FtsConfig::default(), false)
+        .expect("two models");
     let (source, entities, entries) = metadata_fragments(u32::MAX, "owner");
     write_fixture(&store, &source, &entities, &entries);
     store
@@ -712,6 +713,97 @@ fn fp32_storage_rejects_fp16_queries() {
         panic!("binary16 bytes must not match an fp32 field");
     };
     assert!(!error.message.is_empty(), "zvec reports a reason");
+}
+
+#[test]
+fn fts_language_presets_work_with_the_native_analyzer_and_stem_english_by_default() {
+    super::super::zvec::initialize().expect("initialize zvec");
+    for preset in crate::config::fts_languages::builtins().into_values() {
+        let root = tempfile::tempdir().expect("storage");
+        let store = Fragments::open(root.path(), &[model()], &preset.config, false)
+            .unwrap_or_else(|error| panic!("{}: {error}", preset.name));
+        let (file, entities, mut entries) = metadata_fragments(1, "fixture");
+        entries.truncate(1);
+        entries[0].fts_text = "running".into();
+        write_fixture(&store, &file, &entities, &entries);
+        store.flush().expect("flush");
+        drop(store);
+        let reopened = Fragments::open(root.path(), &[model()], &preset.config, true)
+            .unwrap_or_else(|error| panic!("reopen {}: {error}", preset.name));
+        let query = if preset.name == "en" {
+            "runs"
+        } else {
+            "running"
+        };
+        assert_eq!(
+            reopened.search_fts(query, 10, None).expect("query").len(),
+            1,
+            "{}",
+            preset.name
+        );
+    }
+}
+
+#[test]
+fn configured_fts_analysis_controls_real_queries_and_survives_reopening() {
+    super::super::zvec::initialize().expect("initialize zvec");
+    let cases = [
+        (
+            "standard",
+            vec!["lowercase"],
+            serde_json::json!({}),
+            vec!["De ideeën van het team", "De patiënt wacht", "Gewone tekst"],
+            vec![("ideeën", 1), ("patiënt", 1), ("xyzzy plugh", 0)],
+        ),
+        (
+            "standard",
+            vec!["lowercase", "stemmer"],
+            serde_json::json!({"stemmer_lang": "russian"}),
+            vec![
+                "архитектурное требование",
+                "архитектурных требований",
+                "unrelated text",
+            ],
+            vec![("требование", 2), ("требований", 2), ("xyzzy plugh", 0)],
+        ),
+        (
+            "whitespace",
+            vec![],
+            serde_json::json!({}),
+            vec!["UpperCase", "lowercase"],
+            vec![("UpperCase", 1), ("uppercase", 0)],
+        ),
+    ];
+    for (tokenizer, filters, parameters, texts, queries) in cases {
+        let root = tempfile::tempdir().expect("storage");
+        let config = FtsConfig {
+            tokenizer: tokenizer.into(),
+            filters: filters.into_iter().map(str::to_owned).collect(),
+            extra_params: parameters.as_object().expect("parameters").clone(),
+        };
+        let store =
+            Fragments::open(root.path(), &[model()], &config, false).expect("custom analyzer");
+        for (index, text) in texts.into_iter().enumerate() {
+            let (file, entities, mut entries) =
+                metadata_fragments(u32::try_from(index + 1).expect("file id"), "fixture");
+            entries.truncate(1);
+            entries[0].fts_text = text.into();
+            write_fixture(&store, &file, &entities, &entries);
+        }
+        store.flush().expect("flush");
+        drop(store);
+        let reopened = Fragments::open(root.path(), &[model()], &config, true).expect("reopen");
+        for (query, expected) in queries {
+            assert_eq!(
+                reopened
+                    .search_fts(query, 10, None)
+                    .expect("FTS query")
+                    .len(),
+                expected,
+                "{tokenizer}: {query}"
+            );
+        }
+    }
 }
 
 #[test]

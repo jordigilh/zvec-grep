@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     EngineError, EngineResult,
-    domain::{Entity, FileId, FileIndexStatus, FileRecord},
+    domain::{Entity, FileId, FileIndexStatus, FileRecord, FtsConfig},
     utils::{atomic_write as write_record, sync_directory},
 };
 
@@ -57,22 +57,27 @@ pub(crate) struct IndexStore {
 #[serde(deny_unknown_fields)]
 struct SchemaRecord {
     embeddings: Vec<EmbeddingModelInfo>,
+    // Storage written before FTS settings were persisted uses the historical analysis.
+    #[serde(default = "FtsConfig::jieba_lowercase")]
+    fts: FtsConfig,
 }
 
 impl SchemaRecord {
-    fn new(embeddings: &[EmbeddingModelInfo]) -> Self {
+    fn new(embeddings: &[EmbeddingModelInfo], fts: FtsConfig) -> Self {
         Self {
             embeddings: embeddings.to_vec(),
+            fts,
         }
     }
 
-    fn embeddings(self) -> EngineResult<Vec<EmbeddingModelInfo>> {
+    fn validate(self) -> EngineResult<Self> {
         validate_models(&self.embeddings).map_err(|error| {
             EngineError::storage_failure(format!(
                 "invalid stored embedding model information: {error}"
             ))
         })?;
-        Ok(self.embeddings)
+        self.fts.validate()?;
+        Ok(self)
     }
 }
 
@@ -101,8 +106,12 @@ fn validate_models(embeddings: &[EmbeddingModelInfo]) -> EngineResult<()> {
 
 impl IndexStore {
     pub(crate) fn open(options: WorkspaceIndexStorageOptions) -> EngineResult<Self> {
-        if let WorkspaceIndexStorageOptions::ReadWrite { embeddings, .. } = &options {
+        if let WorkspaceIndexStorageOptions::ReadWrite {
+            embeddings, fts, ..
+        } = &options
+        {
             validate_models(embeddings)?;
+            fts.validate()?;
         }
         initialize()?;
         let home = options.storage_path();
@@ -145,11 +154,11 @@ impl IndexStore {
                 "workspace storage is already open",
             ));
         }
-        let (lock, schema) = prepare_storage(&home, &path, options)?;
+        let (lock, record) = prepare_storage(&home, &path, options)?;
         let files = Files::open(&path, read_only)?;
         let directories = Directories::open(&path, read_only)?;
         let entities = Entities::open(&path, read_only)?;
-        let fragments = Fragments::open(&path, &schema, read_only)?;
+        let fragments = Fragments::open(&path, &record.embeddings, &record.fts, read_only)?;
         if !read_only {
             directories.load()?;
         }
@@ -169,7 +178,7 @@ impl IndexStore {
                 fragments,
                 closed: false,
             }),
-            schema,
+            schema: record.embeddings,
             read_only,
             _lock: lock,
         });
@@ -518,27 +527,32 @@ fn validate_vector(vector: &[f32], schema: &EmbeddingModelInfo) -> EngineResult<
     Ok(())
 }
 
-fn load_schema(
-    path: &Path,
-    options: WorkspaceIndexStorageOptions,
-) -> EngineResult<Vec<EmbeddingModelInfo>> {
+fn load_schema(path: &Path, options: WorkspaceIndexStorageOptions) -> EngineResult<SchemaRecord> {
     let descriptor = path.join("schema.json");
     if descriptor.exists() {
-        let schema = read_json::<SchemaRecord>(&descriptor)?.embeddings()?;
-        if let WorkspaceIndexStorageOptions::ReadWrite { embeddings, .. } = &options {
-            if schema.len() != embeddings.len() {
+        let schema = read_json::<SchemaRecord>(&descriptor)?.validate()?;
+        if let WorkspaceIndexStorageOptions::ReadWrite {
+            embeddings: expected,
+            fts,
+            ..
+        } = &options
+        {
+            let stored = schema.embeddings.clone();
+            if stored.len() != expected.len() {
                 return Err(EngineError::invalid_argument(
                     "embedding model set changed; rebuild the index",
                 ));
             }
-            for stored in &schema {
-                let current =
-                    model_schema(embeddings, &stored.model.reference()).map_err(|_| {
-                        EngineError::invalid_argument(
-                            "embedding model set changed; rebuild the index",
-                        )
-                    })?;
-                stored.ensure_index_compatible(current)?;
+            for model in &stored {
+                let current = model_schema(expected, &model.model.reference()).map_err(|_| {
+                    EngineError::invalid_argument("embedding model set changed; rebuild the index")
+                })?;
+                model.ensure_index_compatible(current)?;
+            }
+            if &schema.fts != fts {
+                return Err(EngineError::invalid_argument(
+                    "FTS configuration changed; rebuild the index",
+                ));
             }
         }
         return Ok(schema);
@@ -554,17 +568,22 @@ fn load_schema(
             "existing workspace storage is missing its schema; rebuild the index",
         ));
     }
-    let WorkspaceIndexStorageOptions::ReadWrite { embeddings, .. } = options else {
+    let WorkspaceIndexStorageOptions::ReadWrite {
+        embeddings, fts, ..
+    } = options
+    else {
         return Err(EngineError::not_found(
             "workspace storage schema does not exist",
         ));
     };
     validate_models(&embeddings)?;
+    fts.validate()?;
+    let record = SchemaRecord::new(&embeddings, fts);
     write_record(
         &descriptor,
-        &serde_json::to_vec(&SchemaRecord::new(&embeddings)).map_err(|error| json_error(&error))?,
+        &serde_json::to_vec(&record).map_err(|error| json_error(&error))?,
     )?;
-    Ok(embeddings)
+    Ok(record)
 }
 
 fn registry() -> EngineResult<MutexGuard<'static, HashMap<PathBuf, Weak<SharedStore>>>> {
@@ -587,7 +606,7 @@ fn prepare_storage(
     home: &Path,
     path: &Path,
     options: WorkspaceIndexStorageOptions,
-) -> EngineResult<(File, Vec<EmbeddingModelInfo>)> {
+) -> EngineResult<(File, SchemaRecord)> {
     let lock = acquire_storage_lock(home, options.is_read_only())?;
     if !options.is_read_only() {
         let mut builder = DirBuilder::new();

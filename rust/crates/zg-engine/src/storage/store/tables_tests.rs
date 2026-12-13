@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::FtsConfig;
 use crate::domain::model::Metric;
 use crate::domain::{
     ByteRange, CodeMetadata, Content, EntityFragment, EntityId, EntityMetadata, FileSnapshot,
@@ -30,6 +31,7 @@ fn metadata_store(path: &Path) -> IndexStore {
     IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
         storage_path: path.to_owned(),
         embeddings: vec![model()],
+        fts: FtsConfig::default(),
     })
     .expect("metadata storage")
 }
@@ -383,6 +385,7 @@ fn entity_content_is_canonical_and_fragments_have_one_model() {
     let store = IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
         storage_path: home.path().to_owned(),
         embeddings: vec![text, other],
+        fts: FtsConfig::default(),
     })
     .expect("two models");
     let (source, entities, mut entries) = metadata_fragments(0, "owner");
@@ -456,6 +459,7 @@ fn fragment_ids_cannot_be_reused_by_another_file_in_a_different_model_table() {
     let store = IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
         storage_path: home.path().to_owned(),
         embeddings: vec![first, second],
+        fts: FtsConfig::default(),
     })
     .expect("two models");
     let (source, entities, entries) = metadata_fragments(0, "owner");

@@ -6,8 +6,8 @@ use std::{
 };
 
 use crate::domain::{
-    Entity, EntityFragment, EntityId, FileId, FileRecord, FragmentId, SourcePath, SymbolType,
-    model::EmbeddingModelInfo,
+    Entity, EntityFragment, EntityId, FileId, FileRecord, FragmentId, FtsConfig, SourcePath,
+    SymbolType, model::EmbeddingModelInfo,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -18,6 +18,7 @@ pub(crate) enum WorkspaceIndexStorageOptions {
     ReadWrite {
         storage_path: PathBuf,
         embeddings: Vec<EmbeddingModelInfo>,
+        fts: FtsConfig,
     },
 }
 
