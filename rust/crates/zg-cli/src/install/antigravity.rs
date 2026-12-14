@@ -147,7 +147,7 @@ fn update_files(
     if next == source {
         return write_config();
     }
-    atomic_write(&path, &next)?;
+    private_atomic_write(&path, &next)?;
     inject_test_user_edit(&path)?;
     if let Err(err) = write_config() {
         // Roll back only while the file is still the exact write this install
@@ -495,10 +495,13 @@ fn prepare_restored_file_via(
 /// private from creation:
 /// on Unix the scratch is opened with mode 0o600, and umask can only narrow
 /// it, so a sibling holding the user's pre-install content is never
-/// group- or other-readable before the parity permission copy runs. The
-/// scratch's kill-window survivor class and uuid naming match
-/// [`atomic_write`](super::atomic_write)'s
-/// (install.rs) — that shared helper and its consumers stay untouched.
+/// group- or other-readable before the parity permission copy runs.
+/// A best-effort permission copy from the target runs before publication
+/// (deliberately weaker than `atomic_write`'s hard `?` — the content is
+/// already safely private at 0600, so a mode-copy failure must not abort
+/// the write). The scratch's kill-window survivor class and uuid naming
+/// match [`atomic_write`](super::atomic_write)'s (install.rs) — that
+/// shared helper and its consumers stay untouched.
 fn private_atomic_write(path: &Path, content: &str) -> Result<(), InstallError> {
     use std::io::Write as _;
     let target = resolve_atomic_target(path, &mut HashSet::new())?;
@@ -522,6 +525,12 @@ fn private_atomic_write(path: &Path, content: &str) -> Result<(), InstallError> 
         let mut file = options.open(&temporary)?;
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
+        // Best-effort permission parity before publication: the content is
+        // already safely private (0600), so a copy failure must not abort
+        // the write. Deliberately weaker than `atomic_write`'s hard `?`.
+        if let Ok(metadata) = fs::metadata(&target) {
+            let _ = fs::set_permissions(&temporary, metadata.permissions());
+        }
         fs::rename(&temporary, &target)
     })();
     if result.is_err() {
