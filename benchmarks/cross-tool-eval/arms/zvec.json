@@ -3,7 +3,7 @@
   "arm": "zvec-grep",
   "description": "zvec-grep idiom expressions per fixture (combined)",
   "zg_sha256": "6fb9ec1ff2d4461ed74001e26a63011cd52b0c4fd7cc5ea825b89ba00937cd8d",
-  "zg_commit": "970cea39 (feat/64-java-syntax-codegraph; Java syntax codegraph with late-bound hardening, PR #131)",
+  "zg_commit": "f9cde504 (sync/mcp-native-arrays; Wave B port of upstream #509: require native arrays and preserve glob rule order \u2014 breaking MCP input schemas: list fields are native string arrays, globs are a single ordered rule array, insensitiveGlobs removed with per-rule caseInsensitive migration hint, boundary validation before deserialization, mcp_list_contract test, PR #150)",
   "zg_sha256_platform": "macos-arm64",
   "zg_pin_policy": "zg_sha256 is the reference-platform (macos-arm64) build sha, verified fail-closed when collecting on that platform. On other platforms (CI builds zg from source) the sha check is replaced by the source pin, enforced by collect_zvec.py: the pinned zg_commit must exist in the repository and the repository's rust/ working tree must match that commit (a PR that changes rust/ must regenerate the out/ artifacts and re-pin zg_commit in the same reviewed change). Build shas are not byte-reproducible across environments and are excluded from the drift comparison; the pin checks are the enforcement points.",
   "fixtures": {
