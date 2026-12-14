@@ -345,11 +345,16 @@ A longer TTL keeps abandoned sessions in the cap longer. Under launchd,
 `kickstart -k` reuses the loaded job definition; reload the job with
 `launchctl bootout` followed by `launchctl bootstrap` after editing a plist.
 
-Search and index accept `globs` and `insensitiveGlobs` as a string or list;
-case-insensitive string rules follow case-sensitive string rules. Index string
-parameters update only the supplied case category. Typed glob lists and CLI glob
-arguments replace the complete ordered list. `fileTypes` and
-`excludedFileTypes` use the embedded ripgrep catalog, including `h`, `cpp`, `ts`
+Search and index accept `globs` as a native array of strings or rule
+objects (`[{"pattern":"*.rs","caseInsensitive":true}]`); `insensitiveGlobs`
+is replaced by per-rule `caseInsensitive`. All list parameters
+(`queries`, `fts`, `vector`, `fileTypes`, `excludedFileTypes`,
+`formats`, `excludedFormats`, `categories`, `excludedCategories`,
+`ignoreFiles`) accept only native string arrays; scalar strings and
+JSON-encoded list strings are rejected with an actionable example. Index
+`globs` replaces the complete ordered list; `[]` clears it; omission
+preserves it. `fileTypes` and `excludedFileTypes` use the embedded
+ripgrep catalog, including `h`, `cpp`, `ts`
 and `py`, independently of extractor `formats`. Index also accepts `follow`.
 Search never changes persisted scan policy: `hidden`, `noIgnore`, `ignoreFiles`,
 `maxDepth`, `maxFileSizeBytes` and `follow` belong on index requests. Node's

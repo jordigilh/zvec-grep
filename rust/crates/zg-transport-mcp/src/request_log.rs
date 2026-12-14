@@ -58,8 +58,8 @@ pub trait RequestRecorder: Send + Sync {
 }
 
 /// Argument fields that carry a call's primary intent, in priority order.
-/// The query-list fields (`queries`, `fts`, `vector`) accept a single string
-/// or an array; arrays are joined with ` | ` so the record stays a string.
+/// The query-list fields (`queries`, `fts`, `vector`) are native string
+/// arrays; arrays are joined with ` | ` so the record stays a string.
 const PRIMARY_ARG_FIELDS: &[&str] = &[
     "query", "queries", "fts", "vector", "function", "command", "source", "target",
 ];

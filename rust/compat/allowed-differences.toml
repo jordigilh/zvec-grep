@@ -40,8 +40,14 @@ removal_condition = "Node.js 为这些 indexed-search 参数提供实际语义�
 [[difference]]
 id = "mcp-typed-filter-and-index-extensions"
 owner = "MCP/engine"
-reason = "保留 typed glob、formats/excludedFormats/categories/excludedCategories、enum 符号、索引 name/nestedGit、maxDepth/maxFileSizeBytes 的 null 清除以及额外诊断。它们分别保留顺序混合大小写规则、引擎格式分类、枚举检索、工作区命名、嵌套仓库控制和配置清除能力；均为可选扩展，不代替 Node 的 fileTypes、follow、scan_diagnostics 和 status 字段。status 的 glob_rules 保留完整混合规则顺序。验证：MCP schema/mapping 测试、file_selection 和 job_scheduler 测试。"
+reason = "保留 typed glob（单一有序规则数组，caseInsensitive 每规则设置）、formats/excludedFormats/categories/excludedCategories（原生字符串数组）、枚举符号、索引 name/nestedGit、maxDepth/maxFileSizeBytes 的 null 清除以及额外诊断。列表参数不接受字符串标量或 JSON 编码的列表字符串，错误消息附带可操作的示例。status 的 glob_rules 保留完整混合规则顺序。验证：MCP schema/mapping 测试、file_selection 和 job_scheduler 测试。"
 removal_condition = "Node.js 提供同等能力或这些扩展不再有客户端时，按字段评估统一；不能删除引擎能力来简化协议。"
+
+[[difference]]
+id = "mcp-list-arguments"
+owner = "MCP/engine"
+reason = "所有 search 和 index 列表参数（queries/fts/vector/fileTypes/excludedFileTypes/formats/excludedFormats/categories/excludedCategories/globs/ignoreFiles）只接受原生字符串数组，不接受字符串标量或 JSON 编码的列表字符串。insensitiveGlobs 已删除，用 globs 中每条规则的 caseInsensitive 替代。Node.js 的 schemas.ts 仍声明 string-tolerant 的 boundedStringList 和 insensitiveGlobs；Rust CLI 已发送数组所以仅 raw JSON-RPC 客户端受影响。边界验证在反序列化之前运行，对所有形状给出相同的可操作错误。"
+removal_condition = "Node.js MCP schema 对齐后重新对照；在冻结期间不得编辑 src/。"
 
 [[difference]]
 id = "mcp-strict-input-validation"
