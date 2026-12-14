@@ -340,6 +340,114 @@ fn antigravity_rollback_removes_a_guidance_file_the_install_created() {
 }
 
 #[test]
+fn antigravity_rollback_salvages_a_late_same_inode_save_and_reports_it() {
+    // A save made through an editor's long-lived descriptor lands on the
+    // stolen (already-unlinked) inode after verification: it must be
+    // preserved at the named sibling and reported, never dropped silently.
+    let temporary = TempDir::new().expect("tempdir");
+    let home = temporary.path();
+    let config = home.join(".gemini/config/mcp_config.json");
+    let rules = home.join(".gemini/AGENTS.md");
+    fs::create_dir_all(config.parent().expect("parent")).expect("config dir");
+    fs::write(&config, "{invalid").expect("broken config");
+    fs::write(&rules, "USER NOTES\n").expect("pre-install guidance");
+    let late_save = home.join("late-save.md");
+    let late_bytes = b"USER NOTES\nLATE SAME-INODE SAVE\n";
+    // The seeded modes stay owner-writable: the test hook writes through an
+    // opened handle, and a read-only seed would fail it silently.
+    fs::write(&late_save, late_bytes).expect("late save");
+    let output = zg()
+        .args(["--install", "--target", "agy", "--yes"])
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("ZVEC_GREP_TEST_LATE_INODE_SAVE", &late_save)
+        .output()
+        .expect("run zg");
+    assert!(
+        !output.status.success(),
+        "broken config must fail the install"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "the guidance this install wrote could not be cleanly discarded and was kept at"
+        ),
+        "{stderr}"
+    );
+    let mut salvage = fs::read_dir(home.join(".gemini"))
+        .expect("guidance dir listing")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .contains("zvec-grep-recovery")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(salvage.len(), 1, "exactly one salvage sibling: {stderr}");
+    let salvage_path = salvage.remove(0).path();
+    assert_eq!(
+        fs::read(&salvage_path).expect("salvaged late save"),
+        late_bytes
+    );
+    assert_eq!(
+        fs::read_to_string(&rules).expect("restored guidance"),
+        "USER NOTES\n"
+    );
+}
+
+#[test]
+fn antigravity_created_file_rollback_salvages_a_late_same_inode_save() {
+    // The created-file rollback (no pre-existing guidance) must salvage a
+    // late same-inode save too: the created file is removed from its path,
+    // but the late save is preserved at the named sibling and reported.
+    let temporary = TempDir::new().expect("tempdir");
+    let home = temporary.path();
+    let config = home.join(".gemini/config/mcp_config.json");
+    let rules = home.join(".gemini/AGENTS.md");
+    fs::create_dir_all(config.parent().expect("parent")).expect("config dir");
+    fs::write(&config, "{invalid").expect("broken config");
+    let late_save = home.join("late-save.md");
+    let late_bytes = b"LATE SAME-INODE SAVE\n";
+    fs::write(&late_save, late_bytes).expect("late save");
+    let output = zg()
+        .args(["--install", "--target", "agy", "--yes"])
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("ZVEC_GREP_TEST_LATE_INODE_SAVE", &late_save)
+        .output()
+        .expect("run zg");
+    assert!(
+        !output.status.success(),
+        "broken config must fail the install"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "the guidance this install wrote could not be cleanly discarded and was kept at"
+        ),
+        "{stderr}"
+    );
+    assert!(!rules.exists(), "the created file is still removed");
+    let mut salvage = fs::read_dir(home.join(".gemini"))
+        .expect("guidance dir listing")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .contains("zvec-grep-recovery")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(salvage.len(), 1, "exactly one salvage sibling: {stderr}");
+    let salvage_path = salvage.remove(0).path();
+    assert_eq!(
+        fs::read(&salvage_path).expect("salvaged late save"),
+        late_bytes
+    );
+}
+
+#[test]
 fn antigravity_rejects_http_token_env_before_modifying_any_target() {
     let temporary = TempDir::new().expect("tempdir");
     let home = temporary.path();

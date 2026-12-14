@@ -182,15 +182,21 @@ fn inject_test_user_edit(path: &Path) -> Result<(), InstallError> {
     edit
 }
 
-/// How a guidance rollback ended.
+/// How a guidance rollback ended. `salvaged` names the sibling holding a
+/// concurrent same-inode save (or a file that could not be re-verified or
+/// unlinked) that was preserved instead of silently discarded; it is `None`
+/// in the common no-race case.
 #[derive(Debug, Eq, PartialEq)]
 enum GuidanceOutcome {
     /// The pre-install guidance is back (or the created file is gone).
-    Restored,
+    Restored { salvaged: Option<PathBuf> },
     /// The file was not the install's write; it was left untouched. A
     /// recovery sibling was retained when a replaced file was recovered
     /// there instead of returned to its path.
-    Foreign { retained: Option<PathBuf> },
+    Foreign {
+        retained: Option<PathBuf>,
+        salvaged: Option<PathBuf>,
+    },
     /// The restore could not complete or was not attempted. Without a
     /// retained sibling the published file still holds the verified
     /// pre-rollback content; with one, that content is preserved at the
@@ -225,11 +231,18 @@ enum GuidanceOutcome {
 /// path has been reoccupied), so the published file is never written in
 /// place and an occupied path is never clobbered. A torn write can only tear
 /// the private preparation file, never the published file. Editors that save
-/// by rename-replacement — the norm — are fully protected at every step; the
-/// one irreducible residual is a save held through an editor's long-lived
-/// descriptor that lands in the microsecond window after verification, which
-/// reaches the already-unlinked stolen inode and is dropped rather than
-/// published. On filesystems without hard-link support (FAT/exFAT) every
+/// by rename-replacement — the norm — are fully protected at every step. For
+/// a save held through an editor's long-lived descriptor, every site that
+/// discards the stolen inode without publishing it back first re-reads it
+/// one final time ([`discard_stolen`]): a save detectable at that re-read is
+/// preserved at the named sibling and reported, never dropped silently. The
+/// one irreducible residual is such a save landing between that final
+/// re-read and the unlink — a microsecond window no OS lock can close
+/// against a cooperative editor. Deliberate ownership-judgment asymmetry: an
+/// *initial* read failure judges a file foreign (never proven ours), while a
+/// re-read failure after verification keeps the file as a salvage sibling
+/// (proven ours moments ago). On filesystems without hard-link support
+/// (FAT/exFAT) every
 /// publish degrades to a retained sibling or a truthful failure report,
 /// never a clobber.
 ///
@@ -250,13 +263,86 @@ fn restore_written_guidance(path: &Path, next: &str, original: Option<&str>) -> 
     let stolen = unique_recovery_sibling(path);
     match fs::rename(path, &stolen) {
         Ok(()) => settle_stolen_original(path, &stolen, next, original),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            GuidanceOutcome::Foreign { retained: None }
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => GuidanceOutcome::Foreign {
+            retained: None,
+            salvaged: None,
+        },
         Err(_) => GuidanceOutcome::FailedRestoration {
             retained: None,
             prepared: None,
         },
+    }
+}
+
+/// The result of the final, content-bound decision to drop the stolen
+/// guidance file's name after its content is no longer needed at that name.
+#[derive(Debug, Eq, PartialEq)]
+enum Salvage {
+    /// Still byte-identical to the install's write; unlinked (common case).
+    Removed,
+    /// A concurrent same-inode save landed in the rollback window; the bytes
+    /// are preserved at the named sibling.
+    Salvaged(PathBuf),
+    /// The re-read failed, so continued ownership cannot be proven; the
+    /// bytes are preserved at the named sibling.
+    Unverified(PathBuf),
+    /// Verified as the install's write, but the unlink failed; the name
+    /// survives at the sibling.
+    RemoveFailed(PathBuf),
+}
+
+/// The `salvaged` datum a [`GuidanceOutcome`] reports for a kept
+/// [`Salvage`] result.
+fn salvage_of(discarded: Salvage) -> Option<PathBuf> {
+    match discarded {
+        Salvage::Removed => None,
+        Salvage::Salvaged(kept) | Salvage::Unverified(kept) | Salvage::RemoveFailed(kept) => {
+            Some(kept)
+        }
+    }
+}
+
+/// Simulates a concurrent same-inode editor save (through a long-lived
+/// descriptor) landing in the verify→unlink window, for the rollback
+/// regression tests. `ZVEC_GREP_TEST_LATE_INODE_SAVE` names a file whose
+/// bytes are written through an opened write handle to the stolen
+/// path right before the final re-read. Unlike
+/// `ZVEC_GREP_TEST_USER_EDIT_AFTER_GUIDANCE` — which runs before
+/// `write_config` and may abort the install — this hook is best-effort and
+/// never fails the rollback: any hook error leaves the bytes equal to the
+/// install's write, which reads back as [`Salvage::Removed`]. The hook is
+/// unconditional (not `cfg(test)`) because the regression tests exercise
+/// the compiled binary; the seeded file's mode must stay owner-writable or
+/// the hook's write fails silently.
+fn inject_test_late_inode_save(stolen: &Path) {
+    use std::io::Write as _;
+    let Some(edit) = std::env::var_os("ZVEC_GREP_TEST_LATE_INODE_SAVE") else {
+        return;
+    };
+    let Ok(bytes) = fs::read(&edit) else {
+        return;
+    };
+    let Ok(mut file) = fs::OpenOptions::new().write(true).open(stolen) else {
+        return;
+    };
+    let _ = file.write_all(&bytes);
+    let _ = file.set_len(bytes.len() as u64);
+}
+
+/// The final decision before dropping the stolen guidance file's name. The
+/// bytes are re-read one last time after the test hook so a concurrent
+/// same-inode save that landed since verification — or any file that can no
+/// longer be proven to be this install's write — is preserved at the named
+/// sibling instead of silently unlinked.
+fn discard_stolen(stolen: &Path, next: &str) -> Salvage {
+    inject_test_late_inode_save(stolen);
+    match fs::read(stolen) {
+        Ok(bytes) if bytes == next.as_bytes() => match fs::remove_file(stolen) {
+            Ok(()) => Salvage::Removed,
+            Err(_) => Salvage::RemoveFailed(stolen.to_path_buf()),
+        },
+        Ok(_) => Salvage::Salvaged(stolen.to_path_buf()),
+        Err(_) => Salvage::Unverified(stolen.to_path_buf()),
     }
 }
 
@@ -292,6 +378,7 @@ fn settle_stolen_original_with_perm_copy(
         Err(_) => {
             return GuidanceOutcome::Foreign {
                 retained: Some(stolen.to_path_buf()),
+                salvaged: None,
             };
         }
     }
@@ -312,12 +399,16 @@ fn settle_stolen_original_with_perm_copy(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                let _ = fs::remove_file(stolen);
+                let salvaged = salvage_of(discard_stolen(stolen, next));
                 match prepared {
                     Some(restored) => GuidanceOutcome::Foreign {
                         retained: Some(restored),
+                        salvaged,
                     },
-                    None => GuidanceOutcome::Foreign { retained: None },
+                    None => GuidanceOutcome::Foreign {
+                        retained: None,
+                        salvaged,
+                    },
                 }
             }
             Err(_) => GuidanceOutcome::FailedRestoration {
@@ -329,15 +420,16 @@ fn settle_stolen_original_with_perm_copy(
     match fs::hard_link(&restored, path) {
         Ok(()) => {
             let _ = fs::remove_file(&restored);
-            let _ = fs::remove_file(stolen);
-            GuidanceOutcome::Restored
+            GuidanceOutcome::Restored {
+                salvaged: salvage_of(discard_stolen(stolen, next)),
+            }
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             // A newer user save occupies the vacated path: keep theirs and
             // keep the restored pre-install content at the named sibling.
-            let _ = fs::remove_file(stolen);
             GuidanceOutcome::Foreign {
                 retained: Some(restored),
+                salvaged: salvage_of(discard_stolen(stolen, next)),
             }
         }
         Err(_) => match fs::hard_link(stolen, path) {
@@ -349,9 +441,9 @@ fn settle_stolen_original_with_perm_copy(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                let _ = fs::remove_file(stolen);
                 GuidanceOutcome::Foreign {
                     retained: Some(restored),
+                    salvaged: salvage_of(discard_stolen(stolen, next)),
                 }
             }
             Err(_) => GuidanceOutcome::FailedRestoration {
@@ -369,10 +461,14 @@ fn return_stolen(path: &Path, stolen: &Path) -> GuidanceOutcome {
     match fs::hard_link(stolen, path) {
         Ok(()) => {
             let _ = fs::remove_file(stolen);
-            GuidanceOutcome::Foreign { retained: None }
+            GuidanceOutcome::Foreign {
+                retained: None,
+                salvaged: None,
+            }
         }
         Err(_) => GuidanceOutcome::Foreign {
             retained: Some(stolen.to_path_buf()),
+            salvaged: None,
         },
     }
 }
@@ -440,7 +536,7 @@ fn private_atomic_write(path: &Path, content: &str) -> Result<(), InstallError> 
 fn remove_created_file(path: &Path, next: &str, stolen_path: &Path) -> GuidanceOutcome {
     if let Err(error) = fs::rename(path, stolen_path) {
         return if error.kind() == io::ErrorKind::NotFound {
-            GuidanceOutcome::Restored
+            GuidanceOutcome::Restored { salvaged: None }
         } else {
             // The file still sits untouched at the published path.
             GuidanceOutcome::FailedRestoration {
@@ -455,21 +551,26 @@ fn remove_created_file(path: &Path, next: &str, stolen_path: &Path) -> GuidanceO
 /// Decides the fate of the stolen file: our own write is deleted after the
 /// content-bound read; a concurrent replacement is returned to its vacant
 /// path, or retained as the named recovery copy when a newer save already
-/// occupies it; unreadable content is kept rather than judged.
+/// occupies it; unreadable content is kept rather than judged. A
+/// concurrent same-inode save landing between the initial verification and
+/// the discard — or a discard that cannot proceed — is preserved at the
+/// named sibling and reported as `salvaged`.
 fn settle_stolen_file(path: &Path, stolen_path: &Path, next: &str) -> GuidanceOutcome {
     match fs::read(stolen_path) {
-        Ok(bytes) if bytes == next.as_bytes() => match fs::remove_file(stolen_path) {
-            Ok(()) => GuidanceOutcome::Restored,
-            // The path is vacant and the installer-created bytes survive at
-            // the named sibling; name it truthfully.
-            Err(_) => GuidanceOutcome::FailedRestoration {
-                retained: Some(stolen_path.to_path_buf()),
+        Ok(bytes) if bytes == next.as_bytes() => match discard_stolen(stolen_path, next) {
+            Salvage::Removed => GuidanceOutcome::Restored { salvaged: None },
+            Salvage::Salvaged(kept) | Salvage::Unverified(kept) => GuidanceOutcome::Restored {
+                salvaged: Some(kept),
+            },
+            Salvage::RemoveFailed(kept) => GuidanceOutcome::FailedRestoration {
+                retained: Some(kept),
                 prepared: None,
             },
         },
         Ok(_) => return_stolen(path, stolen_path),
         Err(_) => GuidanceOutcome::Foreign {
             retained: Some(stolen_path.to_path_buf()),
+            salvaged: None,
         },
     }
 }
@@ -492,53 +593,90 @@ fn unique_recovery_sibling(path: &Path) -> PathBuf {
 
 /// The install error a rollback outcome reports; the config error's cause
 /// always stays first and the error class is never converted beyond the
-/// established Message re-wrap.
+/// established Message re-wrap. A salvage sentence is appended to the same
+/// "Additionally" segment whenever `salvaged` names a kept sibling: one
+/// clause truthful for every kept sub-case (a concurrent save, an
+/// unverifiable re-read, or a failed unlink).
 fn rollback_message(err: InstallError, path: &Path, outcome: GuidanceOutcome) -> InstallError {
-    match outcome {
-        GuidanceOutcome::Restored => err,
-        GuidanceOutcome::Foreign { retained: None } => InstallError::Message(format!(
-            "{err}\nAdditionally, {} changed or was removed after install; keeping the current file",
-            path.display()
-        )),
+    let (base, salvaged) = match outcome {
+        GuidanceOutcome::Restored { salvaged } => (None, salvaged),
+        GuidanceOutcome::Foreign {
+            retained: None,
+            salvaged,
+        } => (
+            Some(format!(
+                "Additionally, {} changed or was removed after install; keeping the current file",
+                path.display()
+            )),
+            salvaged,
+        ),
         GuidanceOutcome::Foreign {
             retained: Some(kept),
-        } => InstallError::Message(format!(
-            "{err}\nAdditionally, {} changed or was removed after install; keeping the current file; the superseded file was kept at {}",
-            path.display(),
-            kept.display()
-        )),
+            salvaged,
+        } => (
+            Some(format!(
+                "Additionally, {} changed or was removed after install; keeping the current file; the superseded file was kept at {}",
+                path.display(),
+                kept.display()
+            )),
+            salvaged,
+        ),
         GuidanceOutcome::FailedRestoration {
             retained: None,
             prepared: None,
-        } => InstallError::Message(format!(
-            "{err}\nAdditionally, restoration of {} failed; the guidance file was left as this operation last wrote it",
-            path.display()
-        )),
+        } => (
+            Some(format!(
+                "Additionally, restoration of {} failed; the guidance file was left as this operation last wrote it",
+                path.display()
+            )),
+            None,
+        ),
         GuidanceOutcome::FailedRestoration {
             retained: Some(kept),
             prepared: None,
-        } => InstallError::Message(format!(
-            "{err}\nAdditionally, restoration of {} failed; the zvec-grep guidance was kept at {}",
-            path.display(),
-            kept.display()
-        )),
+        } => (
+            Some(format!(
+                "Additionally, restoration of {} failed; the zvec-grep guidance was kept at {}",
+                path.display(),
+                kept.display()
+            )),
+            None,
+        ),
         GuidanceOutcome::FailedRestoration {
             retained: None,
             prepared: Some(kept),
-        } => InstallError::Message(format!(
-            "{err}\nAdditionally, restoration of {} failed; the pre-install guidance was kept at {}",
-            path.display(),
-            kept.display()
-        )),
+        } => (
+            Some(format!(
+                "Additionally, restoration of {} failed; the pre-install guidance was kept at {}",
+                path.display(),
+                kept.display()
+            )),
+            None,
+        ),
         GuidanceOutcome::FailedRestoration {
             retained: Some(next_copy),
             prepared: Some(original_copy),
-        } => InstallError::Message(format!(
-            "{err}\nAdditionally, restoration of {} failed; the zvec-grep guidance was kept at {}; the pre-install guidance was kept at {}",
-            path.display(),
-            next_copy.display(),
-            original_copy.display()
-        )),
+        } => (
+            Some(format!(
+                "Additionally, restoration of {} failed; the zvec-grep guidance was kept at {}; the pre-install guidance was kept at {}",
+                path.display(),
+                next_copy.display(),
+                original_copy.display()
+            )),
+            None,
+        ),
+    };
+    let salvage = salvaged.as_ref().map(|kept| {
+        format!(
+            "the guidance this install wrote could not be cleanly discarded and was kept at {}",
+            kept.display()
+        )
+    });
+    match (base, salvage) {
+        (None, None) => err,
+        (None, Some(salvage)) => InstallError::Message(format!("{err}\nAdditionally, {salvage}")),
+        (Some(base), None) => InstallError::Message(format!("{err}\n{base}")),
+        (Some(base), Some(salvage)) => InstallError::Message(format!("{err}\n{base}; {salvage}")),
     }
 }
 
@@ -598,7 +736,13 @@ mod tests {
         let (directory, path) = guidance_file();
         fs::write(&path, "USER EDIT\n").expect("user save");
         let outcome = restore_written_guidance(&path, "installer write\n", Some("original\n"));
-        assert_eq!(outcome, GuidanceOutcome::Foreign { retained: None });
+        assert_eq!(
+            outcome,
+            GuidanceOutcome::Foreign {
+                retained: None,
+                salvaged: None
+            }
+        );
         assert_eq!(fs::read_to_string(&path).expect("kept"), "USER EDIT\n");
         assert_no_recovery_sibling(directory.path());
         drop(directory);
@@ -614,7 +758,7 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("user mode");
         }
         let outcome = restore_written_guidance(&path, "installer write\n", Some("original\n"));
-        assert_eq!(outcome, GuidanceOutcome::Restored);
+        assert_eq!(outcome, GuidanceOutcome::Restored { salvaged: None });
         assert_eq!(fs::read_to_string(&path).expect("restored"), "original\n");
         #[cfg(unix)]
         {
@@ -635,7 +779,7 @@ mod tests {
         let (directory, path) = guidance_file();
         fs::write(&path, "installer write").expect("install write");
         let outcome = restore_written_guidance(&path, "installer write", None);
-        assert_eq!(outcome, GuidanceOutcome::Restored);
+        assert_eq!(outcome, GuidanceOutcome::Restored { salvaged: None });
         assert!(!path.exists());
         assert_no_recovery_sibling(directory.path());
         drop(directory);
@@ -645,7 +789,7 @@ mod tests {
     fn a_vanished_created_file_is_already_rolled_back() {
         let (directory, path) = guidance_file();
         let outcome = restore_written_guidance(&path, "installer write", None);
-        assert_eq!(outcome, GuidanceOutcome::Restored);
+        assert_eq!(outcome, GuidanceOutcome::Restored { salvaged: None });
         assert!(!path.exists());
         assert_no_recovery_sibling(directory.path());
         drop(directory);
@@ -659,7 +803,13 @@ mod tests {
         let stolen = unique_recovery_sibling(&path);
         fs::write(&stolen, "USER SAVE\n").expect("stolen replacement");
         let outcome = settle_stolen_file(&path, &stolen, "installer write");
-        assert_eq!(outcome, GuidanceOutcome::Foreign { retained: None });
+        assert_eq!(
+            outcome,
+            GuidanceOutcome::Foreign {
+                retained: None,
+                salvaged: None
+            }
+        );
         assert_eq!(fs::read_to_string(&path).expect("returned"), "USER SAVE\n");
         assert!(!stolen.exists());
         assert_no_recovery_sibling(directory.path());
@@ -676,7 +826,8 @@ mod tests {
         assert_eq!(
             outcome,
             GuidanceOutcome::Foreign {
-                retained: Some(stolen.clone())
+                retained: Some(stolen.clone()),
+                salvaged: None
             }
         );
         assert_eq!(
@@ -696,7 +847,13 @@ mod tests {
         let (directory, path) = guidance_file();
         fs::write(&path, [0xff, 0xfe, 0x00]).expect("binary user save");
         let outcome = restore_written_guidance(&path, "installer write\n", Some("original\n"));
-        assert_eq!(outcome, GuidanceOutcome::Foreign { retained: None });
+        assert_eq!(
+            outcome,
+            GuidanceOutcome::Foreign {
+                retained: None,
+                salvaged: None
+            }
+        );
         assert_eq!(fs::read(&path).expect("kept"), [0xff, 0xfe, 0x00]);
         assert_no_recovery_sibling(directory.path());
         drop(directory);
@@ -706,7 +863,13 @@ mod tests {
     fn a_missing_file_cannot_be_restored_or_recreated() {
         let (directory, path) = guidance_file();
         let outcome = restore_written_guidance(&path, "installer write\n", Some("original\n"));
-        assert_eq!(outcome, GuidanceOutcome::Foreign { retained: None });
+        assert_eq!(
+            outcome,
+            GuidanceOutcome::Foreign {
+                retained: None,
+                salvaged: None
+            }
+        );
         assert!(!path.exists());
         assert_no_recovery_sibling(directory.path());
         drop(directory);
@@ -716,12 +879,19 @@ mod tests {
     fn every_outcome_reports_its_own_message() {
         let path = Path::new("AGENTS.md");
         let err = InstallError::Message("config failed".into());
-        let restored = rollback_message(err, path, GuidanceOutcome::Restored);
+        let restored = rollback_message(err, path, GuidanceOutcome::Restored { salvaged: None });
         let text = format!("{restored}");
         assert_eq!(text, "config failed");
 
         let err = InstallError::Message("config failed".into());
-        let foreign = rollback_message(err, path, GuidanceOutcome::Foreign { retained: None });
+        let foreign = rollback_message(
+            err,
+            path,
+            GuidanceOutcome::Foreign {
+                retained: None,
+                salvaged: None,
+            },
+        );
         let text = format!("{foreign}");
         assert!(text.contains("changed or was removed after install; keeping the current file"));
 
@@ -732,6 +902,7 @@ mod tests {
             path,
             GuidanceOutcome::Foreign {
                 retained: Some(kept.clone()),
+                salvaged: None,
             },
         );
         let text = format!("{foreign}");
@@ -815,6 +986,7 @@ mod tests {
         let outcome = settle_stolen_original(&path, &stolen, next, original);
         let GuidanceOutcome::Foreign {
             retained: Some(kept),
+            salvaged: None,
         } = outcome
         else {
             panic!("occupied publish must retain the restore: {outcome:?}");
@@ -935,5 +1107,164 @@ mod tests {
             .mode();
         assert_eq!(mode & 0o077, 0, "group and other bits must never appear");
         drop(directory);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_unlinkable_stolen_created_file_stays_named_and_fails_truthfully() {
+        // Fault injection mirroring a_failed_preparation_…: a read-only
+        // parent makes the unlink fail after the content-bound read
+        // verified the file as the install's own write. settle_stolen_file
+        // must report FailedRestoration naming the retained sibling — the
+        // deliberate divergence from the Some-original branch, which folds
+        // a failed unlink into Restored{salvaged}.
+        use std::os::unix::fs::PermissionsExt;
+        let (directory, path) = guidance_file();
+        let next = "installer write\n";
+        fs::write(&path, next).expect("install write");
+        let stolen = unique_recovery_sibling(&path);
+        fs::rename(&path, &stolen).expect("steal");
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o555))
+            .expect("read-only parent");
+        if fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(directory.path().join("probe"))
+            .is_ok()
+        {
+            // The chmod does not constrain this user (for example a rootful
+            // container); the fault cannot be injected here.
+            fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755))
+                .expect("writable again");
+            return;
+        }
+        let outcome = settle_stolen_file(&path, &stolen, next);
+        assert_eq!(
+            outcome,
+            GuidanceOutcome::FailedRestoration {
+                retained: Some(stolen.clone()),
+                prepared: None
+            }
+        );
+        assert_eq!(fs::read_to_string(&stolen).expect("intact"), next);
+        assert!(!path.exists(), "the created file stays off its path");
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755))
+            .expect("writable again");
+        fs::remove_file(&stolen).expect("drop retained sibling");
+        let _ = fs::remove_file(directory.path().join("probe"));
+        assert_no_recovery_sibling(directory.path());
+        drop(directory);
+    }
+
+    #[test]
+    fn a_still_owned_stolen_file_is_discarded() {
+        let (directory, path) = guidance_file();
+        let stolen = unique_recovery_sibling(&path);
+        fs::write(&stolen, "installer write\n").expect("verified write");
+        assert_eq!(
+            discard_stolen(&stolen, "installer write\n"),
+            Salvage::Removed
+        );
+        assert!(!stolen.exists());
+        assert_no_recovery_sibling(directory.path());
+        drop(directory);
+    }
+
+    #[test]
+    fn a_late_same_inode_save_is_salvaged_not_dropped() {
+        let (directory, path) = guidance_file();
+        let stolen = unique_recovery_sibling(&path);
+        fs::write(&stolen, "installer write\n").expect("verified write");
+        // The same-inode save an editor's long-lived descriptor makes after
+        // verification but before the unlink.
+        fs::write(&stolen, "USER LATE SAVE\n").expect("late save");
+        assert_eq!(
+            discard_stolen(&stolen, "installer write\n"),
+            Salvage::Salvaged(stolen.clone())
+        );
+        assert_eq!(
+            fs::read_to_string(&stolen).expect("salvaged"),
+            "USER LATE SAVE\n"
+        );
+        let _ = fs::remove_file(&stolen);
+        drop(directory);
+    }
+
+    #[test]
+    fn an_unverifiable_stolen_file_is_kept() {
+        let (directory, path) = guidance_file();
+        let stolen = unique_recovery_sibling(&path);
+        fs::write(&stolen, "installer write\n").expect("verified write");
+        // The re-read must fail: a directory cannot be read as a file.
+        fs::remove_file(&stolen).expect("clear the name");
+        fs::create_dir(&stolen).expect("unreadable object");
+        assert_eq!(
+            discard_stolen(&stolen, "installer write\n"),
+            Salvage::Unverified(stolen.clone())
+        );
+        assert!(stolen.is_dir(), "the unverified object is kept");
+        fs::remove_dir(&stolen).expect("drop kept object");
+        assert_no_recovery_sibling(directory.path());
+        drop(directory);
+    }
+
+    #[test]
+    fn salvage_sentences_report_every_kept_sibling() {
+        let path = Path::new("AGENTS.md");
+        let err = InstallError::Message("config failed".into());
+        let kept = unique_recovery_sibling(path);
+        let restored = rollback_message(
+            err,
+            path,
+            GuidanceOutcome::Restored {
+                salvaged: Some(kept.clone()),
+            },
+        );
+        let text = format!("{restored}");
+        assert_eq!(
+            text,
+            format!(
+                "config failed\nAdditionally, the guidance this install wrote could not be cleanly discarded and was kept at {}",
+                kept.display()
+            )
+        );
+
+        let err = InstallError::Message("config failed".into());
+        let foreign = rollback_message(
+            err,
+            path,
+            GuidanceOutcome::Foreign {
+                retained: None,
+                salvaged: Some(kept.clone()),
+            },
+        );
+        let text = format!("{foreign}");
+        assert_eq!(
+            text,
+            format!(
+                "config failed\nAdditionally, AGENTS.md changed or was removed after install; keeping the current file; the guidance this install wrote could not be cleanly discarded and was kept at {}",
+                kept.display()
+            )
+        );
+
+        let err = InstallError::Message("config failed".into());
+        let retained = unique_recovery_sibling(path);
+        let foreign = rollback_message(
+            err,
+            path,
+            GuidanceOutcome::Foreign {
+                retained: Some(retained.clone()),
+                salvaged: Some(kept.clone()),
+            },
+        );
+        let text = format!("{foreign}");
+        assert_eq!(
+            text,
+            format!(
+                "config failed\nAdditionally, AGENTS.md changed or was removed after install; keeping the current file; the superseded file was kept at {}; the guidance this install wrote could not be cleanly discarded and was kept at {}",
+                retained.display(),
+                kept.display()
+            )
+        );
     }
 }
