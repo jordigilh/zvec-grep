@@ -646,10 +646,10 @@ Environment:
 See zg --help environment for daemon startup scope.";
 
 const INSTALL_HELP: &str = r"Usage:
-  zg --install [--target codex|claude|qwen|qoder|opencode|cursor|copilot|vscode|grok|all|auto] [--mcp-transport stdio|http] [--mcp-toolset agent|full] [--yes] [--force]
+  zg --install [--target codex|claude|qwen|qoder|opencode|cursor|copilot|vscode|grok|antigravity|all|auto] [--mcp-transport stdio|http] [--mcp-toolset agent|full] [--yes] [--force]
 
 Options:
-  --target <agent>                  codex, claude, qwen, qoder, opencode, cursor, copilot, vscode, grok, auto, or all; repeatable
+  --target <agent>                  codex, claude, qwen, qoder, opencode, cursor, copilot, vscode, grok, antigravity, auto, or all; repeatable
   --mcp-transport <stdio|http>      MCP connection mode (default: stdio)
   --mcp-toolset <agent|full>        Daemon MCP toolset (default: agent)
   --mcp-tool-timeout <seconds>      MCP tool timeout where supported (default: 600)
@@ -662,12 +662,16 @@ The copilot target configures GitHub Copilot CLI and Agent Host. The vscode
 target configures detected VS Code profiles and shared Copilot instructions.
 The grok target configures Grok Build's user-level config.toml, global
 rules file, and tool pre-approval.
+The antigravity target (alias: agy) configures CLI and IDE integrations in
+~/.gemini/config/mcp_config.json. Check the result with agy mcp list.
+For authenticated HTTP, configure the header in Antigravity. Its global MCP
+config does not expand --mcp-token-env from the process environment.
 
 Interactive setup detects supported agents, configures stdio by default, and
 starts the shared daemon. In stdio mode an agent reconnect also starts the
 daemon automatically after a reboot. HTTP users manage later daemon restarts.
-Codex, Claude Code, Qwen Code, Qoder CLI, OpenCode, Copilot, VS Code, and
-Grok Build receive managed guidance. Qoder IDE has no supported global Rules
+Codex, Claude Code, Qwen Code, Qoder CLI, OpenCode, Copilot, VS Code,
+Grok Build, and Antigravity receive managed guidance. Qoder IDE has no supported global Rules
 file, so only its MCP configuration is managed.
 Codex and Claude Code receive local tool pre-approval. Grok Build receives
 pre-approval through its permission rules unless the configuration already
@@ -677,7 +681,9 @@ use. Restart the agent or open a new session after installation. This does not
 install the npm package.";
 
 const UNINSTALL_HELP: &str = r"Usage:
-  zg --uninstall [--target codex|claude|qwen|qoder|opencode|cursor|copilot|vscode|grok|all|auto] [--yes]
+  zg --uninstall [--target codex|claude|qwen|qoder|opencode|cursor|copilot|vscode|grok|antigravity|all|auto] [--yes]
+
+Use --target agy as a shorthand for --target antigravity.
 
 Removes zvec-grep-managed MCP configuration, agent-specific approval, and
 guidance. The qoder target removes the managed Qoder CLI and IDE integration

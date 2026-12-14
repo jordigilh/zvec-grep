@@ -17,6 +17,8 @@ use uuid::Uuid;
 
 use crate::{InstallArgs, McpInstallTransport, McpToolset, UninstallArgs};
 
+mod antigravity;
+
 const CONFIG_START: &str = "# ZVEC_GREP_START";
 const CONFIG_END: &str = "# ZVEC_GREP_END";
 const GROK_PERMISSION_START: &str = "# ZVEC_GREP_PERMISSION_START";
@@ -62,10 +64,11 @@ enum Agent {
     Copilot,
     VsCode,
     Grok,
+    Antigravity,
 }
 
 impl Agent {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Claude,
         Self::Codex,
         Self::OpenCode,
@@ -75,6 +78,7 @@ impl Agent {
         Self::Copilot,
         Self::VsCode,
         Self::Grok,
+        Self::Antigravity,
     ];
 
     const fn label(self) -> &'static str {
@@ -88,6 +92,7 @@ impl Agent {
             Self::Copilot => "GitHub Copilot",
             Self::VsCode => "VS Code",
             Self::Grok => "Grok Build",
+            Self::Antigravity => "Antigravity",
         }
     }
 
@@ -102,6 +107,7 @@ impl Agent {
             Self::Copilot => "copilot",
             Self::VsCode => "vscode",
             Self::Grok => "grok",
+            Self::Antigravity => "antigravity",
         }
     }
 }
@@ -139,6 +145,11 @@ pub fn execute_install(args: &InstallArgs) -> Result<InstallOutcome, InstallErro
         });
     }
     let transport = resolve_transport(args.transport, args.yes)?;
+    if agents.contains(&Agent::Antigravity) && args.mcp_token_env.is_some() {
+        return Err(InstallError::Message(
+            "Antigravity does not support --mcp-token-env in its global MCP config. Use stdio or configure HTTP authentication in Antigravity.".to_owned(),
+        ));
+    }
     let options = AgentOptions {
         force: args.force,
         transport,
@@ -441,6 +452,9 @@ fn agents_from_tokens(
             "9" | "grok" | "grok-build" | "grok-cli" => {
                 selected.insert(Agent::Grok);
             }
+            "10" | "antigravity" | "agy" => {
+                selected.insert(Agent::Antigravity);
+            }
             _ => {
                 return Err(InstallError::Message(format!(
                     "Unknown install target: {token}"
@@ -476,6 +490,13 @@ fn detect_agents() -> BTreeSet<Agent> {
                     || vscode_user_directories().iter().any(|path| path.exists())
             }
             Agent::Grok => executable_available("grok") || grok_home().exists(),
+            Agent::Antigravity => {
+                executable_available("agy")
+                    || executable_available("antigravity")
+                    || executable_available("agy-ide")
+                    || executable_available("antigravity-ide")
+                    || antigravity::config_path().is_file()
+            }
         })
         .collect()
 }
@@ -598,6 +619,7 @@ fn install_agent(agent: Agent, options: &AgentOptions) -> Result<AgentInstallRes
         }
         Agent::VsCode => return install_vscode(options),
         Agent::Grok => return install_grok(options),
+        Agent::Antigravity => return antigravity::install(options),
     }?;
     Ok(AgentInstallResult::default())
 }
@@ -613,6 +635,7 @@ fn uninstall_agent(agent: Agent) -> Result<(), InstallError> {
         Agent::Copilot => uninstall_copilot(),
         Agent::VsCode => uninstall_vscode(),
         Agent::Grok => uninstall_grok(),
+        Agent::Antigravity => antigravity::uninstall(),
     }
 }
 
@@ -1450,6 +1473,11 @@ fn grok_host_notes() -> &'static str {
 }
 
 fn guidance_block(search: &str, rg: &str, qoder_recovery: bool, host_notes: &str) -> String {
+    let body = guidance_body(search, rg, qoder_recovery, host_notes);
+    format!("{GUIDANCE_START}\n{body}\n{GUIDANCE_END}")
+}
+
+fn guidance_body(search: &str, rg: &str, qoder_recovery: bool, host_notes: &str) -> String {
     let exact =
         format!("`{rg}` when it is listed by the current host; otherwise native Grep or `rg`");
     let recovery = if qoder_recovery {
@@ -1460,7 +1488,7 @@ fn guidance_block(search: &str, rg: &str, qoder_recovery: bool, host_notes: &str
         String::new()
     };
     format!(
-        "{GUIDANCE_START}\n## zvec-grep\n{host_notes}\nChoose the evidence source before the retrieval mode.\n\n### Workspace evidence\n- Use the current workspace as the evidence source when the user asks about local material, prior context establishes it as relevant, or the question concerns how the current project works—even if the workspace is not mentioned explicitly.\n- A workspace may contain any mix of code, documents, configuration, and data.\n- Do not use workspace retrieval for unrelated open-world questions, current external facts, or web content that does not depend on local evidence.\n\n### Retrieval routing\n- When an exact word, phrase, name, date, identifier, filename, path, configuration key, error message, source fragment, literal, or regex is known and locating its occurrences is sufficient, use {exact}.\n- Use `{search}` when wording or location is unknown, or when the answer requires semantic, conceptual, fuzzy, or paraphrase discovery; relationships, chronology, causality, architecture, or data or control flow; or comparison or synthesis across files, sections, or documents.\n- For a mixed task with exact anchors that still requires relationships or cross-file synthesis, call `{search}` with the concept and anchors, then use {exact} for focused follow-up.\n- When no sufficient exact anchor is available and the user asks whether conceptually related material exists locally, make at most one focused `{search}` probe using the question plus distinctive names, dates, or terms. This probe does not apply to exact quotations, configuration keys, filenames, regexes, or exhaustive occurrence requests. Continue only when results are relevant; otherwise stop and report that the indexed workspace did not establish the answer.\n- Before broad file reads or delegating workspace discovery, use the appropriate search route. Do not delegate solely to locate material, and stop when the evidence is sufficient.\n\n### Search evidence\n- Search results include bounded source snippets. Treat a sufficient snippet as already-read evidence, and read a cited file only when a required detail falls outside the snippet.\n\n### Freshness and index lifecycle\n- Pass a daemon-visible absolute `root` on every zvec-grep workspace call.\n- Read `freshness` and `background_refresh` from search results without a status preflight.\n- When results are `served_from_current_index`, use them when sufficient instead of waiting for the background refresh.\n- If the index is missing but exact or regex lookup can answer the task, use {exact}.\n- Creating, rebuilding, or dropping a persistent index requires an explicit user request or authorization; never do so silently.{recovery}\n{GUIDANCE_END}"
+        "## zvec-grep\n{host_notes}\nChoose the evidence source before the retrieval mode.\n\n### Workspace evidence\n- Use the current workspace as the evidence source when the user asks about local material, prior context establishes it as relevant, or the question concerns how the current project works—even if the workspace is not mentioned explicitly.\n- A workspace may contain any mix of code, documents, configuration, and data.\n- Do not use workspace retrieval for unrelated open-world questions, current external facts, or web content that does not depend on local evidence.\n\n### Retrieval routing\n- When an exact word, phrase, name, date, identifier, filename, path, configuration key, error message, source fragment, literal, or regex is known and locating its occurrences is sufficient, use {exact}.\n- Use `{search}` when wording or location is unknown, or when the answer requires semantic, conceptual, fuzzy, or paraphrase discovery; relationships, chronology, causality, architecture, or data or control flow; or comparison or synthesis across files, sections, or documents.\n- For a mixed task with exact anchors that still requires relationships or cross-file synthesis, call `{search}` with the concept and anchors, then use {exact} for focused follow-up.\n- When no sufficient exact anchor is available and the user asks whether conceptually related material exists locally, make at most one focused `{search}` probe using the question plus distinctive names, dates, or terms. This probe does not apply to exact quotations, configuration keys, filenames, regexes, or exhaustive occurrence requests. Continue only when results are relevant; otherwise stop and report that the indexed workspace did not establish the answer.\n- Before broad file reads or delegating workspace discovery, use the appropriate search route. Do not delegate solely to locate material, and stop when the evidence is sufficient.\n\n### Search evidence\n- Search results include bounded source snippets. Treat a sufficient snippet as already-read evidence, and read a cited file only when a required detail falls outside the snippet.\n\n### Freshness and index lifecycle\n- Pass a daemon-visible absolute `root` on every zvec-grep workspace call.\n- Read `freshness` and `background_refresh` from search results without a status preflight.\n- When results are `served_from_current_index`, use them when sufficient instead of waiting for the background refresh.\n- If the index is missing but exact or regex lookup can answer the task, use {exact}.\n- Creating, rebuilding, or dropping a persistent index requires an explicit user request or authorization; never do so silently.{recovery}"
     )
 }
 
@@ -2216,6 +2244,7 @@ fn remove_jsonc_container(
         return Ok(());
     }
     let root = parse_jsonc_object_options(path, &source, label, allow_trailing_comma)?;
+    check_jsonc_server_keys(path, &source, container, "zvec_grep")?;
     if root.get(container).is_some_and(|value| !value.is_object()) {
         return Err(InstallError::Message(format!(
             "Invalid {container} configuration in {}.",
@@ -2301,7 +2330,7 @@ fn parse_jsonc_object_options(
     label: &str,
     allow_trailing_comma: bool,
 ) -> Result<Map<String, Value>, InstallError> {
-    let mut stripped = strip_jsonc_comments(source)?;
+    let mut stripped = strip_jsonc_comments(source.strip_prefix('\u{feff}').unwrap_or(source))?;
     if allow_trailing_comma {
         stripped = crate::jsonc::without_trailing_commas(&stripped).map_err(|_| {
             InstallError::Message(format!(
@@ -2397,6 +2426,16 @@ fn ensure_newline(mut source: String) -> String {
         source.push('\n');
     }
     source
+}
+
+fn check_jsonc_server_keys(
+    path: &Path,
+    source: &str,
+    container: &str,
+    name: &str,
+) -> Result<(), InstallError> {
+    crate::jsonc::check_unique_object_keys(source, &[container, name])
+        .map_err(|error| InstallError::Message(format!("{}: {error}", path.display())))
 }
 
 fn jsonc_set_path(source: &str, path: &[&str], value: &Value) -> Result<String, InstallError> {

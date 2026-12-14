@@ -124,13 +124,16 @@ def drift_check(path: Path, committed_root: Path, failures: list):
 
 RANK_METRICS = ("p@10", "r@10", "mrr", "ndcg@10")
 CI_TOL_QUERY_SET = 0.01      # per-query set_precision/set_recall (observed max 0.004)
-CI_TOL_QUERY_COUNT = 1       # per-query match_count (observed max 1)
+CI_TOL_QUERY_COUNT = 1       # per-query match/unmatched/raw_match_count (observed max 1)
 CI_TOL_FIXTURE_SUMMARY = 0.2  # per-fixture summary metrics (observed max 0.175)
 CI_TOL_ROLLUP = 0.05          # rollup metrics (observed max 0.027)
 
 
 def _num(a, b):
-    return isinstance(a, (int, float)) and isinstance(b, (int, float))
+    # bool is an int subclass; a bool must never pass a numeric
+    # tolerance (True vs 2 would otherwise clear the ±1 count rule)
+    return (not isinstance(a, bool) and not isinstance(b, bool)
+            and isinstance(a, (int, float)) and isinstance(b, (int, float)))
 
 
 def _ci_zvec_row_diffs(path, a, b, rg_mode):
@@ -162,13 +165,17 @@ def _ci_zvec_row_diffs(path, a, b, rg_mode):
             if a[k] != b[k] and not (
                     _num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_SET):
                 yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {CI_TOL_QUERY_SET})"
-        elif k in ("match_count", "unmatched_count"):
+        elif k in ("match_count", "unmatched_count", "raw_match_count"):
             # routing counts: a near-tie flip moves one unit between
             # ranked and unmatched (same re-embedding mechanism as the
             # measured match_count drift; unmatched_count itself was
             # byte-stable in the #121 measurements, but #134 showed
             # classifications age — classify by mechanism, not by
-            # which field happened to move first)
+            # which field happened to move first). raw_match_count is
+            # the pre-collapse candidate count of the same
+            # re-embedding output (score.py copies it from the
+            # collector entry), so a threshold-boundary candidate
+            # appearing cross-platform moves it by 1 too.
             if a[k] != b[k] and not (
                     _num(a[k], b[k]) and abs(a[k] - b[k]) <= CI_TOL_QUERY_COUNT):
                 yield f"{here}: {a[k]!r} vs {b[k]!r} (tolerance {CI_TOL_QUERY_COUNT})"
