@@ -40,7 +40,15 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zg"));
+        self.command_with_executable(env!("CARGO_BIN_EXE_zg"), args)
+    }
+
+    fn command_with_executable(
+        &self,
+        executable: impl AsRef<std::ffi::OsStr>,
+        args: &[&str],
+    ) -> Command {
+        let mut command = Command::new(executable);
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("ZVEC_GREP_") {
                 command.env_remove(key);
@@ -454,6 +462,80 @@ async fn indexed_cli_queries_do_not_wait_for_incremental_writer() {
     indexed.expect("incremental index completes after gate release");
     success(stopped.expect("stop daemon"));
     result.expect("indexed CLI queries must finish before the writer is released");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn metal_startup_reexec_depends_on_the_query_and_environment() {
+    fn image_loads(output: &Output) -> usize {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter(|line| line.ends_with("/libzvec_c_api.dylib"))
+            .count()
+    }
+
+    // The separate executable-path pinning step can re-exec a symlinked Cargo target.
+    let executable = fs::canonicalize(env!("CARGO_BIN_EXE_zg")).expect("physical executable");
+    let fixture = Fixture::new();
+    let command = |args: &[&str]| {
+        let mut command = fixture.command_with_executable(&executable, args);
+        command
+            .args(["--mode", "direct"])
+            .env_remove("GGML_METAL_NO_RESIDENCY")
+            .env("DYLD_PRINT_LIBRARIES", "1");
+        command
+    };
+    // This fork builds a missing index implicitly for every non-rg query, so any
+    // non-rg query can still start Metal and must keep the re-exec. A policy-
+    // disabled workspace keeps every probe short of model preparation: each
+    // query fails fast with a missing-index error and never builds, so all
+    // probes share one fixture and the default test run downloads no model.
+    let root = fs::canonicalize(fixture.root.path()).expect("canonical workspace");
+    let manifest = fixture.root.path().join(".zvec-grep");
+    fs::create_dir(&manifest).expect("workspace metadata directory");
+    fs::write(
+        manifest.join("manifest.json"),
+        serde_json::to_vec(&json!({
+            "name": "disabled-workspace",
+            "path": manifest,
+            "root": root,
+            "indexPolicy": "disabled",
+            "indexVersion": null,
+            "createdTime": 0,
+            "updatedTime": 0
+        }))
+        .expect("disabled metadata"),
+    )
+    .expect("save disabled workspace");
+    let query = |args: &[&str], setting: Option<(&str, &str)>| {
+        let mut command = command(args);
+        if let Some((key, value)) = setting {
+            command.env(key, value);
+        }
+        let output = command.output().expect("run direct query");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("index storage is missing"),
+            "{args:?}: {stderr}"
+        );
+        image_loads(&output)
+    };
+    let status = success(command(&["--status"]).output().expect("run direct status"));
+    assert_eq!(image_loads(&status), 1);
+    assert_eq!(query(&["--fts", "needle"], None), 2);
+    assert_eq!(query(&["--hybrid", "needle"], None), 2);
+    let vector = ["--vector", "needle"];
+    assert_eq!(query(&vector, None), 2);
+    assert_eq!(query(&vector, Some(("GGML_METAL_NO_RESIDENCY", "0"))), 1);
+    assert_eq!(
+        query(&vector, Some(("ZVEC_GREP_METAL_KEEP_RESIDENCY", "1"))),
+        1
+    );
+    // Managed rg never inspects or builds an index, so it skips the re-exec.
+    let rg = command(&["--rg", "needle"])
+        .output()
+        .expect("run managed rg");
+    assert_eq!(image_loads(&rg), 1);
 }
 
 #[test]

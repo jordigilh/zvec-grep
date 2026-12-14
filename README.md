@@ -41,6 +41,10 @@ This README and the [documentation](./docs/README.md) describe the TypeScript /
 Node.js implementation. The Rust implementation is developed separately in
 [`rust/`](./rust/README.md).
 
+> [!IMPORTANT]
+> `main` may be unstable; its index format may change without bumping the index version.
+> Prefer a [release tag](https://github.com/zvec-ai/zvec-grep/releases); on `main`, run `zg --index --rebuild` after updating or switching to a release.
+
 <a id="tour"></a>
 
 ## 🎬 See it in action

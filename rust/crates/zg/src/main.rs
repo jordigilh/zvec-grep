@@ -11,7 +11,7 @@ use std::{
 };
 
 #[cfg(target_os = "macos")]
-use std::{ffi::OsString, os::unix::process::CommandExt, process::Command};
+use std::{os::unix::process::CommandExt, process::Command};
 
 use tokio::runtime::Builder;
 use tracing::debug;
@@ -71,7 +71,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         _ => {}
     }
-    install_darwin_metal_residency_mitigation()?;
+    #[cfg(target_os = "macos")]
+    if may_initialize_metal(&plan) {
+        install_darwin_metal_residency_mitigation()?;
+    }
     // Emit after a possible re-exec so macOS prints each warning only once.
     warn();
     let debug = match &plan {
@@ -86,7 +89,42 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let runtime = Builder::new_multi_thread().enable_all().build()?;
 
-    runtime.block_on(Box::pin(execute_plan(plan)))
+    // Checked before the plan is moved into execute_plan.
+    let stdio_bridge = matches!(&plan, CliPlan::Server(ServerPlan::Stdio(_)));
+    let result = runtime.block_on(Box::pin(execute_plan(plan)));
+    if stdio_bridge {
+        // Tokio's blocking stdin read cannot be cancelled. Once the relay ends,
+        // exit without waiting for a client that is itself waiting for our EOF.
+        runtime.shutdown_background();
+    }
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn may_initialize_metal(plan: &CliPlan) -> bool {
+    match plan {
+        // Unlike upstream, this fork builds a missing index implicitly for every
+        // query plan — including read-only FTS ones — and the implicit build loads
+        // the local embedding model, so any non-rg query can still start Metal.
+        CliPlan::Query { mode, request, .. } => *mode != ClientMode::Server && !request.rg,
+        CliPlan::Index {
+            mode, operation, ..
+        } => *mode != ClientMode::Server && matches!(operation, IndexOperation::Build(_)),
+        // A launcher or stdio bridge starts a separate server-run process.
+        CliPlan::Server(ServerPlan::Run(_)) => true,
+        CliPlan::Server(
+            ServerPlan::Stdio(_) | ServerPlan::On(_) | ServerPlan::Off(_) | ServerPlan::Status(_),
+        )
+        | CliPlan::Status { .. }
+        | CliPlan::Graph { .. }
+        | CliPlan::GraphQuery { .. }
+        | CliPlan::Auth(_)
+        | CliPlan::Config(_)
+        | CliPlan::Install(_)
+        | CliPlan::Uninstall(_)
+        | CliPlan::Help(_)
+        | CliPlan::Version => false,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -101,18 +139,11 @@ fn install_darwin_metal_residency_mitigation() -> io::Result<()> {
     // Changing the process environment after Tokio starts is not thread-safe. Re-exec
     // before building the runtime so llama.cpp observes the same Metal default as main.
     let executable = std::env::current_exe()?;
-    let arguments = std::env::args_os().skip(1).collect::<Vec<OsString>>();
     let error = Command::new(executable)
-        .args(arguments)
+        .args(std::env::args_os().skip(1))
         .env("GGML_METAL_NO_RESIDENCY", "1")
         .exec();
     Err(error)
-}
-
-#[cfg(not(target_os = "macos"))]
-#[allow(clippy::unnecessary_wraps)]
-fn install_darwin_metal_residency_mitigation() -> io::Result<()> {
-    Ok(())
 }
 
 async fn execute_plan(plan: CliPlan) -> Result<(), Box<dyn Error>> {
@@ -1044,6 +1075,39 @@ fn init_daemon_tracing(log: zg_daemon::rolling_log::RollingLog, debug: bool) {
         .with_writer(move || log.writer())
         .with_env_filter(filter)
         .try_init();
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn metal_startup_follows_the_process_that_runs_the_model() {
+    for (args, expected) in [
+        (&["--server", "run"][..], true),
+        (&["--server", "on"], false),
+        (&["--server", "--stdio"], false),
+        (&["--index", "--mode", "direct"], true),
+        (&["--index", "--mode", "auto"], true),
+        (&["--index", "--mode", "server"], false),
+        (&["--index", "--drop", "--mode", "direct", "--yes"], false),
+        (&["--mode", "server", "--vector", "needle"], false),
+        (&["--mode", "auto", "--vector", "needle"], true),
+        (&["--mode", "direct", "needle"], true),
+        // No path-lookup feature in this fork: a positional argument is a query,
+        // and any query can build a missing index, so it re-execs unlike upstream.
+        (&["--mode", "direct", "src/main.rs"], true),
+        (
+            &["--mode", "direct", "--fts", "needle", "--refresh", "off"],
+            true,
+        ),
+        (&["--rg", "needle"], false),
+        (&["--status", "--mode", "direct"], false),
+    ] {
+        let arguments = std::iter::once("zg").chain(args.iter().copied());
+        let plan = Cli::try_parse_from(arguments)
+            .expect("parse")
+            .into_plan(std::env::temp_dir())
+            .expect("plan");
+        assert_eq!(may_initialize_metal(&plan), expected, "{args:?}");
+    }
 }
 
 #[cfg(test)]
