@@ -2152,7 +2152,6 @@ impl IndexInput {
             || self.rebuild.is_some()
             || self.reset_paths.is_some()
             || self.globs.is_some()
-            || self.globs.is_some()
             || self.file_types.is_some()
             || self.excluded_file_types.is_some()
             || self.hidden.is_some()
@@ -4052,6 +4051,47 @@ mod tests {
         };
         options.scan.apply(&mut cleared);
         assert_eq!(cleared.globs, Vec::new());
+
+        // The status surface round-trips: glob_rules on the published root
+        // spec preserve the mixed rule order and case sensitivity, and
+        // replay as index globs without change.
+        let mixed = super::ScanRules {
+            globs: vec![
+                super::GlobRule {
+                    pattern: "*.MD".to_owned(),
+                    case_insensitive: true,
+                },
+                super::GlobRule::from("!secret/**"),
+                super::GlobRule {
+                    pattern: "*.txt".to_owned(),
+                    case_insensitive: true,
+                },
+            ],
+            ..Default::default()
+        };
+        let root = test_root();
+        let output = super::RootSpecOutput::new(&root, mixed.clone());
+        let status = serde_json::to_value(&output).expect("status JSON");
+        let rules = status["glob_rules"]
+            .as_array()
+            .expect("glob_rules round-trips");
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0]["caseInsensitive"], true);
+        assert_eq!(rules[1]["caseInsensitive"], false);
+        assert_eq!(rules[2]["caseInsensitive"], true);
+        // Replay the status rules as index globs.
+        let replay: IndexInput = serde_json::from_value(serde_json::json!({
+            "root": test_root(),
+            "globs": rules,
+        }))
+        .expect("status rules replay as index globs");
+        let IndexToolRequest::Index { options, .. } = replay.into_request().expect("request")
+        else {
+            panic!("index request expected");
+        };
+        let mut replayed = super::ScanRules::default();
+        options.scan.apply(&mut replayed);
+        assert_eq!(replayed.globs, mixed.globs);
     }
 
     #[test]
