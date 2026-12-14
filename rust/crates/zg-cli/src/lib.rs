@@ -1616,7 +1616,9 @@ fn index_plan(mut args: IndexArgs, current_dir: &Path) -> Result<CliPlan, CliErr
             reset_paths: args.reset_paths,
             scan,
             fts: args.fts.into_update()?,
-            auto_code_filter: args.no_auto_code_filter.then_some(false),
+            // The auto code filter defaults to ON (upstream parity) and is
+            // disabled only by the explicit opt-out flag.
+            auto_code_filter: Some(!args.no_auto_code_filter),
             embedding,
             allow_remote: args.allow_remote,
             api_key: args.api_key,

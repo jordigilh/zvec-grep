@@ -361,7 +361,11 @@ impl WorkspaceIndexService {
             };
             let mut fts = options.fts.apply(&base)?;
             let mut warning = None;
-            if rebuilding
+            // The auto code filter fires on builds only: an explicit
+            // --rebuild or the first index of a brand-new workspace. A
+            // plain refresh keeps the saved analysis and never re-runs
+            // detection.
+            if (rebuilding || existing.is_none())
                 && options.auto_code_filter == Some(true)
                 && !fts.has_code_filter()
                 && workspace_is_code_dominant(
@@ -374,7 +378,7 @@ impl WorkspaceIndexService {
             {
                 fts.prepend_code_filter();
                 warning = Some(format!(
-                    "Code-dominant workspace detected. Added the requested identifier-splitting 'code' filter to the workspace FTS filters [{}]. A later explicit --rebuild changes it.",
+                    "Code-dominant workspace detected. Added the requested identifier-splitting 'code' to workspace FTS filters [{}]. A later explicit --rebuild changes it.",
                     fts.filters.join(", ")
                 ));
             }
