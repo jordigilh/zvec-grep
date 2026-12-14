@@ -1,7 +1,9 @@
 use super::types::{
-    BekkoConfig, EmbeddingCatalogEntry, LlamaCppConfig, Model2VecConfig, QwenConfig,
-    TransformersConfig,
+    BekkoConfig, EmbeddingCatalogEntry, LlamaCppConfig, Model2VecConfig, Model2VecDtype,
+    QwenConfig, TransformersConfig,
 };
+#[cfg(feature = "mlx")]
+use super::types::{MlxArchitecture, MlxConfig};
 use crate::domain::model::Metric;
 use crate::models::artifacts::{ArtifactConfig, ArtifactDownloadConfig, ArtifactSourceConfig};
 
@@ -176,6 +178,63 @@ const JINA_CODE_ARTIFACTS: &[ArtifactConfig] = &[
     },
 ];
 
+// jina-embeddings-v2-base-code at the pinned revision: tokenizer and config
+// plus the fp16 safetensors weights that MLX loads directly. The quantized
+// ONNX graph is deliberately absent — an MLX entry never falls back to ONNX.
+#[cfg(feature = "mlx")]
+const JINA_CODE_SAFETENSORS_ARTIFACTS: &[ArtifactConfig] = &[
+    ArtifactConfig {
+        path: "config.json",
+        size: 1_216,
+        sha256: "e426aa684c7f9a95c5f020aa855faf93a24f065f5fad0c9e17b124670cabdea6",
+    },
+    ArtifactConfig {
+        path: "tokenizer.json",
+        size: 2_561_316,
+        sha256: "b01c78a902aa4facb2f47f95449f48e2f7bbfea5d2472ee2f6ce92323c6f86e5",
+    },
+    ArtifactConfig {
+        path: "tokenizer_config.json",
+        size: 493,
+        sha256: "f477aeb15ff9f78d3c1ddf2361d2b0b8b20cf55220f839f29a37f3a18efddd89",
+    },
+    ArtifactConfig {
+        path: "model.safetensors",
+        size: 321_767_312,
+        sha256: "8b53bfd4ae2cd586004a6ca4a16551b630a2a1b1d655ff1ee9be1286a1781c5b",
+    },
+];
+
+// all-MiniLM-L6-v2 at the pinned revision: tokenizer and config plus the fp32
+// safetensors weights MLX loads and casts to fp16. The ONNX graph is
+// deliberately absent — an MLX entry never falls back to ONNX. The
+// sentence-transformers repo is pinned because the ONNX-community mirror the
+// CPU entry uses publishes no `model.safetensors`, and one catalog entry can
+// only pin one repository.
+#[cfg(feature = "mlx")]
+const MINILM_SAFETENSORS_ARTIFACTS: &[ArtifactConfig] = &[
+    ArtifactConfig {
+        path: "config.json",
+        size: 612,
+        sha256: "953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41",
+    },
+    ArtifactConfig {
+        path: "tokenizer.json",
+        size: 466_247,
+        sha256: "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037",
+    },
+    ArtifactConfig {
+        path: "tokenizer_config.json",
+        size: 350,
+        sha256: "acb92769e8195aabd29b7b2137a9e6d6e25c476a4f15aa4355c233426c61576b",
+    },
+    ArtifactConfig {
+        path: "model.safetensors",
+        size: 90_868_376,
+        sha256: "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db",
+    },
+];
+
 const GTE_ARTIFACTS: &[ArtifactConfig] = &[
     ArtifactConfig {
         path: "config.json",
@@ -222,7 +281,12 @@ const NOMIC_ARTIFACTS: &[ArtifactConfig] = &[
     },
 ];
 
-const CATALOG: [EmbeddingCatalogEntry; 15] = [
+// The opt-in MLX entries (issues #74 and #103) are the only catalog rows that
+// depend on a non-default feature, so the array length follows the feature
+// instead of being hard-coded.
+const CATALOG_LEN: usize = 15 + 2 * cfg!(feature = "mlx") as usize;
+
+const CATALOG: [EmbeddingCatalogEntry; CATALOG_LEN] = [
     EmbeddingCatalogEntry::LlamaCpp(LlamaCppConfig {
         reference: "local/embeddinggemma-300m",
         provider: "local",
@@ -378,6 +442,7 @@ const CATALOG: [EmbeddingCatalogEntry; 15] = [
             }),
             artifacts: POTION_RETRIEVAL_ARTIFACTS,
         },
+        dtype: Model2VecDtype::F16,
         model_file: "model.safetensors",
         embedding_tensor: "embeddings",
         tokenizer_file: "tokenizer.json",
@@ -407,6 +472,7 @@ const CATALOG: [EmbeddingCatalogEntry; 15] = [
             }),
             artifacts: POTION_MULTILINGUAL_ARTIFACTS,
         },
+        dtype: Model2VecDtype::F16,
         model_file: "model.safetensors",
         embedding_tensor: "embeddings",
         tokenizer_file: "tokenizer.json",
@@ -436,6 +502,7 @@ const CATALOG: [EmbeddingCatalogEntry; 15] = [
             }),
             artifacts: POTION_CODE_ARTIFACTS,
         },
+        dtype: Model2VecDtype::F16,
         model_file: "model.safetensors",
         embedding_tensor: "embeddings",
         tokenizer_file: "tokenizer.json",
@@ -501,8 +568,80 @@ const CATALOG: [EmbeddingCatalogEntry; 15] = [
         normalize: true,
         query_prefix: None,
         document_prefix: None,
-        max_input_tokens: 8_192,
+        // Measured identical retrieval metrics at 1024 vs 8192 context on all
+        // five language fixtures (issue #73), with 64x less attention memory.
+        max_input_tokens: 1_024,
         max_batch_size: 2,
+    }),
+    // Opt-in Apple-GPU backend (issue #74). Same weights, tokenizer, pooling and
+    // context cap as the ONNX entry above; only the artifact set and the batch
+    // size differ. Compiled only with `--features mlx`, and reachable only by
+    // this reference: no promotion to default and no cross-backend fallback.
+    #[cfg(feature = "mlx")]
+    EmbeddingCatalogEntry::Mlx(MlxConfig {
+        architecture: MlxArchitecture::JinaBert,
+        base: TransformersConfig {
+            reference: "local/jina-embeddings-v2-base-code-mlx",
+            provider: "local",
+            model: "jina-embeddings-v2-base-code-mlx",
+            repo: "jinaai/jina-embeddings-v2-base-code",
+            revision: "516f4baf13dec4ddddda8631e019b5737c8bc250",
+            download: &ArtifactDownloadConfig {
+                hugging_face: ArtifactSourceConfig {
+                    repo: "jinaai/jina-embeddings-v2-base-code",
+                    revision: "516f4baf13dec4ddddda8631e019b5737c8bc250",
+                },
+                // The ModelScope mirror pins a different revision whose
+                // `model.safetensors` is unverified, so this entry has no fallback.
+                model_scope: None,
+                artifacts: JINA_CODE_SAFETENSORS_ARTIFACTS,
+            },
+            dtype: "fp16",
+            add_special_tokens: true,
+            dimension: 768,
+            metric: Metric::Cosine,
+            pooling: "mean",
+            normalize: true,
+            query_prefix: None,
+            document_prefix: None,
+            max_input_tokens: 1_024,
+            max_batch_size: 8,
+        },
+    }),
+    // Opt-in Apple-GPU MiniLM (issue #103): standard BERT numerics, the model
+    // measured 0.636 go nDCG on the CPU lanes (#66). Same pooling, dimensions
+    // and context cap as the ONNX entry; reachable only by this reference, so
+    // no promotion to default and no cross-backend fallback in either
+    // direction.
+    #[cfg(feature = "mlx")]
+    EmbeddingCatalogEntry::Mlx(MlxConfig {
+        architecture: MlxArchitecture::Bert,
+        base: TransformersConfig {
+            reference: "local/all-minilm-l6-v2-mlx",
+            provider: "local",
+            model: "all-minilm-l6-v2-mlx",
+            repo: "sentence-transformers/all-MiniLM-L6-v2",
+            revision: "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+            download: &ArtifactDownloadConfig {
+                hugging_face: ArtifactSourceConfig {
+                    repo: "sentence-transformers/all-MiniLM-L6-v2",
+                    revision: "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+                },
+                // No verified ModelScope mirror for this artifact set.
+                model_scope: None,
+                artifacts: MINILM_SAFETENSORS_ARTIFACTS,
+            },
+            dtype: "fp16",
+            add_special_tokens: true,
+            dimension: 384,
+            metric: Metric::Cosine,
+            pooling: "mean",
+            normalize: true,
+            query_prefix: None,
+            document_prefix: None,
+            max_input_tokens: 256,
+            max_batch_size: 4,
+        },
     }),
     EmbeddingCatalogEntry::Transformers(TransformersConfig {
         reference: "local/gte-modernbert-base",
@@ -529,7 +668,9 @@ const CATALOG: [EmbeddingCatalogEntry; 15] = [
         normalize: true,
         query_prefix: None,
         document_prefix: None,
-        max_input_tokens: 8_192,
+        // Measured identical retrieval metrics at 1024 vs 8192 context on all
+        // five language fixtures (issue #73), with 64x less attention memory.
+        max_input_tokens: 1_024,
         max_batch_size: 2,
     }),
     EmbeddingCatalogEntry::Transformers(TransformersConfig {
@@ -623,6 +764,10 @@ mod tests {
                 "local/potion-code-16m-v2",
                 "local/multilingual-e5-small",
                 "local/jina-embeddings-v2-base-code",
+                #[cfg(feature = "mlx")]
+                "local/jina-embeddings-v2-base-code-mlx",
+                #[cfg(feature = "mlx")]
+                "local/all-minilm-l6-v2-mlx",
                 "local/gte-modernbert-base",
                 "local/nomic-embed-text-v1.5",
                 "local/bekko-256-int8",

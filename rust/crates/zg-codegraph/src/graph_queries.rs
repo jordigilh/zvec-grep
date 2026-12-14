@@ -114,8 +114,9 @@ impl CodeGraphRelationKind {
             | Self::References
             | Self::Tests
             | Self::DependsOn
-            | Self::ImportsFrom => &["go", "rust", "typescript", "tsx", "python"],
-            Self::Implements | Self::ReExports => &["rust", "typescript", "tsx"],
+            | Self::ImportsFrom => &["go", "rust", "typescript", "tsx", "python", "java"],
+            Self::Implements => &["rust", "typescript", "tsx", "java"],
+            Self::ReExports => &["rust", "typescript", "tsx"],
             Self::Embeds => &["go"],
             Self::Overrides | Self::MixesIn => &[],
         }
@@ -1497,7 +1498,8 @@ mod tests {
 
     use super::CallGraphIndex;
     use crate::{
-        CodeGraphError, CodeGraphRelationKind, CodeGraphRelationSupport, build_go_codegraph,
+        CodeGraphError, CodeGraphRelationKind, CodeGraphRelationSupport, build_codegraph,
+        build_go_codegraph,
     };
 
     #[test]
@@ -1902,5 +1904,61 @@ mod tests {
         let explanation = index.explain("caller.go::caller").expect("explanation");
         assert_eq!(explanation.relation_counts["calls"], 1);
         assert_eq!(explanation.metadata.manifest_key, artifact.manifest_key);
+    }
+
+    #[test]
+    fn java_project_reports_implements_and_depends_on_capabilities() {
+        let directory = tempdir().expect("tempdir");
+        fs::write(
+            directory.path().join("pom.xml"),
+            r"<project>
+  <groupId>com.example</groupId>
+  <artifactId>demo</artifactId>
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+    </dependency>
+  </dependencies>
+</project>
+",
+        )
+        .expect("pom");
+        fs::create_dir_all(directory.path().join("src/main/java/demo")).expect("source directory");
+        fs::write(
+            directory.path().join("src/main/java/demo/App.java"),
+            "package demo;\n\npublic class App { }\n",
+        )
+        .expect("source");
+
+        let artifact = build_codegraph(directory.path()).expect("graph");
+        let index = CallGraphIndex::new(&artifact);
+        let capabilities = index.capabilities();
+        assert_eq!(capabilities.project_languages, ["java"]);
+        let status = |relation: &str| {
+            capabilities
+                .relation_capabilities
+                .iter()
+                .find(|capability| capability.relation == relation)
+                .unwrap_or_else(|| panic!("{relation} capability"))
+                .status
+        };
+        assert_eq!(status("implements"), CodeGraphRelationSupport::Supported);
+        assert_eq!(status("depends_on"), CodeGraphRelationSupport::Supported);
+        assert_eq!(status("calls"), CodeGraphRelationSupport::Supported);
+        assert_eq!(status("embeds"), CodeGraphRelationSupport::Unsupported);
+        assert_eq!(status("re_exports"), CodeGraphRelationSupport::Unsupported);
+        assert_eq!(status("overrides"), CodeGraphRelationSupport::Reserved);
+
+        let dependencies: BTreeSet<&str> = artifact
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == "depends_on")
+            .filter_map(|edge| edge.target_name.as_deref())
+            .collect();
+        assert_eq!(
+            dependencies,
+            BTreeSet::from(["org.junit.jupiter:junit-jupiter"])
+        );
     }
 }

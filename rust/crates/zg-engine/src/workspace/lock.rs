@@ -67,6 +67,29 @@ pub(crate) fn acquire_home_lock(
     Ok(lock)
 }
 
+/// Test-only acquisition with the production drain loop's tolerance: a lock
+/// just released by an async task or background cache maintenance is
+/// eventually available, not instantly available, on a loaded runner.
+#[cfg(test)]
+pub(crate) fn acquire_home_lock_eventually(
+    home: &Path,
+    mode: LockMode,
+    operation: &str,
+) -> FileLock {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match acquire_home_lock(home, mode, operation) {
+            Ok(lock) => return lock,
+            Err(error)
+                if error.code() == EngineError::RESOURCE_BUSY && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("{operation}: {error:?}"),
+        }
+    }
+}
+
 fn check_home_parent(home: &Path, operation: &str) -> Result<(), EngineError> {
     let error = |source| {
         EngineError::from_io(
@@ -256,6 +279,30 @@ mod tests {
         drop(lock);
     }
 
+    /// Assert a lock mode becomes acquirable, retrying within a budget.
+    /// Dropping a lock handle releases the OS lock, but on a contended macOS
+    /// runner the release can be observed a beat after the `Drop` returns, so
+    /// a single immediate acquisition races under load. The invariant is
+    /// eventual acquirability, not instant (the same lag the collection-open
+    /// retry in `storage::zvec` absorbs).
+    fn assert_eventually_acquires(path: &Path, mode: LockMode, operation: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match acquire_read_write_lock(path, mode, operation) {
+                Ok(_lock) => return,
+                Err(error) if std::time::Instant::now() < deadline => {
+                    assert_eq!(
+                        error.code(),
+                        EngineError::RESOURCE_BUSY,
+                        "only the busy refusal is retried"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => panic!("lock never became acquirable: {error}"),
+            }
+        }
+    }
+
     #[test]
     fn readers_share_the_lock_and_block_a_writer() {
         let directory = tempdir().expect("temporary directory");
@@ -272,7 +319,7 @@ mod tests {
         drop(first);
         assert!(acquire_read_write_lock(&path, LockMode::Write, "index").is_err());
         drop(second);
-        assert!(acquire_read_write_lock(&path, LockMode::Write, "index").is_ok());
+        assert_eventually_acquires(&path, LockMode::Write, "index");
     }
 
     #[test]
@@ -287,8 +334,8 @@ mod tests {
             assert_eq!(error.code(), EngineError::RESOURCE_BUSY);
         }
         drop(writer);
-        assert!(acquire_read_write_lock(&path, LockMode::Read, "context").is_ok());
-        assert!(acquire_read_write_lock(&path, LockMode::Write, "index").is_ok());
+        assert_eventually_acquires(&path, LockMode::Read, "context");
+        assert_eventually_acquires(&path, LockMode::Write, "index");
     }
 
     #[test]

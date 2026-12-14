@@ -1,0 +1,625 @@
+{
+  "schema_version": 1,
+  "arm": "ast-grep",
+  "description": "ast-grep idiom expressions per fixture (combined)",
+  "ast_grep_version": "0.51.3",
+  "ast_grep_sha256": "692f48460b123f3abb00e86f85dcbf72ce963d91bd66e8e0372a2f6bf7089c60",
+  "ast_grep_source": "ast-grep 0.51.3 official release binary (github.com/ast-grep/ast-grep tag 0.51.3); zip checksums and both platform binary shas in ast_grep_release",
+  "ast_grep_release": {
+    "tag": "0.51.3",
+    "macos_zip_sha256": "7954eab1e2803d1485f263377be7f359db6d3915312b5d773cd575eb009330b1",
+    "linux_zip_sha256": "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47",
+    "macos_binary_sha256": "692f48460b123f3abb00e86f85dcbf72ce963d91bd66e8e0372a2f6bf7089c60",
+    "linux_binary_sha256": "9abc33cdb0e75c909bead3cefb94deccb1e4d71751392ff5f5bff7d1d09d6861"
+  },
+  "fixtures": {
+    "go-inventory-audit-v1": {
+      "language": "go",
+      "expressions": [
+        {
+          "query_id": "mutex-deferred-unlock-methods",
+          "expressible": true,
+          "pattern": "defer $S.mu.$F()"
+        },
+        {
+          "query_id": "context-value-plumbing",
+          "expressible": true,
+          "patterns": [
+            "context.WithValue($X, $K, $V)",
+            "$CTX.Value($K{}).($T)"
+          ],
+          "note": "ctx.Value matches only as part of its type-assertion expression; explicit arities because $$$ in argument position matches nothing in the Go grammar."
+        },
+        {
+          "query_id": "error-returning-constructors",
+          "expressible": true,
+          "patterns": [
+            "return errors.New($MSG)",
+            "return $A, errors.New($MSG)",
+            "return &AccessDenied{$$$FIELDS}"
+          ],
+          "note": "Type-specific error pattern: the generic return &$ERR{$$$F} over-matches pointer constructors of non-error types (same lesson as the Java arm); multi-value returns need their own pattern."
+        },
+        {
+          "query_id": "ranged-loop-with-skip",
+          "expressible": true,
+          "pattern": "for _, $X := range $M {\n\t\t$$$PRE\n\t\tif $COND {\n\t\t\tcontinue\n\t\t}\n\t\t$$$POST\n\t}"
+        },
+        {
+          "query_id": "nil-receiver-guard-methods",
+          "expressible": true,
+          "patterns": [
+            "if $R == nil {\n\t\treturn\n\t}",
+            "if $R == nil {\n\t\treturn $V\n\t}"
+          ],
+          "note": "Matches nil-guard early returns on receivers and parameters alike; the truth grades the parameter-guard case accordingly."
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "expressible": true,
+          "rule": "language: Go\nrule:\n  any:\n    - kind: identifier\n      regex: \"^AssetState$\"\n    - kind: type_identifier\n      regex: \"^AssetState$\"",
+          "note": "Whole-identifier matching via kind+regex rules."
+        },
+        {
+          "query_id": "regex-access-denied-error",
+          "expressible": true,
+          "rule": "language: Go\nrule:\n  kind: interpreted_string_literal\n  regex: access denied",
+          "note": "Regex over Go string-literal nodes."
+        },
+        {
+          "query_id": "exact-audit-write-permission",
+          "expressible": true,
+          "pattern": "\"audit:write\""
+        },
+        {
+          "query_id": "regex-context-key-type",
+          "expressible": true,
+          "rule": "language: Go\nrule:\n  any:\n    - kind: identifier\n      regex: \"^assetStateKey$\"\n    - kind: type_identifier\n      regex: \"^assetStateKey$\"",
+          "note": "Anchored whole-identifier matching."
+        }
+      ]
+    },
+    "go-workflow-discovery-v1": {
+      "language": "go",
+      "expressions": [
+        {
+          "query_id": "mutex-deferred-unlock-methods",
+          "expressible": true,
+          "pattern": "defer $S.mu.$F()"
+        },
+        {
+          "query_id": "context-value-plumbing",
+          "expressible": true,
+          "patterns": [
+            "context.WithValue($X, $K, $V)",
+            "$CTX.Value($K{}).($T)"
+          ],
+          "note": "ctx.Value matches only as part of its type-assertion expression; variadic $$$ in argument position matches nothing in the Go grammar, so explicit arities are used."
+        },
+        {
+          "query_id": "error-returning-constructors",
+          "expressible": true,
+          "rule": "language: Go\nrule:\n  any:\n    - pattern: return fmt.Errorf($$$ARGS)\n    - pattern: return $A, fmt.Errorf($$$ARGS)\n    - pattern: return &ValidationError{$$$FIELDS}",
+          "note": "Rule form: plain patterns over-match pointer constructors of non-error types and miss multi-value returns."
+        },
+        {
+          "query_id": "ranged-loop-with-skip",
+          "expressible": true,
+          "pattern": "for _, $X := range $M {\n\t\t$$$PRE\n\t\tif $COND {\n\t\t\tcontinue\n\t\t}\n\t\t$$$POST\n\t}"
+        },
+        {
+          "query_id": "variadic-recorder-signature",
+          "expressible": true,
+          "pattern": "func ($RECV *$T) $NAME($$$ARGS ...string) {\n\t$$$BODY\n}"
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "expressible": true,
+          "rule": "language: Go\nrule:\n  any:\n    - kind: identifier\n      regex: \"^WorkflowState$\"\n    - kind: type_identifier\n      regex: \"^WorkflowState$\"",
+          "note": "Whole-identifier matching via kind+regex rules; matches the type name wherever it appears as a complete identifier."
+        },
+        {
+          "query_id": "regex-missing-parameter-error",
+          "expressible": true,
+          "pattern": "\"missing workflow parameter %q\"",
+          "note": "Matchable only as an exact Go string-literal node; the free-text regex form is not expressible."
+        },
+        {
+          "query_id": "exact-recommended-source-tag",
+          "expressible": true,
+          "pattern": "map[string]string{\"source\": \"recommended\"}",
+          "note": "Matchable as a composite literal; the two-line source form with tab is not a single node."
+        },
+        {
+          "query_id": "regex-context-key-type",
+          "expressible": true,
+          "rule": "language: Go\nrule:\n  any:\n    - kind: identifier\n      regex: \"^workflowStateKey$\"\n    - kind: type_identifier\n      regex: \"^workflowStateKey$\"",
+          "note": "Anchored whole-identifier matching via kind+regex rules for the key type and its uses."
+        }
+      ]
+    },
+    "java-inventory-audit-v1": {
+      "language": "java",
+      "expressions": [
+        {
+          "query_id": "guarded-set-insertion",
+          "expressible": true,
+          "pattern": "if ($X != null && !$X.isBlank()) $$$REST"
+        },
+        {
+          "query_id": "state-from-context",
+          "expressible": true,
+          "pattern": "$STATE instanceof $TYPE $VAR ? $A : $B"
+        },
+        {
+          "query_id": "throw-on-enforcement",
+          "expressible": true,
+          "patterns": [
+            "throw new AccessDenied($P);",
+            "throw new IllegalArgumentException($MSG);",
+            "throw new IllegalStateException($MSG);",
+            "$O.orElseThrow(() -> new IllegalArgumentException($M))"
+          ],
+          "note": "Type-specific throw patterns: the generic throw new $ERR($MSG); over-matches constructors of non-exception types (same lesson as the Go arm); the lambda orElseThrow site needs its own pattern."
+        },
+        {
+          "query_id": "stream-filter-skip",
+          "expressible": true,
+          "patterns": [
+            "$X.stream().filter($P).toList()",
+            "$X.stream().filter($P).findFirst()"
+          ],
+          "note": "Explicit terminal operations; findFirst and toList do not unify under one pattern."
+        },
+        {
+          "query_id": "null-guard-early-returns",
+          "expressible": true,
+          "pattern": "if ($STATE != null) $$$REST"
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "expressible": true,
+          "rule": "language: Java\nrule:\n  any:\n    - kind: identifier\n      regex: \"^ScanState$\"\n    - kind: type_identifier\n      regex: \"^ScanState$\"",
+          "note": "Whole-identifier matching via kind+regex rules; import-statement hits fall outside every unit span and are reported as unmatched, never silently dropped."
+        },
+        {
+          "query_id": "regex-access-denied-error",
+          "expressible": true,
+          "rule": "language: Java\nrule:\n  kind: string_literal\n  regex: permission not granted",
+          "note": "Regex over Java string-literal nodes; matches the concatenated message prefix."
+        },
+        {
+          "query_id": "exact-audit-write-permission",
+          "expressible": true,
+          "pattern": "\"audit:write\""
+        },
+        {
+          "query_id": "regex-context-key",
+          "expressible": true,
+          "rule": "language: Java\nrule:\n  kind: string_literal\n  regex: \"^\\\"scanState\\\"$\"",
+          "note": "Anchored to the quoted string literal; the like-named class identifier does not match."
+        }
+      ]
+    },
+    "java-workflow-discovery-v1": {
+      "language": "java",
+      "expressions": [
+        {
+          "query_id": "record-value-declarations",
+          "expressible": true,
+          "rule": "language: Java\nrule:\n  kind: record_declaration",
+          "note": "Pattern form matches only single-line-bodied records; the record_declaration kind matches all four."
+        },
+        {
+          "query_id": "instanceof-ternary-fallback",
+          "expressible": true,
+          "pattern": "$STATE instanceof $TYPE $VAR ? $A : $B"
+        },
+        {
+          "query_id": "throw-on-policy-failure",
+          "expressible": true,
+          "patterns": [
+            "throw new IllegalStateException($MSG);",
+            "throw new ValidationException();",
+            "throw new IllegalArgumentException($MSG);",
+            "$O.orElseThrow(() -> new IllegalStateException($M))"
+          ]
+        },
+        {
+          "query_id": "stream-filter-tolist",
+          "expressible": true,
+          "pattern": "$X.stream().filter($P).toList()"
+        },
+        {
+          "query_id": "guarded-set-insertion",
+          "expressible": true,
+          "pattern": "if ($X != null && !$X.isBlank()) $$$REST"
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "expressible": true,
+          "rule": "language: Java\nrule:\n  any:\n    - kind: identifier\n      regex: \"^WorkflowState$\"\n    - kind: type_identifier\n      regex: \"^WorkflowState$\"",
+          "note": "Whole-identifier matching via kind+regex rules."
+        },
+        {
+          "query_id": "regex-invalid-parameters-error",
+          "expressible": true,
+          "rule": "language: Java\nrule:\n  kind: string_literal\n  regex: workflow parameters",
+          "note": "Regex over string-literal nodes; both rejection messages match."
+        },
+        {
+          "query_id": "exact-recommended-source-tag",
+          "expressible": true,
+          "pattern": "\"recommended\""
+        },
+        {
+          "query_id": "regex-context-key",
+          "expressible": true,
+          "rule": "language: Java\nrule:\n  kind: string_literal\n  regex: \"^\\\"workflowState\\\"$\"",
+          "note": "Anchored to the quoted string literal, so the like-named private field identifier does not match; the field occurrences are covered by zvec's substring text mode and graded in the truth."
+        }
+      ]
+    },
+    "python-inventory-audit-v1": {
+      "language": "python",
+      "expressions": [
+        {
+          "query_id": "dataclass-state-declarations",
+          "expressible": true,
+          "rule": "language: python\nrule:\n  kind: class_definition\n  inside:\n    kind: decorated_definition\n    has:\n      kind: decorator\n      has:\n        kind: identifier\n        regex: \"^dataclass$\"",
+          "note": "Rule form required: the plain @dataclass pattern matches the decorator node one line above every class span in this manifest and would map to no unit; matching the class_definition inside a decorated_definition with a dataclass decorator keeps the match inside the span. Verified live: 9 matches, one per graded dataclass."
+        },
+        {
+          "query_id": "dict-get-default-lookup",
+          "expressible": true,
+          "patterns": ["$O.get($K, $D)", "$O.get($K)"],
+          "note": "Two arities: the one-arg form catches the None-fallback lookups (context.get, self.assets.get), the two-arg form the explicit-default lookups (counts.get(..., 0), parameters.get(..., {}))."
+        },
+        {
+          "query_id": "raise-on-enforcement-failure",
+          "expressible": true,
+          "pattern": "raise $E($MSG)"
+        },
+        {
+          "query_id": "comprehension-with-condition",
+          "expressible": true,
+          "rule": "language: python\nrule:\n  any:\n    - kind: list_comprehension\n      has: {kind: if_clause}\n    - kind: dictionary_comprehension\n      has: {kind: if_clause}\n    - kind: generator_expression\n      has: {kind: if_clause}\n    - kind: set_comprehension\n      has: {kind: if_clause}",
+          "note": "Pattern form cannot express a filtered comprehension body; kind+has(if_clause) over the four comprehension kinds matches all four graded units. The decoratorless dict comprehension in AssetRegistry.__init__ correctly does not match (no if clause)."
+        },
+        {
+          "query_id": "none-guard-early-returns",
+          "expressible": true,
+          "pattern": "if $X is None:\n    $$$BODY",
+          "note": "Matches any is-None guard regardless of body; the truth grades the raise-instead-of-return case (handle_select_asset) accordingly."
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "expressible": true,
+          "rule": "language: python\nrule:\n  kind: identifier\n  regex: \"^ScanState$\"",
+          "note": "Whole-identifier matching via kind+regex; Python annotations and class names are identifier nodes (no type_identifier kind exists). Import-line matches fall outside unit spans and are reported as unmatched."
+        },
+        {
+          "query_id": "regex-access-denied-error",
+          "expressible": true,
+          "rule": "language: python\nrule:\n  kind: string\n  regex: access denied",
+          "note": "Regex over string-literal nodes; tree-sitter-python f-strings are kind string, so the __str__ f-string matches."
+        },
+        {
+          "query_id": "exact-audit-write-permission",
+          "expressible": true,
+          "pattern": "\"audit:write\""
+        },
+        {
+          "query_id": "regex-context-key",
+          "expressible": true,
+          "rule": "language: python\nrule:\n  any:\n    - kind: string\n      regex: \"^\\\"scan_state\\\"$\"\n    - kind: identifier\n      regex: \"^_scan_state_key$\"",
+          "note": "Anchored string literal for the key definition plus the identifier for the constant used by state_from_context, mirroring the Go arm's identifier-regex approach to context keys."
+        }
+      ]
+    },
+    "python-workflow-discovery-v1": {
+      "language": "python",
+      "expressions": [
+        {
+          "query_id": "dict-get-default-lookup",
+          "expressible": true,
+          "patterns": ["$O.get($K, $D)", "$O.get($K)"]
+        },
+        {
+          "query_id": "comprehension-with-condition",
+          "expressible": true,
+          "rule": "language: python\nrule:\n  any:\n    - kind: list_comprehension\n      has: {kind: if_clause}\n    - kind: dictionary_comprehension\n      has: {kind: if_clause}\n    - kind: generator_expression\n      has: {kind: if_clause}\n    - kind: set_comprehension\n      has: {kind: if_clause}",
+          "note": "Pattern form cannot express a filtered comprehension body; kind+has(if_clause) over the four comprehension kinds matches all three graded units."
+        },
+        {
+          "query_id": "raise-on-validation-failure",
+          "expressible": true,
+          "pattern": "raise $E($MSG)"
+        },
+        {
+          "query_id": "dataclass-decorated-declarations",
+          "expressible": true,
+          "pattern": "@dataclass",
+          "note": "Matches the decorator node at the head of each class span, which normalizes to the enclosing class unit."
+        },
+        {
+          "query_id": "field-default-factory",
+          "expressible": true,
+          "pattern": "field(default_factory=$F)"
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "expressible": true,
+          "rule": "language: python\nrule:\n  kind: identifier\n  regex: \"^WorkflowState$\"",
+          "note": "Whole-identifier matching via kind+regex; Python annotations are identifier nodes (no type_identifier kind exists)."
+        },
+        {
+          "query_id": "regex-invalid-parameters-error",
+          "expressible": true,
+          "rule": "language: python\nrule:\n  kind: string\n  regex: invalid workflow parameters",
+          "note": "Regex over string-literal nodes; kind string is the tree-sitter-python string node kind."
+        },
+        {
+          "query_id": "exact-recommended-source-tag",
+          "expressible": true,
+          "pattern": "\"recommended\""
+        },
+        {
+          "query_id": "regex-context-key",
+          "expressible": true,
+          "rule": "language: python\nrule:\n  kind: string\n  regex: \"^\\\"workflow_state\\\"$\"",
+          "note": "Anchored to the quoted string literal so the like-named validator attribute does not match; the attribute occurrences are covered by zvec's substring text mode and graded in the truth."
+        }
+      ]
+    },
+    "rust-inventory-audit-v1": {
+      "language": "rust",
+      "expressions": [
+        {
+          "query_id": "guarded-shared-state-mutation",
+          "expressible": true,
+          "rule": "language: Rust\nrule:\n  kind: function_item\n  regex: \"&mut self\"",
+          "note": "Pattern form `fn $NAME(&mut self$$$REST)` matches nothing ($$$ after self in the parameter list does not match the Rust grammar); a kind+regex rule over function_item text is used instead. Matches exactly ScanState.add, PolicySet.grant, and AuditLedger.record."
+        },
+        {
+          "query_id": "context-state-extraction",
+          "expressible": true,
+          "pattern": "$CTX.get(\"scan_state\")",
+          "note": "Matches the context-map read in scan_state_from_context; the .cloned().unwrap_or_default() suffix is left open so the chain shape does not over-constrain."
+        },
+        {
+          "query_id": "error-returning-constructors",
+          "expressible": true,
+          "patterns": ["Err($E)", "$X.ok_or($M)?"],
+          "note": "Err($E) matches the three direct constructors (AccessDenied struct literal in require_permission, str literals in authorize_access and handle_select_asset); the ok_or-then-? pattern covers handle_select_asset's propagated constructor. The map_err arms reword an existing error rather than matching Err($E); the ?-only propagator in AuditLedger.record constructs no error node and is not ast-grep-expressible as construction; both are covered by the zvec arm."
+        },
+        {
+          "query_id": "iterator-filter-collect",
+          "expressible": true,
+          "patterns": [
+            "$X.filter($P).collect()",
+            "$X.filter($P).cloned().collect()",
+            "$X.filter($P).cloned()"
+          ],
+          "note": "Three chain shapes: filter+collect (AuditLedger.entries), filter+cloned+collect (filters_from_signal, AssetRegistry.list_assets), and filter+cloned consumed by extend (ScanState.add). The map+collect chain in AssetRegistry.new has no filter arm and is intentionally not matched."
+        },
+        {
+          "query_id": "guard-early-returns",
+          "expressible": true,
+          "pattern": "if $COND { return $V; }",
+          "note": "Matches if-expression blocks whose body is a single early return; the trailing semicolon is required (the semicolon-less pattern matches nothing). Matches all six guard early returns in the fixture, including the graded apply_tag_filters, review check_access, and the is_asset_in_scan_result fast path."
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "expressible": true,
+          "rule": "language: Rust\nrule:\n  kind: type_identifier\n  regex: \"^ScanState$\"",
+          "note": "Whole-identifier matching via kind+regex rules; matches the type name wherever it appears as a complete type identifier (struct decl, impl header, signatures)."
+        },
+        {
+          "query_id": "regex-permission-missing-error",
+          "expressible": true,
+          "rule": "language: Rust\nrule:\n  kind: string_literal\n  regex: \"permission missing\"",
+          "note": "Regex over string-literal nodes; matches the two fail-closed enforcement messages."
+        },
+        {
+          "query_id": "exact-audit-write-permission",
+          "expressible": true,
+          "pattern": "\"audit:write\"",
+          "note": "Matchable as a Rust string-literal node; matches only the enforcement literal, not the \"audit:write permission missing\" message in select_asset.rs (no closing quote directly after write)."
+        },
+        {
+          "query_id": "regex-context-key",
+          "expressible": true,
+          "rule": "language: Rust\nrule:\n  any:\n    - kind: field_identifier\n      regex: \"^scan_state$\"\n    - kind: identifier\n      regex: \"^scan_state$\"\n    - kind: string_literal\n      regex: \"^\\\"scan_state\\\"$\"",
+          "note": "Anchored whole-identifier matching over field_identifier/identifier plus the quoted string-literal key. Only the string literal in scan_state_from_context matches here (the fixture has no scan_state field, and the accessor name scan_state_from_context is not the whole identifier); the review.rs call-site occurrence is covered by the zvec regex arm."
+        }
+      ]
+    },
+    "rust-workflow-discovery-v1": {
+      "language": "rust",
+      "expressions": [
+        {
+          "query_id": "guarded-shared-state-mutation",
+          "expressible": true,
+          "rule": "language: Rust\nrule:\n  kind: function_item\n  regex: \"&mut self\"",
+          "note": "Pattern form `fn $NAME(&mut self$$$REST)` matches nothing ($$$ after self in the parameter list does not match the Rust grammar); a kind+regex rule over function_item text is used instead. Matches exactly WorkflowState.add and WorkflowValidator.set_workflow_state."
+        },
+        {
+          "query_id": "context-state-extraction",
+          "expressible": true,
+          "pattern": "$CTX.get(\"workflow_state\")",
+          "note": "Matches the context-map read in state_from_context; the .cloned().unwrap_or_default() suffix is left open so the chain shape does not over-constrain."
+        },
+        {
+          "query_id": "error-returning-constructors",
+          "expressible": true,
+          "patterns": ["Err($E)", "$X.ok_or($M)?"],
+          "note": "Err($E) matches the three direct constructors (ValidationError literal, format! call, str literal); the ok_or-then-? pattern covers handle_select_workflow's propagated constructor. The `?`-only propagators in retry.rs construct no error node and are not ast-grep-expressible as construction; they are covered by the zvec arm."
+        },
+        {
+          "query_id": "iterator-filter-collect",
+          "expressible": true,
+          "patterns": [
+            "$X.filter($P).collect()",
+            "$X.filter($P).cloned().collect()",
+            "$X.filter($P).cloned()"
+          ],
+          "note": "Three chain shapes: direct filter+collect (apply_label_filters), filter+cloned+collect (list_workflows), and filter+cloned consumed by extend or a turbofish collect::<Vec<_>>() (WorkflowState.add, validate_workflow_parameters). The turbofish collect is not matched by $X.filter($P).cloned().collect() because of the generic argument node."
+        },
+        {
+          "query_id": "slice-recorder-signature",
+          "expressible": true,
+          "rule": "language: Rust\nrule:\n  kind: function_item\n  regex: 'workflow_ids: &\\[String\\]'",
+          "note": "Slice-typed parameter text matched over function_item nodes; a pattern with $$$ in parameter position does not match (same variadic quirk as Go). Matches WorkflowState.add and record_discovered_workflows."
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "expressible": true,
+          "rule": "language: Rust\nrule:\n  kind: type_identifier\n  regex: \"^WorkflowState$\"",
+          "note": "Whole-identifier matching via kind+regex rules; matches the type name wherever it appears as a complete type identifier."
+        },
+        {
+          "query_id": "regex-invalid-parameters-error",
+          "expressible": true,
+          "rule": "language: Rust\nrule:\n  kind: string_literal\n  regex: \"workflow parameters\"",
+          "note": "Regex over string-literal nodes; matches the invalid-parameters rejection message."
+        },
+        {
+          "query_id": "exact-recommended-source-tag",
+          "expressible": true,
+          "pattern": "\"recommended\"",
+          "note": "Matchable as a Rust string-literal node; matches only the source-tag literal, not the unquoted recommended field accesses."
+        },
+        {
+          "query_id": "regex-context-key",
+          "expressible": true,
+          "rule": "language: Rust\nrule:\n  any:\n    - kind: field_identifier\n      regex: \"^workflow_state$\"\n    - kind: identifier\n      regex: \"^workflow_state$\"\n    - kind: string_literal\n      regex: \"^\\\"workflow_state\\\"$\"",
+          "note": "Anchored whole-identifier matching over field_identifier (struct field decl/uses) plus the quoted string-literal key; matches the context key and the validator field occurrences."
+        }
+      ]
+    },
+    "typescript-inventory-audit-v1": {
+      "language": "typescript",
+      "expressions": [
+        {
+          "query_id": "guarded-set-insertion",
+          "expressible": true,
+          "pattern": "if ($COND) $X.add($V);"
+        },
+        {
+          "query_id": "context-map-plumbing",
+          "expressible": true,
+          "patterns": [
+            "context.get($KEY)",
+            "$STATE instanceof $TYPE ? $A : $B"
+          ],
+          "note": "The literal receiver context.get matches only the context read in stateFromContext; the metavariable form $CTX.get($KEY) also matches the registry's ReadonlyMap.get in getAsset, so the receiver is pinned. The instanceof ternary covers the fallback arm."
+        },
+        {
+          "query_id": "throw-on-policy-failure",
+          "expressible": true,
+          "patterns": ["throw new Error($MSG);", "throw $E;"],
+          "note": "throw new Error($MSG) matches the two constructed-error throws in handleSelectAsset; throw $E additionally matches the rethrows (throw denied / throw recorded), all within the same unit."
+        },
+        {
+          "query_id": "array-filter-pipeline",
+          "expressible": true,
+          "pattern": "$X.filter($F)",
+          "note": "Matches every .filter(...) call site (registry listing, tag filtering, ledger entries); .map and .slice call sites are deliberately not matched."
+        },
+        {
+          "query_id": "undefined-guard-early-exit",
+          "expressible": true,
+          "patterns": [
+            "if ($X !== undefined) return $V;",
+            "if ($X === undefined) throw $E;",
+            "if ($X !== undefined) throw $E;",
+            "if ($X.length === 0) return $V;"
+          ],
+          "note": "The last pattern matches the empty-collection early return in applyTagFilters, which the truth grades as a guard variant; a generic if ($X !== undefined) $BODY form would over-match, so exit kinds are enumerated."
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "expressible": true,
+          "rule": "language: TypeScript\nrule:\n  any:\n    - kind: identifier\n      regex: \"^AssetState$\"\n    - kind: type_identifier\n      regex: \"^AssetState$\"",
+          "note": "Whole-identifier matching via kind+regex rules; in TypeScript the class name and type positions are type_identifier and value positions are identifier."
+        },
+        {
+          "query_id": "regex-access-denied-error",
+          "expressible": true,
+          "rule": "language: TypeScript\nrule:\n  kind: template_string\n  regex: access denied",
+          "note": "The message lives in a template literal (backticks with a ${permission} substitution), so the string kind does not match; the template_string kind with a regex does."
+        },
+        {
+          "query_id": "exact-audit-write-permission",
+          "expressible": true,
+          "pattern": "\"audit:write\""
+        },
+        {
+          "query_id": "regex-context-key",
+          "expressible": true,
+          "rule": "language: TypeScript\nrule:\n  any:\n    - kind: string\n      regex: \"^\\\"assetState\\\"$\"\n    - kind: identifier\n      regex: \"^assetStateKey$\"",
+          "note": "The anchored string kind matches the quoted key literal; the identifier arm matches the assetStateKey constant and its use in stateFromContext, mirroring the Go arm's identifier-based context-key rule."
+        }
+      ]
+    },
+    "typescript-workflow-discovery-v1": {
+      "language": "typescript",
+      "expressions": [
+        {
+          "query_id": "interface-value-declarations",
+          "expressible": true,
+          "rule": "language: TypeScript\nrule:\n  kind: interface_declaration",
+          "note": "The interface_declaration kind matches all five interfaces; a pattern form would need one pattern per body shape."
+        },
+        {
+          "query_id": "instanceof-ternary-fallback",
+          "expressible": true,
+          "pattern": "$STATE instanceof $TYPE ? $A : $B"
+        },
+        {
+          "query_id": "throw-on-policy-failure",
+          "expressible": true,
+          "patterns": [
+            "throw new Error($MSG);",
+            "throw new ValidationError($MSG);"
+          ]
+        },
+        {
+          "query_id": "array-filter-pipeline",
+          "expressible": true,
+          "pattern": "$X.filter($F)",
+          "note": "Matches every .filter(...) call site including multi-line predicate bodies; the .find(...) analog in getWorkflow is deliberately not matched, mirroring the Java arm's toList-only pattern."
+        },
+        {
+          "query_id": "guarded-set-insertion",
+          "expressible": true,
+          "pattern": "if ($COND) $X.add($V);"
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "expressible": true,
+          "rule": "language: TypeScript\nrule:\n  any:\n    - kind: identifier\n      regex: \"^WorkflowState$\"\n    - kind: type_identifier\n      regex: \"^WorkflowState$\"",
+          "note": "Whole-identifier matching via kind+regex rules; in TypeScript the class name and type positions are type_identifier and value positions are identifier."
+        },
+        {
+          "query_id": "regex-invalid-parameters-error",
+          "expressible": true,
+          "rule": "language: TypeScript\nrule:\n  kind: template_string\n  regex: workflow parameters",
+          "note": "The message lives in a template literal (backticks with ${...} substitutions), so the string kind does not match; the template_string kind with a regex does."
+        },
+        {
+          "query_id": "exact-recommended-source-tag",
+          "expressible": true,
+          "pattern": "\"recommended\""
+        },
+        {
+          "query_id": "regex-context-key",
+          "expressible": true,
+          "rule": "language: TypeScript\nrule:\n  kind: string\n  regex: \"^\\\"workflowState\\\"$\"",
+          "note": "Anchored to the quoted string literal, so the like-named private field identifier in validator.ts does not match; the field occurrences are covered by zvec's substring text mode and graded in the truth."
+        }
+      ]
+    }
+  }
+}

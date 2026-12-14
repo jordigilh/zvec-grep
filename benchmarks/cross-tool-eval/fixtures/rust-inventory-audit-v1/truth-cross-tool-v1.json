@@ -1,0 +1,263 @@
+{
+  "schema_version": 1,
+  "suite_id": "cross-tool-rust-inventory-audit",
+  "fixture_id": "rust-inventory-audit-v1",
+  "judgment_status": "adjudicated",
+  "description": "Cross-tool query suite (categories a and b) for the Rust inventory-audit fixture, translating the Go inventory-audit intents into Rust idioms (mutex-guarded mutation -> &mut self methods, context.Value -> context-map extraction, errors.New -> Err/ok_or constructors, ranged-loop skip -> iterator filter chains, nil-receiver guards -> precondition early returns). Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here. Grading criterion (uniform, text-containment): 3 = declaration/core defining occurrence, 2 = same-file defining usage, 1 = qualifier-only or incidental occurrence.",
+  "queries": [
+    {
+      "id": "guarded-shared-state-mutation",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Impl methods that take &mut self and mutate shared state (the mutex-guarded-mutation analog in Go).",
+      "query": "impl methods that take a mutable self reference and mutate shared state",
+      "judgments": [
+        {
+          "unit_id": "src/inventory/state.rs::ScanState.add",
+          "grade": 3,
+          "rationale": "Takes &mut self and mutates the shared set: self.ids.extend(asset_ids.iter().filter(|id| !id.is_empty()).cloned())."
+        },
+        {
+          "unit_id": "src/permissions/policy.rs::PolicySet.grant",
+          "grade": 3,
+          "rationale": "Takes &mut self and mutates the shared map: self.granted.insert(name.to_owned(), Permission { ... })."
+        },
+        {
+          "unit_id": "src/audit/ledger.rs::AuditLedger.record",
+          "grade": 3,
+          "rationale": "Takes &mut self and mutates the shared ledger: self.records.push(record)."
+        },
+        {
+          "unit_id": "src/inventory/state.rs::ScanState",
+          "grade": 2,
+          "rationale": "Declares the ids: HashSet<String> field the guarded insertion mutates (span includes the impl block)."
+        },
+        {
+          "unit_id": "src/permissions/policy.rs::PolicySet",
+          "grade": 2,
+          "rationale": "Declares the granted: HashMap<String, Permission> field the mutator writes."
+        },
+        {
+          "unit_id": "src/audit/ledger.rs::AuditLedger",
+          "grade": 2,
+          "rationale": "Declares the records: Vec<AuditRecord> field the mutator pushes to."
+        }
+      ]
+    },
+    {
+      "id": "context-state-extraction",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that read the scan state back from a context-like map with a default fallback (the context.Value analog in Go).",
+      "query": "functions that read the scan state out of a context map",
+      "judgments": [
+        {
+          "unit_id": "src/inventory/state.rs::scan_state_from_context",
+          "grade": 3,
+          "rationale": "Reads the state via context.get(\"scan_state\").cloned().unwrap_or_default()."
+        },
+        {
+          "unit_id": "src/audit/review.rs::check_access",
+          "grade": 2,
+          "rationale": "Adjudicated: R3 (indirect exerciser). check_access calls the extraction accessor and consumes the extracted state: let state = scan_state_from_context(context); if !state.contains(asset_id) (review.rs:14-15). Per-query rule: callers that invoke the extraction accessor and consume its result exercise the queried concept (2); units that merely forward the context map (handle_select_asset, select_asset.rs:42,50, blind grade 1) stay adjacent (1). Consistent within the query: check_access is the only accessor-consuming caller among the graded units."
+        }
+      ]
+    },
+    {
+      "id": "error-returning-constructors",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions returning Result that construct a new error value on failure (Err(...), ok_or, or map_err to a fresh message).",
+      "query": "functions that return a newly created error",
+      "judgments": [
+        {
+          "unit_id": "src/permissions/enforcer.rs::Enforcer.require_permission",
+          "grade": 3,
+          "rationale": "Returns Err(AccessDenied { permission: name.to_owned() }) on enforcement failure."
+        },
+        {
+          "unit_id": "src/tools/select_asset.rs::authorize_access",
+          "grade": 3,
+          "rationale": "Returns Err(\"asset not in current scan result\") and maps enforcement failure to the fresh message \"asset:select permission missing\"."
+        },
+        {
+          "unit_id": "src/tools/select_asset.rs::handle_select_asset",
+          "grade": 3,
+          "rationale": "Constructs errors via .ok_or(\"unknown asset\")?, return Err(\"asset not covered by audit ledger\"), and .map_err(|_| \"audit:write permission missing\")?."
+        },
+        {
+          "unit_id": "src/audit/ledger.rs::AuditLedger.record",
+          "grade": 1,
+          "rationale": "Adjudicated: R3 (indirect exerciser / propagator). record returns Result<(), AccessDenied> but only propagates the enforcement error via self.enforcer.require_permission(\"audit:write\")? (ledger.rs:26) and constructs no new error value anywhere in its span (ledger.rs:25-29). The query targets constructors of fresh errors; a pure propagator is adjacent. Draft's own rationale concedes 'constructs no new error'; blind correct."
+        }
+      ]
+    },
+    {
+      "id": "iterator-filter-collect",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Iterator chains that filter elements and collect or extend with the survivors (the ranged-loop-with-skip analog in Go).",
+      "query": "iterator pipelines that filter and collect",
+      "judgments": [
+        {
+          "unit_id": "src/inventory/filters.rs::filters_from_signal",
+          "grade": 3,
+          "rationale": "signal.tags.iter().filter(|tag| !tag.is_empty()).cloned().collect() — skips empty tags before collecting required_tags."
+        },
+        {
+          "unit_id": "src/inventory/registry.rs::AssetRegistry.list_assets",
+          "grade": 3,
+          "rationale": "self.assets.values().filter(|asset| apply_tag_filters(asset, filters)).cloned().collect() — filters by tag match."
+        },
+        {
+          "unit_id": "src/audit/ledger.rs::AuditLedger.entries",
+          "grade": 3,
+          "rationale": "self.records.iter().filter(|record| record.asset_id == asset_id).collect() — filters entries by asset."
+        },
+        {
+          "unit_id": "src/inventory/state.rs::ScanState.add",
+          "grade": 3,
+          "rationale": "Filter chain consumed by extend instead of collect: asset_ids.iter().filter(|id| !id.is_empty()).cloned() inside self.ids.extend(...)."
+        }
+      ]
+    },
+    {
+      "id": "guard-early-returns",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions whose first statement returns early when a precondition fails (empty collection or absent membership) before touching dependent state (the nil-receiver-guard analog in Go).",
+      "query": "functions that return early when a guard precondition fails",
+      "judgments": [
+        {
+          "unit_id": "src/inventory/filters.rs::apply_tag_filters",
+          "grade": 2,
+          "rationale": "if filters.required_tags.is_empty() { return true; } guards the tag iteration before any matching. [post-reconciliation: demoted 3->2 — five symmetric precondition-guard sites in one query, no sole site; within-query uniformity per R4]"
+        },
+        {
+          "unit_id": "src/audit/review.rs::check_access",
+          "grade": 2,
+          "rationale": "if !state.contains(asset_id) { return false; } guards the ledger-coverage read. [post-reconciliation: demoted 3->2 — five symmetric precondition-guard sites in one query, no sole site; within-query uniformity per R4]"
+        },
+        {
+          "unit_id": "src/tools/select_asset.rs::is_asset_in_scan_result",
+          "grade": 1,
+          "rationale": "Adjudicated: if result.recommended_id == asset_id { return true; } (select_asset.rs:18-20) is a positive fast-path return on success, not an early return on a failed precondition; the query intent explicitly targets guards that fire when a precondition fails (empty collection or absent membership) before touching dependent state. Adjacent early-return shape only. Blind correct."
+        },
+        {
+          "unit_id": "src/permissions/enforcer.rs::Enforcer.require_permission",
+          "grade": 2,
+          "rationale": "Adjudicated: Own span contains a failed-precondition early return: if !self.check_access(name) { return Err(AccessDenied { .. }) } before any other effect (enforcer.rs:21-25). R4: guard-early-returns has multiple symmetric sites across the fixture (apply_tag_filters, review::check_access, require_permission, authorize_access, handle_select_asset) and no sole site, so symmetric sites grade 2, never 3. Blind correct; draft missed the site."
+        },
+        {
+          "unit_id": "src/tools/select_asset.rs::authorize_access",
+          "grade": 2,
+          "rationale": "Adjudicated: First statement early-returns Err when the membership precondition fails: if !is_asset_in_scan_result(result, asset_id) { return Err(\"asset not in current scan result\") } (select_asset.rs:31-33). R4: symmetric site among several, no sole site - grade 2. Blind correct; draft missed the site."
+        },
+        {
+          "unit_id": "src/tools/select_asset.rs::handle_select_asset",
+          "grade": 2,
+          "rationale": "Adjudicated: Early Err returns on failed preconditions before registry/ledger state is touched: authorize_access(...)? then if !check_access(context, ledger, asset_id) { return Err(\"asset not covered by audit ledger\") } (select_asset.rs:49-52). R4: symmetric site among several, no sole site - grade 2. Blind correct; draft missed the site."
+        }
+      ]
+    },
+    {
+      "id": "exact-state-type-name",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Locate the shared scan-state type by its exact name.",
+      "query": "ScanState",
+      "judgments": [
+        {
+          "unit_id": "src/inventory/state.rs::ScanState",
+          "grade": 3,
+          "rationale": "The struct declaration (pub struct ScanState) and its impl block."
+        },
+        {
+          "unit_id": "src/inventory/state.rs::scan_state_from_context",
+          "grade": 2,
+          "rationale": "Accessor returning the type; the name appears in the signature HashMap<String, ScanState> -> ScanState."
+        },
+        {
+          "unit_id": "src/audit/review.rs::check_access",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter (context: &HashMap<String, ScanState>); qualifier-only reference."
+        },
+        {
+          "unit_id": "src/tools/list_assets.rs::list_assets",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter (state: &mut ScanState); qualifier-only reference."
+        },
+        {
+          "unit_id": "src/tools/list_assets.rs::record_scanned",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter (state: &mut ScanState); qualifier-only reference."
+        },
+        {
+          "unit_id": "src/tools/select_asset.rs::handle_select_asset",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter (context: &HashMap<String, ScanState>); qualifier-only reference."
+        }
+      ]
+    },
+    {
+      "id": "regex-permission-missing-error",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the fail-closed enforcement error messages emitted when a permission is missing.",
+      "query": "permission missing",
+      "judgments": [
+        {
+          "unit_id": "src/tools/select_asset.rs::authorize_access",
+          "grade": 3,
+          "rationale": "Maps enforcement failure to the message \"asset:select permission missing\"."
+        },
+        {
+          "unit_id": "src/tools/select_asset.rs::handle_select_asset",
+          "grade": 3,
+          "rationale": "Maps the ledger write failure to the message \"audit:write permission missing\"."
+        }
+      ]
+    },
+    {
+      "id": "exact-audit-write-permission",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find where the audit-write permission is enforced before appending a ledger entry.",
+      "query": "\"audit:write\"",
+      "judgments": [
+        {
+          "unit_id": "src/audit/ledger.rs::AuditLedger.record",
+          "grade": 3,
+          "rationale": "Enforces audit:write via require_permission(\"audit:write\")? before appending; the core defining occurrence of the literal."
+        }
+      ]
+    },
+    {
+      "id": "regex-context-key",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the context key string and its users.",
+      "query": "scan_state",
+      "judgments": [
+        {
+          "unit_id": "src/inventory/state.rs::scan_state_from_context",
+          "grade": 3,
+          "rationale": "Reads the context via its key: context.get(\"scan_state\"); the name also appears in the function name."
+        },
+        {
+          "unit_id": "src/audit/review.rs::check_access",
+          "grade": 1,
+          "rationale": "Calls scan_state_from_context(context); the key fragment appears only inside the accessor name."
+        }
+      ]
+    }
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "threshold_agreement": 55.0,
+    "exact_agreement": 89.1,
+    "quadratic_weighted_kappa": 0.788,
+    "reconciled_disagreements": 18,
+    "reconciliation_file": "blind/reconciliations.json"
+  }
+}

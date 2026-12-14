@@ -84,6 +84,51 @@ fn source_range_cases() -> Vec<McpSearchPresentationCase> {
 }
 
 #[test]
+fn merged_member_symbols_do_not_render_as_text_sub_hits() {
+    // Merged value members stay in the structured result only: rendering
+    // them as text sub-hits inserts extra unit credits into consumers'
+    // line-ordered mappings (the java-inventory lane regression shape).
+    let mut result: ContextResult =
+        serde_json::from_value(fixtures().remove(0).result).expect("context fixture");
+    result.items.truncate(1);
+    let item = &mut result.items[0];
+    item.rank = 1;
+    item.relative_path = std::path::PathBuf::from("ledger.java");
+    item.matched_by = zg_engine::api::context::result::MatchedBy::FtsAndVector;
+    item.merged_symbols = vec![zg_engine::api::context::result::ContextMergedSymbol {
+        metadata: zg_engine::api::context::result::EntityMetadata::Code(
+            zg_engine::api::context::result::CodeMetadata {
+                symbol_type: Some(zg_engine::api::context::options::SymbolType::Value),
+                symbol_name: Some("REVIEW_BUDGET".into()),
+                scope: Some("Ledger".into()),
+                signature: None,
+                documentation: None,
+            },
+        ),
+        range: zg_engine::api::context::result::ContentRange::Text {
+            start_line: 12,
+            end_line: 12,
+            start_byte_offset: 300,
+            end_byte_offset: 340,
+            start_byte_column: 2,
+            end_byte_column: 42,
+        },
+    }];
+
+    let rendered = format_search_result(&result, SearchPreview::Full);
+
+    // Exactly one header line and no member symbol line.
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.starts_with('#'))
+            .count(),
+        1
+    );
+    assert!(!rendered.contains("REVIEW_BUDGET"));
+}
+
+#[test]
 fn engine_content_range_controls_source_line_numbers() {
     for case in source_range_cases() {
         let result: ContextResult = serde_json::from_value(case.result).expect("context");

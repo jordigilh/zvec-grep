@@ -12,7 +12,7 @@ use zg_codegraph::{
     CodeGraphRelationKind, build_codegraph, read_codegraph, refresh_codegraph, update_codegraph,
 };
 
-const LANGUAGES: [&str; 4] = ["go", "rust", "typescript", "python"];
+const LANGUAGES: [&str; 5] = ["go", "rust", "typescript", "python", "java"];
 
 #[derive(Debug, Deserialize)]
 struct FixtureTruth {
@@ -42,6 +42,8 @@ struct CallQrel {
     target_name: String,
     resolution: String,
     candidate_nodes: Vec<String>,
+    #[serde(default)]
+    late_bound: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -262,6 +264,11 @@ fn assert_call_qrels(artifact: &CodeGraphArtifact, truth: &FixtureTruth) {
         assert_eq!(
             edge.resolution.as_deref(),
             Some(expected.resolution.as_str())
+        );
+        assert_eq!(
+            edge.late_bound, expected.late_bound,
+            "late-bound flag for {} -> {}",
+            expected.caller, expected.target_name
         );
         assert!(edge.target.is_none());
         let actual_candidates = edge

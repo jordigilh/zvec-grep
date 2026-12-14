@@ -11,7 +11,7 @@ use std::{
 };
 
 #[cfg(target_os = "macos")]
-use std::{ffi::OsString, os::unix::process::CommandExt, process::Command};
+use std::{os::unix::process::CommandExt, process::Command};
 
 use tokio::runtime::Builder;
 use tracing::debug;
@@ -71,7 +71,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         _ => {}
     }
-    install_darwin_metal_residency_mitigation()?;
+    #[cfg(target_os = "macos")]
+    if may_initialize_metal(&plan) {
+        install_darwin_metal_residency_mitigation()?;
+    }
     // Emit after a possible re-exec so macOS prints each warning only once.
     warn();
     let debug = match &plan {
@@ -86,7 +89,42 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let runtime = Builder::new_multi_thread().enable_all().build()?;
 
-    runtime.block_on(Box::pin(execute_plan(plan)))
+    // Checked before the plan is moved into execute_plan.
+    let stdio_bridge = matches!(&plan, CliPlan::Server(ServerPlan::Stdio(_)));
+    let result = runtime.block_on(Box::pin(execute_plan(plan)));
+    if stdio_bridge {
+        // Tokio's blocking stdin read cannot be cancelled. Once the relay ends,
+        // exit without waiting for a client that is itself waiting for our EOF.
+        runtime.shutdown_background();
+    }
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn may_initialize_metal(plan: &CliPlan) -> bool {
+    match plan {
+        // Unlike upstream, this fork builds a missing index implicitly for every
+        // query plan — including read-only FTS ones — and the implicit build loads
+        // the local embedding model, so any non-rg query can still start Metal.
+        CliPlan::Query { mode, request, .. } => *mode != ClientMode::Server && !request.rg,
+        CliPlan::Index {
+            mode, operation, ..
+        } => *mode != ClientMode::Server && matches!(operation, IndexOperation::Build(_)),
+        // A launcher or stdio bridge starts a separate server-run process.
+        CliPlan::Server(ServerPlan::Run(_)) => true,
+        CliPlan::Server(
+            ServerPlan::Stdio(_) | ServerPlan::On(_) | ServerPlan::Off(_) | ServerPlan::Status(_),
+        )
+        | CliPlan::Status { .. }
+        | CliPlan::Graph { .. }
+        | CliPlan::GraphQuery { .. }
+        | CliPlan::Auth(_)
+        | CliPlan::Config(_)
+        | CliPlan::Install(_)
+        | CliPlan::Uninstall(_)
+        | CliPlan::Help(_)
+        | CliPlan::Version => false,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -101,18 +139,11 @@ fn install_darwin_metal_residency_mitigation() -> io::Result<()> {
     // Changing the process environment after Tokio starts is not thread-safe. Re-exec
     // before building the runtime so llama.cpp observes the same Metal default as main.
     let executable = std::env::current_exe()?;
-    let arguments = std::env::args_os().skip(1).collect::<Vec<OsString>>();
     let error = Command::new(executable)
-        .args(arguments)
+        .args(std::env::args_os().skip(1))
         .env("GGML_METAL_NO_RESIDENCY", "1")
         .exec();
     Err(error)
-}
-
-#[cfg(not(target_os = "macos"))]
-#[allow(clippy::unnecessary_wraps)]
-fn install_darwin_metal_residency_mitigation() -> io::Result<()> {
-    Ok(())
 }
 
 async fn execute_plan(plan: CliPlan) -> Result<(), Box<dyn Error>> {
@@ -553,19 +584,30 @@ async fn ensure_query_index(
         return Ok(false);
     }
 
-    let embedding = zg_engine::config::implicit_embedding_reference()?;
-    eprintln!("No index found; creating one with {embedding}.");
+    // This path only runs when the workspace has no index, so a configured
+    // local model can be passed explicitly without overriding a stored one.
+    // Resolving it here also keeps the query process's environment
+    // authoritative over the daemon's for server-mode first searches.
+    let configured = zg_engine::config::implicit_embedding_override()?;
+    match &configured {
+        Some(reference) => eprintln!("No index found; creating one with {reference}."),
+        None => eprintln!(
+            "No index found; creating one with the built-in local model for this repository."
+        ),
+    }
     // Implicit builds must not inherit remote credentials or authorization.
     let mut index_request = IndexOptions {
         root: Some(info.root),
-        embedding: Some(EmbeddingModelSpec {
-            reference: embedding,
+        embedding: configured.map(|reference| EmbeddingModelSpec {
+            reference,
             revision: None,
             cache_dir: None,
             endpoint: None,
             device: zg_engine::api::index::options::Device::Auto,
         }),
         device: request.device,
+        implicit: true,
+        suppress_environment: true,
         model_cache: request.model_cache.clone(),
         embedding_concurrency: request.embedding_concurrency,
         lock_timeout_ms: request.lock_timeout_ms,
@@ -955,7 +997,7 @@ async fn execute_server_plan(plan: ServerPlan) -> Result<(), Box<dyn Error>> {
             let config = server_config(args)?;
             let executable = std::env::current_exe()?;
             let status = zg_daemon::start_server(&executable, &config).await?;
-            write_server_status(&status);
+            write_server_status(&status, &config.home);
         }
         ServerPlan::Off(args) => {
             let home = zg_daemon::resolve_home(args.home)?;
@@ -965,12 +1007,12 @@ async fn execute_server_plan(plan: ServerPlan) -> Result<(), Box<dyn Error>> {
                 args.token_file.as_deref(),
             )
             .await?;
-            write_server_status(&status);
+            write_server_status(&status, &home);
         }
         ServerPlan::Status(args) => {
             let home = zg_daemon::resolve_home(args.home)?;
             let status = zg_daemon::server_status(&home).await?;
-            write_server_status(&status);
+            write_server_status(&status, &home);
             if args.check_ready && !status.ready {
                 return Err(io::Error::other("server is not ready").into());
             }
@@ -1007,7 +1049,7 @@ fn server_config(args: ServerStartArgs) -> Result<ServerConfig, Box<dyn Error>> 
     Ok(config)
 }
 
-fn write_server_status(status: &DaemonStatus) {
+fn write_server_status(status: &DaemonStatus, home: &Path) {
     let label = if status.ready {
         "ready"
     } else if status.running {
@@ -1024,6 +1066,21 @@ fn write_server_status(status: &DaemonStatus) {
     }
     if let Some(toolset) = &status.mcp_toolset {
         println!("MCP toolset: {toolset}");
+    }
+    if !status.ready {
+        // Name exactly what was consulted so a home mismatch between this
+        // client and a service-managed daemon deployment is obvious (#101).
+        let lock = zg_daemon::instance_lock_path(home);
+        let lock_state = if lock.exists() { "found" } else { "not found" };
+        println!("Home: {}", home.display());
+        println!("Lock: {} ({lock_state})", lock.display());
+        match &status.server_url {
+            Some(url) => println!("Probed URL: {url} (health check did not report ready)"),
+            None if lock.exists() => println!(
+                "Probed URL: none (daemon record exists at the lock path but no live daemon was identified)"
+            ),
+            None => println!("Probed URL: none (no daemon instance record at the lock path)"),
+        }
     }
 }
 
@@ -1053,6 +1110,39 @@ fn init_daemon_tracing(log: zg_daemon::rolling_log::RollingLog, debug: bool) {
         .with_writer(move || log.writer())
         .with_env_filter(filter)
         .try_init();
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn metal_startup_follows_the_process_that_runs_the_model() {
+    for (args, expected) in [
+        (&["--server", "run"][..], true),
+        (&["--server", "on"], false),
+        (&["--server", "--stdio"], false),
+        (&["--index", "--mode", "direct"], true),
+        (&["--index", "--mode", "auto"], true),
+        (&["--index", "--mode", "server"], false),
+        (&["--index", "--drop", "--mode", "direct", "--yes"], false),
+        (&["--mode", "server", "--vector", "needle"], false),
+        (&["--mode", "auto", "--vector", "needle"], true),
+        (&["--mode", "direct", "needle"], true),
+        // No path-lookup feature in this fork: a positional argument is a query,
+        // and any query can build a missing index, so it re-execs unlike upstream.
+        (&["--mode", "direct", "src/main.rs"], true),
+        (
+            &["--mode", "direct", "--fts", "needle", "--refresh", "off"],
+            true,
+        ),
+        (&["--rg", "needle"], false),
+        (&["--status", "--mode", "direct"], false),
+    ] {
+        let arguments = std::iter::once("zg").chain(args.iter().copied());
+        let plan = Cli::try_parse_from(arguments)
+            .expect("parse")
+            .into_plan(std::env::temp_dir())
+            .expect("plan");
+        assert_eq!(may_initialize_metal(&plan), expected, "{args:?}");
+    }
 }
 
 #[cfg(test)]

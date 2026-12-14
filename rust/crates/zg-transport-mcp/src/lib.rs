@@ -5,8 +5,11 @@
 
 mod consent;
 mod request;
+mod request_log;
 mod rg_format;
 mod search_format;
+
+pub use request_log::{REQUEST_RECORD_SCHEMA_VERSION, RequestRecord, RequestRecorder};
 
 pub use search_format::SearchPreview;
 
@@ -289,6 +292,9 @@ pub struct ZvecGrepMcpServer {
     codegraph_cache: Arc<CodeGraphIndexCache>,
     router: ToolRouter<Self>,
     consent_state: Arc<consent::ContinuationState>,
+    /// Per-request recorder (issue #114): the daemon installs a rotated
+    /// JSONL writer; direct servers run without one.
+    request_recorder: Option<Arc<dyn RequestRecorder>>,
 }
 
 #[derive(Default)]
@@ -378,7 +384,71 @@ impl ZvecGrepMcpServer {
             codegraph_cache: Arc::new(CodeGraphIndexCache::default()),
             router,
             consent_state: Arc::new(consent::ContinuationState::default()),
+            request_recorder: None,
         }
+    }
+
+    /// Installs a per-request recorder (issue #114). The recorder is
+    /// observability only: it never changes a call's outcome.
+    #[must_use]
+    pub fn with_request_recorder(mut self, recorder: Arc<dyn RequestRecorder>) -> Self {
+        self.request_recorder = Some(recorder);
+        self
+    }
+
+    /// The tool-call body behind the recording wrapper: argument validation,
+    /// consent gating, then routing.
+    async fn call_tool_validated(
+        &self,
+        request: CallToolRequestParams,
+        mut context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        if let Some(arguments) = &request.arguments {
+            for (field, value) in arguments {
+                if value.is_null()
+                    && !(request.name == "zvec_grep_index"
+                        && matches!(field.as_str(), "maxDepth" | "maxFileSizeBytes"))
+                {
+                    return Err(ErrorData::invalid_params(
+                        format!("{field} cannot be null; omit the field to use its default"),
+                        None,
+                    ));
+                }
+                if request.name == "zvec_grep_search"
+                    && matches!(
+                        field.as_str(),
+                        "hidden"
+                            | "noIgnore"
+                            | "ignoreFiles"
+                            | "maxDepth"
+                            | "maxFileSizeBytes"
+                            | "follow"
+                    )
+                {
+                    return Err(ErrorData::invalid_params(
+                        format!(
+                            "{field} configures scanning; use zvec_grep_index to change the indexed scope"
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
+        if self
+            .router
+            .list_all()
+            .iter()
+            .any(|tool| tool.name == request.name)
+        {
+            match self.consent_state.prepare(&request, &mut context) {
+                Ok(Some(result)) => return Ok(result),
+                Ok(None) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.router
+            .call(ToolCallContext::new(self, request, context))
+            .await
     }
 
     async fn codegraph_index(
@@ -409,12 +479,10 @@ impl ZvecGrepMcpServer {
         }
 
         let refresh_root = root.clone();
-        let (artifact, source_stamps) = tokio::task::spawn_blocking(move || {
+        let artifact = tokio::task::spawn_blocking(move || {
             let (_, artifact) = zg_engine::codegraph::refresh_codegraph(&refresh_root)
                 .map_err(|error| error.to_string())?;
-            let source_stamps = zg_engine::codegraph::codegraph_source_stamps(&refresh_root)
-                .map_err(|error| error.to_string())?;
-            Ok::<_, String>((artifact, source_stamps))
+            Ok::<_, String>(artifact)
         })
         .await
         .map_err(|error| format!("codegraph refresh task failed: {error}"))??;
@@ -426,6 +494,10 @@ impl ZvecGrepMcpServer {
             .insert(
                 root,
                 CachedCodeGraphIndex {
+                    // The stamps were taken before the refresh: an edit
+                    // landing during or after the refresh leaves a
+                    // mismatch, so the next lookup rebuilds instead of
+                    // serving the stale graph against newer stamps.
                     source_stamps,
                     index: Arc::clone(&index),
                 },
@@ -999,54 +1071,25 @@ impl ServerHandler for ZvecGrepMcpServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        mut context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if let Some(arguments) = &request.arguments {
-            for (field, value) in arguments {
-                if value.is_null()
-                    && !(request.name == "zvec_grep_index"
-                        && matches!(field.as_str(), "maxDepth" | "maxFileSizeBytes"))
-                {
-                    return Err(ErrorData::invalid_params(
-                        format!("{field} cannot be null; omit the field to use its default"),
-                        None,
-                    ));
-                }
-                if request.name == "zvec_grep_search"
-                    && matches!(
-                        field.as_str(),
-                        "hidden"
-                            | "noIgnore"
-                            | "ignoreFiles"
-                            | "maxDepth"
-                            | "maxFileSizeBytes"
-                            | "follow"
-                    )
-                {
-                    return Err(ErrorData::invalid_params(
-                        format!(
-                            "{field} configures scanning; use zvec_grep_index to change the indexed scope"
-                        ),
-                        None,
-                    ));
-                }
-            }
-        }
-        if self
-            .router
-            .list_all()
-            .iter()
-            .any(|tool| tool.name == request.name)
-        {
-            match self.consent_state.prepare(&request, &mut context) {
-                Ok(Some(result)) => return Ok(result),
-                Ok(None) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        self.router
-            .call(ToolCallContext::new(self, request, context))
-            .await
+        // One record per call (issue #114): argument validation failures are
+        // recorded too, so misconfigured clients are visible in the log. The
+        // recorder cannot change the outcome. The recordable fields are
+        // extracted before the request is consumed.
+        let started = std::time::Instant::now();
+        let name = request.name.clone();
+        let (root, arg) = request_log::extract_request_fields(request.arguments.as_ref());
+        let outcome = self.call_tool_validated(request, context).await;
+        request_log::record_tool_call(
+            self.request_recorder.as_ref(),
+            &name,
+            root,
+            arg,
+            started,
+            &outcome,
+        );
+        outcome
     }
 
     fn discover(
@@ -3120,6 +3163,7 @@ mod tests {
                 index_version: Some(2),
                 created_epoch_ms: 1,
                 updated_epoch_ms: 2,
+                provenance: None,
             }),
             status: Some(IndexStats {
                 entities_indexed: count,
@@ -3515,7 +3559,7 @@ mod tests {
     async fn codegraph_relation_qrels_are_stable_through_mcp_tools() {
         let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../zg-codegraph/tests/fixtures/codegraph-relations-20260928");
-        for language in ["go", "rust", "typescript", "python"] {
+        for language in ["go", "rust", "typescript", "python", "java"] {
             let fixture = fixture_root.join(language);
             let truth = read_relation_fixture_truth(&fixture);
             let workspace = copy_relation_fixture(&fixture, &truth);

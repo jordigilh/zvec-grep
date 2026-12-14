@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use zg_engine::api::context::{
     ContextResult,
     result::{
-        ContentRange, ContextItem, ContextItemKind, ContextItemStatus, ContextQueryGroupRole,
-        ContextSelectionReason, EmptyReason, EntityMetadata,
+        CodeMetadata, ContentRange, ContextItem, ContextItemKind, ContextItemStatus,
+        ContextQueryGroupRole, ContextSelectionReason, EmptyReason, EntityMetadata,
     },
 };
 
@@ -144,6 +144,21 @@ fn append_item(lines: &mut Vec<String>, item: &ContextItem, preview: SearchPrevi
     }
 }
 
+/// Formats a code symbol's `symbol:` line for declaration metadata.
+fn code_symbol_line(code: &CodeMetadata) -> Option<String> {
+    let name = code.symbol_name.as_ref()?;
+    let kind = code.symbol_type.map_or(String::new(), |kind| {
+        // SymbolType serializes to the public lowercase spelling.
+        let value = serde_json::to_value(kind).unwrap_or_default();
+        format!("{} ", value.as_str().unwrap_or_default())
+    });
+    let scope = code
+        .scope
+        .as_ref()
+        .map_or(String::new(), |scope| format!(" scope: {scope}"));
+    Some(format!("symbol: {kind}{name}{scope}"))
+}
+
 fn append_metadata(
     lines: &mut Vec<String>,
     item: &ContextItem,
@@ -155,17 +170,9 @@ fn append_metadata(
             if let Some(name) = &code.symbol_name
                 && ((item.kind == ContextItemKind::LexicalMatch && item.container.is_some())
                     || !outline.iter().chain(source).any(|line| line.contains(name)))
+                && let Some(line) = code_symbol_line(code)
             {
-                let kind = code.symbol_type.map_or(String::new(), |kind| {
-                    // SymbolType serializes to the public lowercase spelling.
-                    let value = serde_json::to_value(kind).unwrap_or_default();
-                    format!("{} ", value.as_str().unwrap_or_default())
-                });
-                let scope = code
-                    .scope
-                    .as_ref()
-                    .map_or(String::new(), |s| format!(" scope: {s}"));
-                lines.push(format!("symbol: {kind}{name}{scope}"));
+                lines.push(line);
             }
         }
         Some(EntityMetadata::Markdown(markdown)) => {

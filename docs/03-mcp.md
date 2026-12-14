@@ -89,8 +89,9 @@ open-world knowledge, current external facts, and web content that does not
 depend on local evidence use the appropriate external source instead.
 
 Every workspace tool input uses an absolute `root` visible to the daemon.
-Graph operations refresh a sidecar from current Go, Rust, TypeScript/TSX, and
-Python source before querying. The sidecar and in-memory query cache are scoped
+Graph operations refresh a sidecar from current Go, Rust, TypeScript/TSX,
+Python, and Java source before querying. The sidecar and in-memory query cache
+are scoped
 to the canonical root, so separate worktrees do not share graph state. Added,
 modified, deleted, and uncommitted source changes are reflected incrementally.
 Go, Rust, TypeScript, and Python callgraph queries can additionally consume
@@ -294,6 +295,7 @@ a new prompt. Older clients use reverse elicitation. No protected data is sent
 before consent, and FTS-only disables both vectors and refresh.
 
 HTTP discovery and tool lists advertise a one-hour private cache. Older HTTP
-sessions have a 256-session limit and 30-minute idle expiry; active requests remain
-protected. Closing stdio leaves the shared daemon running. Both transports are
+sessions have a 256-session limit and a 30-minute idle expiry by default;
+`ZVEC_GREP_MCP_SESSION_IDLE_SECONDS` changes the expiry, and active requests
+remain protected. Closing stdio leaves the shared daemon running. Both transports are
 covered by the normal Rust workspace tests and the three-platform Rust CI matrix.

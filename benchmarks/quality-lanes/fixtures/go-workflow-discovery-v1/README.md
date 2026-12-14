@@ -18,4 +18,6 @@ auditable.
 See [qeval results](./QEVAL_RESULTS.md) for measured runs, decisions, and the
 zvec-grep issue tracking retrieval experiments. The complete construction,
 replay, scoring, and provenance procedure is the
-[synthetic evaluation protocol](../../SYNTHETIC_EVALUATION.md).
+[synthetic evaluation protocol](../README.md). For evaluating zvec-grep against
+another tool, see the
+[cross-tool evaluation standard](../CROSS_TOOL_EVALUATION.md).

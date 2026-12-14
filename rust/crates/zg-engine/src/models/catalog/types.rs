@@ -8,6 +8,11 @@ pub(crate) enum EmbeddingCatalogEntry {
     Transformers(TransformersConfig),
     Model2Vec(Model2VecConfig),
     Bekko(BekkoConfig),
+    /// Opt-in Apple-GPU backend (issue #74). Present only in `--features mlx`
+    /// builds; shares the transformer config shape but reports its own backend
+    /// identity so an MLX index is never confused with an ONNX one.
+    #[cfg(feature = "mlx")]
+    Mlx(MlxConfig),
 }
 
 impl EmbeddingCatalogEntry {
@@ -19,6 +24,8 @@ impl EmbeddingCatalogEntry {
             Self::Transformers(_) => "transformers",
             Self::Model2Vec(_) => "model2vec",
             Self::Bekko(_) => "bekko",
+            #[cfg(feature = "mlx")]
+            Self::Mlx(_) => "mlx-gpu",
         }
     }
 
@@ -29,6 +36,8 @@ impl EmbeddingCatalogEntry {
             Self::Transformers(entry) => entry.reference,
             Self::Model2Vec(entry) => entry.reference,
             Self::Bekko(entry) => entry.reference,
+            #[cfg(feature = "mlx")]
+            Self::Mlx(entry) => entry.base.reference,
         }
     }
 
@@ -40,6 +49,8 @@ impl EmbeddingCatalogEntry {
             Self::Transformers(entry) => entry.dimension,
             Self::Model2Vec(entry) => entry.dimension,
             Self::Bekko(entry) => entry.dimension,
+            #[cfg(feature = "mlx")]
+            Self::Mlx(entry) => entry.base.dimension,
         }
     }
 
@@ -135,6 +146,31 @@ pub(crate) struct TransformersConfig {
     pub(crate) max_batch_size: usize,
 }
 
+/// An opt-in MLX catalog entry (issues #74 and #103): the transformer-shaped
+/// base config plus the forward architecture the MLX backend runs it with.
+/// The architecture is catalog metadata, not a string match in the backend,
+/// so an entry cannot silently run the wrong numerics.
+#[cfg(feature = "mlx")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct MlxConfig {
+    pub(crate) base: TransformersConfig,
+    pub(crate) architecture: MlxArchitecture,
+}
+
+/// Forward architectures hosted by the MLX backend. Adding one is a catalog
+/// change plus a `MlxForward` implementation; the worker, batching and
+/// compiled-graph cache are shared.
+#[cfg(feature = "mlx")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MlxArchitecture {
+    /// `JinaBERT` (issue #74): `ALiBi` attention, qk-LayerNorm, gated GLU FFN.
+    JinaBert,
+    /// Standard BERT (issue #103): learned absolute positions, scaled
+    /// dot-product attention with an additive mask, erf-GELU FFN, mean or CLS
+    /// pooling per catalog.
+    Bert,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Model2VecConfig {
     pub(crate) reference: &'static str,
@@ -143,6 +179,11 @@ pub(crate) struct Model2VecConfig {
     pub(crate) repo: &'static str,
     pub(crate) revision: &'static str,
     pub(crate) download: &'static ArtifactDownloadConfig,
+    /// Numeric dtype of the pinned safetensors tensor, part of the backend
+    /// identity like the transformers and llama.cpp dtype labels. Typed so a
+    /// catalog typo cannot compile; the loader cross-checks it against the
+    /// artifact header at load time.
+    pub(crate) dtype: Model2VecDtype,
     pub(crate) model_file: &'static str,
     pub(crate) embedding_tensor: &'static str,
     pub(crate) tokenizer_file: &'static str,
@@ -154,4 +195,21 @@ pub(crate) struct Model2VecConfig {
     pub(crate) default_concurrency: usize,
     pub(crate) query_prefix: Option<&'static str>,
     pub(crate) document_prefix: Option<&'static str>,
+}
+
+/// Numeric dtype of a model2vec safetensors tensor: the closed set the
+/// loader parses from the artifact header.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Model2VecDtype {
+    F16,
+    F32,
+}
+
+impl Model2VecDtype {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::F16 => "f16",
+            Self::F32 => "f32",
+        }
+    }
 }

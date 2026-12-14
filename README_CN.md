@@ -39,6 +39,10 @@
 本 README 和[使用文档](./docs/README.md)以 TypeScript / Node.js 实现为主。
 Rust 实现位于独立的 [`rust/`](./rust/README.md) 目录。
 
+> [!IMPORTANT]
+> `main` 分支可能不稳定，开发期间索引格式可能变化但索引版本不会升级。
+> 建议使用 [release tag](https://github.com/zvec-ai/zvec-grep/releases)；若使用 `main`，更新 commit 或切换正式版后需运行 `zg --index --rebuild` 重建索引。
+
 <a id="tour"></a>
 
 ## 🎬 功能演示

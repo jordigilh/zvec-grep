@@ -87,6 +87,9 @@ fn authorization_for_manifest(
     let model = crate::pipelines::indexing::service::embedding_reference(
         existing,
         options.embedding.as_ref(),
+        None,
+        false,
+        false,
     )?;
     if options.allow_remote || model.starts_with("local/") {
         return Ok(None);
@@ -1093,6 +1096,8 @@ mod tests {
                         max_batch_size: 32,
                         max_input_tokens: None,
                         max_image_bytes: None,
+                        backend: None,
+                        dtype: None,
                     },
                     FtsConfig::default(),
                 )),

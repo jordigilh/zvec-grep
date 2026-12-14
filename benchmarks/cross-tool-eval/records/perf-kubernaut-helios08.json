@@ -1,0 +1,64 @@
+{
+  "index_gte": {
+    "rc": 1,
+    "wall": 0.14,
+    "rss_mb": 48.0,
+    "err": "rror[ZG.ENGINE.INVALID_ARGUMENT]: embedding model set changed; rebuild the index\nerror location: crates/zg-engine/src/storage/store/mod.rs:558:25\nreporting location: crates/zg-engine/src/lib.rs:80:36\n"
+  },
+  "query_direct_gte": [2.28, 1.37, 1.25, 1.12, 1.2],
+  "astgrep_queries": [
+    {
+      "qid": "mutex-deferred-unlock-methods",
+      "wall": 1.17
+    },
+    {
+      "qid": "context-value-plumbing",
+      "wall": 2.03
+    },
+    {
+      "qid": "error-returning-constructors",
+      "wall": 1.24
+    },
+    {
+      "qid": "ranged-loop-with-skip",
+      "wall": 0.9
+    },
+    {
+      "qid": "variadic-recorder-signature",
+      "wall": 0.86
+    },
+    {
+      "qid": "exact-state-type-name",
+      "wall": 1.23
+    },
+    {
+      "qid": "regex-missing-parameter-error",
+      "wall": 0.94
+    },
+    {
+      "qid": "exact-recommended-source-tag",
+      "wall": 0.78
+    },
+    {
+      "qid": "regex-context-key-type",
+      "wall": 1.42
+    }
+  ],
+  "server_mode_reps_s": [0.557, 0.446, 0.452],
+  "server_mode_first_query_s": 1.971,
+  "astgrep_per_query_reps_s": [1.132, 1.152, 1.206],
+  "zvec_direct_reps_s": [1.243, 1.187, 1.233],
+  "index_potion": {
+    "wall": 106.59,
+    "rss_mb": 1353,
+    "files": 5851
+  },
+  "freshness_scan_s": 1.62,
+  "corpus": {
+    "repo": "kubernaut @ 29d706d",
+    "total_files": 6036,
+    "go_files": 3524,
+    "source_mb": 139,
+    "note": "after removing built binaries (bin/ 258MB)"
+  }
+}

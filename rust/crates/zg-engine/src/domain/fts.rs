@@ -80,6 +80,13 @@ impl FtsConfigUpdate {
 
     /// Whether this update supplies an explicit filter list. Presets are
     /// resolved before transport, so a preset request arrives with filters set.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "used by resolve_index_analysis tests; production calls it through the inline resolution"
+        )
+    )]
     pub(crate) fn specifies_filters(&self) -> bool {
         self.filters.is_some()
     }

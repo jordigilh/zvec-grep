@@ -1,0 +1,253 @@
+{
+  "schema_version": 1,
+  "suite_id": "cross-tool-typescript-workflow-discovery",
+  "fixture_id": "typescript-workflow-discovery-v1",
+  "judgment_status": "adjudicated",
+  "description": "Cross-tool query suite (categories a and b) for the TypeScript workflow-discovery fixture, mirroring the Go/Java intents in TypeScript idioms. Judgments are source-authored drafts pending M2 pooling and blind adjudication; category (a) judgments follow the uniform text-containment criterion over the manifest's 1-based line spans (grade 3 = declaration/core site, 2 = same-file defining usage, 1 = qualifier-only or incidental occurrence). Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
+  "queries": [
+    {
+      "id": "interface-value-declarations",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Structural value types declared as TypeScript interfaces (the Java record analog).",
+      "query": "interface declarations for immutable value shapes",
+      "judgments": [
+        {
+          "unit_id": "discovery/catalog.ts::Workflow",
+          "grade": 3,
+          "rationale": "Exported interface with three readonly-record members: workflowId, parameters, labels."
+        },
+        {
+          "unit_id": "discovery/filters.ts::Signal",
+          "grade": 3,
+          "rationale": "Exported interface carrying a labels record."
+        },
+        {
+          "unit_id": "discovery/filters.ts::DiscoveryFilters",
+          "grade": 3,
+          "rationale": "Exported interface with three filter members (component, environment, severity)."
+        },
+        {
+          "unit_id": "tools/workflows.ts::DiscoveryResult",
+          "grade": 3,
+          "rationale": "Exported interface with recommended and alternatives members."
+        },
+        {
+          "unit_id": "tools/workflows.ts::WorkflowResult",
+          "grade": 3,
+          "rationale": "Exported interface with workflowId and parameters members."
+        }
+      ]
+    },
+    {
+      "id": "instanceof-ternary-fallback",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "instanceof check inside a ternary that falls back to a fresh instance.",
+      "query": "ternary expressions that reuse a context value when its type matches or construct a new one",
+      "judgments": [
+        {
+          "unit_id": "discovery/state.ts::stateFromContext",
+          "grade": 3,
+          "rationale": "return state instanceof WorkflowState ? state : new WorkflowState()."
+        },
+        {
+          "unit_id": "discovery/state.ts::WorkflowState",
+          "grade": 2,
+          "rationale": "Declares the class the instanceof test and the fallback constructor use."
+        }
+      ]
+    },
+    {
+      "id": "throw-on-policy-failure",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that throw a newly constructed Error (or Error subclass) when a policy or lookup fails.",
+      "query": "throw statements raising new errors on failure",
+      "judgments": [
+        {
+          "unit_id": "tools/workflows.ts::authorizeSelectionDriver",
+          "grade": 3,
+          "rationale": "throw new Error(\"workflow was not returned by discovery\") when the discovery check fails."
+        },
+        {
+          "unit_id": "tools/workflows.ts::handleSelectWorkflow",
+          "grade": 3,
+          "rationale": "throw new Error(`unknown workflow: ${workflowId}`) when the catalog lookup misses."
+        },
+        {
+          "unit_id": "selection/validator.ts::WorkflowValidator.validate",
+          "grade": 3,
+          "rationale": "throw new ValidationError(\"workflow was not in the current discovery result\") on policy rejection."
+        },
+        {
+          "unit_id": "execution/runner.ts::validateWorkflowParameters",
+          "grade": 3,
+          "rationale": "throw new Error(`invalid workflow parameters: ...`) for missing or unknown parameters."
+        }
+      ]
+    },
+    {
+      "id": "array-filter-pipeline",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Array .filter(...) pipelines that narrow a collection with a predicate (the Java stream-filter analog).",
+      "query": "array filter pipelines with predicate callbacks",
+      "judgments": [
+        {
+          "unit_id": "discovery/catalog.ts::WorkflowCatalog.listWorkflows",
+          "grade": 3,
+          "rationale": "this.workflows.filter((workflow) => Object.entries(filters).every(...)) is the core of the listing."
+        },
+        {
+          "unit_id": "discovery/filters.ts::applyLabelFilters",
+          "grade": 3,
+          "rationale": "Filters expected entries and the workflows array itself with .filter((workflow) => expected.every(...))."
+        },
+        {
+          "unit_id": "execution/runner.ts::validateWorkflowParameters",
+          "grade": 3,
+          "rationale": "Two .filter((key) => ...) pipelines compute the missing and unknown parameter sets."
+        },
+        {
+          "unit_id": "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+          "grade": 1,
+          "rationale": "Adjudicated: narrows with a predicate callback but via .find(...), not .filter (catalog.ts:21) — the findFirst analog, recorded as an honest near-miss rather than a pipeline site."
+        }
+      ]
+    },
+    {
+      "id": "guarded-set-insertion",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Insertions into a private Set guarded by a truthiness check on the inserted key.",
+      "query": "set insertions guarded by non-empty checks",
+      "judgments": [
+        {
+          "unit_id": "discovery/state.ts::WorkflowState.add",
+          "grade": 3,
+          "rationale": "if (workflowId.length > 0) this.ids.add(workflowId) guards the Set insertion."
+        },
+        {
+          "unit_id": "discovery/state.ts::WorkflowState",
+          "grade": 2,
+          "rationale": "Declares the private readonly ids Set the guard protects."
+        }
+      ]
+    },
+    {
+      "id": "exact-state-type-name",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Locate the shared discovery-state class by its exact name.",
+      "query": "WorkflowState",
+      "judgments": [
+        {
+          "unit_id": "discovery/state.ts::WorkflowState",
+          "grade": 3,
+          "rationale": "The class declaration itself."
+        },
+        {
+          "unit_id": "discovery/state.ts::stateFromContext",
+          "grade": 2,
+          "rationale": "Return type annotation, instanceof test, and fallback constructor of the type."
+        },
+        {
+          "unit_id": "selection/validator.ts::WorkflowValidator",
+          "grade": 2,
+          "rationale": "Adjudicated: field 'workflowState: WorkflowState | undefined' (validator.ts:6) is a verbatim in-span typed use of the exact name — not qualifier-only."
+        },
+        {
+          "unit_id": "selection/validator.ts::WorkflowValidator.setWorkflowState",
+          "grade": 2,
+          "rationale": "Adjudicated: parameter 'state: WorkflowState' (validator.ts:10) is a verbatim in-span typed use of the exact name."
+        },
+        {
+          "unit_id": "tools/workflows.ts::listWorkflows",
+          "grade": 2,
+          "rationale": "Adjudicated: parameter 'state: WorkflowState' (workflows.ts:14) is a verbatim in-span typed use of the exact name."
+        },
+        {
+          "unit_id": "tools/workflows.ts::recordDiscoveredWorkflows",
+          "grade": 2,
+          "rationale": "Adjudicated: parameter 'state: WorkflowState' (workflows.ts:20) is a verbatim in-span typed use of the exact name."
+        }
+      ]
+    },
+    {
+      "id": "regex-invalid-parameters-error",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the error message emitted when execution parameters are rejected.",
+      "query": "workflow parameters",
+      "judgments": [
+        {
+          "unit_id": "execution/runner.ts::validateWorkflowParameters",
+          "grade": 3,
+          "rationale": "Only unit whose source contains the phrase, inside `invalid workflow parameters: missing=..., unknown=...`."
+        }
+      ]
+    },
+    {
+      "id": "exact-recommended-source-tag",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find where the recommended-path parameter source tag is assigned.",
+      "query": "\"recommended\"",
+      "judgments": [
+        {
+          "unit_id": "tools/workflows.ts::lookupDiscoveredParameters",
+          "grade": 3,
+          "rationale": "Only unit containing the quoted literal, in the ternary assigning the source tag."
+        },
+        {
+          "unit_id": "tools/workflows.ts::DiscoveryResult",
+          "grade": 1,
+          "rationale": "Adjudicated (R3 consistency): the query is the quoted literal \"recommended\"; workflows.ts:5 declares the field name 'recommended' without quotes — same word, different concept, incidental occurrence."
+        },
+        {
+          "unit_id": "tools/workflows.ts::isWorkflowInDiscoveryResult",
+          "grade": 1,
+          "rationale": "Adjudicated (R3 consistency): workflows.ts:28 reads 'result.recommended' — bare-identifier occurrence of the same word, not the quoted tag."
+        }
+      ]
+    },
+    {
+      "id": "regex-context-key",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the string key used to pass discovery state through a context map.",
+      "query": "workflowState",
+      "judgments": [
+        {
+          "unit_id": "discovery/state.ts::stateFromContext",
+          "grade": 3,
+          "rationale": "Reads the state via context.get(\"workflowState\")."
+        },
+        {
+          "unit_id": "selection/validator.ts::WorkflowValidator",
+          "grade": 1,
+          "rationale": "Contains the same text as a private field name; different concept, not the context key."
+        },
+        {
+          "unit_id": "selection/validator.ts::WorkflowValidator.setWorkflowState",
+          "grade": 1,
+          "rationale": "Assigns the like-named private field; not the context key."
+        },
+        {
+          "unit_id": "selection/validator.ts::WorkflowValidator.isAllowed",
+          "grade": 1,
+          "rationale": "Reads the like-named private field; not the context key."
+        }
+      ]
+    }
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "threshold_agreement": 70.4,
+    "exact_agreement": 93.6,
+    "quadratic_weighted_kappa": 0.917,
+    "reconciled_disagreements": 8,
+    "reconciliation_file": "blind/reconciliations.json"
+  }
+}

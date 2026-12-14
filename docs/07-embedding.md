@@ -8,11 +8,38 @@
 The Embedding model determines the vector representation used by indexed
 search. It affects language coverage, memory use, index size, input length, and
 indexing speed. A new index selects an explicit model, an environment default,
-or a configured default, and otherwise uses the built-in local default:
+or a configured default, and otherwise picks a built-in local model from the
+repository's dominant source language:
 
 ```bash
 zg --index --embedding local/potion-code-16m-v2
 ```
+
+## Built-in selection
+
+A workspace embeds text with one model, so a polyglot repository is served by a
+single choice. With no explicit, stored or configured model, zvec-grep profiles
+the repository's source bytes per language and uses the model measured best for
+the dominant one:
+
+| Dominant source language | Built-in model |
+| --- | --- |
+| Go, TypeScript | `local/gte-modernbert-base` |
+| Python | `local/multilingual-e5-small` |
+| Rust | `local/jina-embeddings-v2-base-code` |
+| Java | `local/qwen3-embedding-0.6b` |
+| Even split, unknown, or unmapped languages | `local/gte-modernbert-base` |
+
+The other languages in a polyglot repository are still indexed and searchable
+under that model, below their own best but far above no index. An even split
+falls back to the generalist rather than letting one language speak for the
+repository, and Java-dominant repositories accept the largest download
+(`local/qwen3-embedding-0.6b`).
+
+`--embedding`, `ZVEC_GREP_EMBEDDING` and `defaults.embedding` always take
+precedence, and an existing index keeps its stored model, so this inference only
+runs on a fresh workspace. The table comes from the five-lane measurements in
+[`benchmarks/quality-lanes/SHAPE_AWARE_FUSION_2026-11-22.md`](../benchmarks/quality-lanes/SHAPE_AWARE_FUSION_2026-11-22.md).
 
 Local models keep workspace content and query text on the machine. Their files
 are downloaded from Hugging Face on first use and cached under
@@ -95,6 +122,21 @@ An existing index always reuses its stored provider, model, dimensions, and
 metric unless `--embedding` and `--rebuild` explicitly change them. `zg --index`
 forwards the current CLI environment default in server and auto modes; direct
 MCP calls use the environment inherited by the daemon.
+
+## Seed donor model adoption
+
+A brand-new worktree of a repository whose siblings already hold indexes can
+seed from the closest donor instead of paying a full build (see
+[Pipeline](./04-pipeline.md)). When such a donor exists and the new workspace
+has no model signal of its own — no `--embedding`, no stored model, no
+configured default, no `ZVEC_GREP_EMBEDDING` — it adopts the selected donor's
+model and records it like any explicit choice, so the donor's vectors stay
+reusable. A local donor model always qualifies. A remote donor model is only
+adopted by an explicit build that already carries remote authorization
+(`--allow-remote` or a grant at the target root); implicit first-search builds
+and unauthorized builds fall back to the built-in language selection, and a
+donor model that cannot be acquired degrades the same way instead of failing
+the index.
 
 ## Local runtime and device
 

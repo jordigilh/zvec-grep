@@ -1,0 +1,238 @@
+{
+  "schema_version": 1,
+  "suite_id": "cross-tool-go-workflow-discovery",
+  "fixture_id": "go-workflow-discovery-v1",
+  "judgment_status": "adjudicated",
+  "description": "Cross-tool query suite (categories a and b) for the Go workflow-discovery fixture. Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
+  "queries": [
+    {
+      "id": "mutex-deferred-unlock-methods",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Methods that acquire a state mutex and defer its release before touching the shared map.",
+      "query": "functions that lock a mutex and defer unlocking it",
+      "judgments": [
+        {
+          "unit_id": "internal/discovery/state.go::WorkflowState.Add",
+          "grade": 3,
+          "rationale": "Acquires s.mu.Lock() and defers s.mu.Unlock() around the shared ids map."
+        },
+        {
+          "unit_id": "internal/discovery/state.go::WorkflowState.Contains",
+          "grade": 3,
+          "rationale": "Acquires s.mu.RLock() and defers s.mu.RUnlock() around the shared ids map."
+        },
+        {
+          "unit_id": "internal/discovery/state.go::WorkflowState",
+          "grade": 2,
+          "rationale": "Declares the guarded mutex and map fields the pattern protects."
+        }
+      ]
+    },
+    {
+      "id": "context-value-plumbing",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that store or read a typed value in a context.Context.",
+      "query": "functions that put a value into or get a value from a context",
+      "judgments": [
+        {
+          "unit_id": "internal/discovery/state.go::WithWorkflowState",
+          "grade": 3,
+          "rationale": "Stores the state in the context via context.WithValue."
+        },
+        {
+          "unit_id": "internal/discovery/state.go::WorkflowStateFromContext",
+          "grade": 3,
+          "rationale": "Reads the state back via ctx.Value with a typed assertion."
+        },
+        {
+          "unit_id": "internal/discovery/state.go::workflowStateKey",
+          "grade": 2,
+          "rationale": "Defines the unexported key type used by both accessors."
+        }
+      ]
+    },
+    {
+      "id": "error-returning-constructors",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that return a newly constructed error value (fmt.Errorf or a composite error struct).",
+      "query": "functions that return a newly created error",
+      "judgments": [
+        {
+          "unit_id": "internal/tools/select_workflow.go::authorizeSelectionDriver",
+          "grade": 3,
+          "rationale": "Returns fmt.Errorf when the workflow was not discovered."
+        },
+        {
+          "unit_id": "internal/tools/select_workflow.go::HandleSelectWorkflow",
+          "grade": 3,
+          "rationale": "Returns fmt.Errorf when the catalog lookup fails."
+        },
+        {
+          "unit_id": "internal/execution/runner.go::ValidateWorkflowParameters",
+          "grade": 3,
+          "rationale": "Returns fmt.Errorf for each missing parameter."
+        },
+        {
+          "unit_id": "internal/selection/validator.go::Validator.Validate",
+          "grade": 3,
+          "rationale": "Returns a &ValidationError composite literal on rejection."
+        }
+      ]
+    },
+    {
+      "id": "ranged-loop-with-skip",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Ranged loops that filter by skipping non-matching elements with continue.",
+      "query": "range loops that skip elements with continue",
+      "judgments": [
+        {
+          "unit_id": "internal/discovery/filters.go::ApplyLabelFilters",
+          "grade": 3,
+          "rationale": "Single ranged loop with three continue-guarded label checks."
+        }
+      ]
+    },
+    {
+      "id": "variadic-recorder-signature",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Methods accepting a variadic string slice used to record many IDs at once.",
+      "query": "methods that accept variadic string arguments",
+      "judgments": [
+        {
+          "unit_id": "internal/discovery/state.go::WorkflowState.Add",
+          "grade": 3,
+          "rationale": "The only variadic-string method; records workflowIDs... into the state set."
+        }
+      ]
+    },
+    {
+      "id": "exact-state-type-name",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Locate the shared discovery-state type by its exact name.",
+      "query": "WorkflowState",
+      "judgments": [
+        {
+          "unit_id": "internal/discovery/state.go::WorkflowState",
+          "grade": 3,
+          "rationale": "The type declaration itself."
+        },
+        {
+          "unit_id": "internal/discovery/state.go::NewWorkflowState",
+          "grade": 2,
+          "rationale": "Constructor returning the type."
+        },
+        {
+          "unit_id": "internal/discovery/state.go::WorkflowState.Add",
+          "grade": 2,
+          "rationale": "Method on the type; name appears in receiver."
+        },
+        {
+          "unit_id": "internal/discovery/state.go::WorkflowState.Contains",
+          "grade": 2,
+          "rationale": "Method on the type; name appears in receiver."
+        },
+        {
+          "unit_id": "internal/discovery/state.go::WithWorkflowState",
+          "grade": 2,
+          "rationale": "Stores the type in a context."
+        },
+        {
+          "unit_id": "internal/discovery/state.go::WorkflowStateFromContext",
+          "grade": 2,
+          "rationale": "Extracts the type from a context."
+        },
+        {
+          "unit_id": "internal/selection/validator.go::Validator",
+          "grade": 1,
+          "rationale": "Holds a field of the type; references it via the discovery package qualifier."
+        },
+        {
+          "unit_id": "internal/selection/validator.go::Validator.SetWorkflowState",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter; qualifier-only reference."
+        },
+        {
+          "unit_id": "internal/tools/list_workflows.go::ListWorkflows",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter; qualifier-only reference."
+        },
+        {
+          "unit_id": "internal/tools/list_workflows.go::RecordDiscovered",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter; qualifier-only reference."
+        },
+        {
+          "unit_id": "internal/selection/retry.go::SelfCorrectSelection",
+          "grade": 1,
+          "rationale": "Calls WorkflowStateFromContext and SetWorkflowState; the type name appears only inside those accessor names."
+        }
+      ]
+    },
+    {
+      "id": "regex-missing-parameter-error",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the error message emitted when a required workflow parameter is absent.",
+      "query": "missing workflow parameter",
+      "judgments": [
+        {
+          "unit_id": "internal/execution/runner.go::ValidateWorkflowParameters",
+          "grade": 3,
+          "rationale": "Only unit whose source contains the message text."
+        }
+      ]
+    },
+    {
+      "id": "exact-recommended-source-tag",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find where the recommended-path parameter source tag is assigned.",
+      "query": "\"source\": \"recommended\"",
+      "judgments": [
+        {
+          "unit_id": "internal/tools/select_workflow.go::lookupDiscoveredParameters",
+          "grade": 3,
+          "rationale": "Only unit containing the literal map entry."
+        }
+      ]
+    },
+    {
+      "id": "regex-context-key-type",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the unexported context key type and its users.",
+      "query": "workflowStateKey",
+      "judgments": [
+        {
+          "unit_id": "internal/discovery/state.go::workflowStateKey",
+          "grade": 3,
+          "rationale": "The key type declaration."
+        },
+        {
+          "unit_id": "internal/discovery/state.go::WithWorkflowState",
+          "grade": 3,
+          "rationale": "Uses the key when storing."
+        },
+        {
+          "unit_id": "internal/discovery/state.go::WorkflowStateFromContext",
+          "grade": 3,
+          "rationale": "Uses the key when reading."
+        }
+      ]
+    }
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "threshold_agreement": 95.7,
+    "exact_agreement": 96.8,
+    "quadratic_weighted_kappa": 0.966,
+    "reconciled_disagreements": 1,
+    "reconciliation_file": "blind/reconciliations.json"
+  }
+}

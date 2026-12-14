@@ -208,6 +208,7 @@ fn context_from_lexical(
                         .as_ref()
                         .and_then(|value| value.metadata.as_ref())
                         .cloned(),
+                    merged_symbols: Vec::new(),
                     entity_id: None,
                     container: container.map(|value| ContextContainer {
                         entity_id: None,

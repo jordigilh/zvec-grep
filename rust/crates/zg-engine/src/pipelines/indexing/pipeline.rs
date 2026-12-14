@@ -69,6 +69,12 @@ const EMBEDDING_SUCCESS_STREAK_MIN: usize = 4;
 pub(crate) trait IndexEmbeddingRuntime: Send + Sync {
     fn info(&self) -> &EmbeddingModelInfo;
 
+    /// The runtime's live backend identity, when it reports one separately
+    /// from its construction-time info. Defaults to none.
+    fn backend_identity(&self) -> Option<crate::domain::model::BackendIdentity> {
+        None
+    }
+
     fn concurrency_defaults(&self) -> EmbeddingConcurrencyDefaults;
 
     async fn prepare(
@@ -89,6 +95,10 @@ pub(crate) trait IndexEmbeddingRuntime: Send + Sync {
 impl IndexEmbeddingRuntime for ModelRuntimeLease {
     fn info(&self) -> &EmbeddingModelInfo {
         self.info()
+    }
+
+    fn backend_identity(&self) -> Option<crate::domain::model::BackendIdentity> {
+        self.backend_identity()
     }
 
     fn concurrency_defaults(&self) -> EmbeddingConcurrencyDefaults {
@@ -124,17 +134,73 @@ pub(crate) struct IndexingContext<'context> {
     pub on_progress: Option<IndexProgressReporter>,
     pub signal: Option<CancellationToken>,
     pub changes: &'context [WorkspaceChange],
+    /// Whether this run stages a new generation (a build: fresh,
+    /// unindexed-existing, or explicit `--rebuild`) instead of appending to
+    /// the live one. Explicit by construction — never inferred from the
+    /// presence of an expected identity, which is also absent from
+    /// identity-less incremental generations.
+    pub is_build: bool,
+    /// The recorded backend identity a run must not deviate from, checked per
+    /// embedding batch before any record is committed. `None` for ordinary
+    /// builds, which accept their starting identity and relabel the staging
+    /// generation at publication, and for incremental runs on generations
+    /// that recorded no identity. An adopted (seeded) build sets it to the
+    /// seed's recorded identity: like an incremental update it must not mix
+    /// runtimes, so provider fallback is disabled for it too.
+    pub expected_backend_identity: Option<crate::domain::model::BackendIdentity>,
 }
 
+/// What the pipeline observed about the runtime identity of a run's batches.
+/// `saw_batch` is set by the first batch that completes the run's identity
+/// check — even if that batch's files all fail — so it stays `false` only
+/// for runs that complete zero batches and embed nothing. `identity` is the
+/// identity those batches ran under, `None` when the runtime reports none.
+#[derive(Default)]
+pub(crate) struct RunIdentityObservation {
+    saw_batch: bool,
+    identity: Option<crate::domain::model::BackendIdentity>,
+}
+
+impl RunIdentityObservation {
+    /// Whether at least one batch completed the run's identity check.
+    pub(crate) fn saw_batch(&self) -> bool {
+        self.saw_batch
+    }
+}
+
+/// Test-facing wrapper: production code uses [`index_workspace_observing`]
+/// to learn whether the run embedded anything; the pipeline's own tests
+/// exercise the identity-agnostic path directly.
+#[cfg(test)]
 pub(crate) async fn index_workspace(
     context: &IndexingContext<'_>,
+) -> Result<IndexResult, EngineError> {
+    let mut observed = RunIdentityObservation::default();
+    index_workspace_observing(context, &mut observed).await
+}
+
+/// Index a workspace, reporting what the pipeline observed about the runtime
+/// identity of this run's batches. The service's end-of-run identity backstop
+/// keys on [`RunIdentityObservation::saw_batch`].
+pub(crate) async fn index_workspace_observing(
+    context: &IndexingContext<'_>,
+    observed: &mut RunIdentityObservation,
 ) -> Result<IndexResult, EngineError> {
     validate_context(context)?;
     let started = Instant::now();
     let mut timings = TimingCollector::default();
     let mut model_prepared = false;
+    *observed = RunIdentityObservation::default();
 
-    let first = run_index_pass(context, &mut timings, None, &[], &mut model_prepared).await?;
+    let first = run_index_pass(
+        context,
+        &mut timings,
+        None,
+        &[],
+        &mut model_prepared,
+        observed,
+    )
+    .await?;
     let mut passes = vec![first];
     if passes[0].stats.files_failed > 0 {
         let succeeded = passes[0].stats.files_indexed;
@@ -164,6 +230,7 @@ pub(crate) async fn index_workspace(
                 }),
                 &passes[0].stats.failed_files,
                 &mut model_prepared,
+                observed,
             )
             .await?,
         );
@@ -373,6 +440,7 @@ async fn run_index_pass(
     progress_base: Option<ProgressBase>,
     retry_paths: &[PathBuf],
     model_prepared: &mut bool,
+    observed_identity: &mut RunIdentityObservation,
 ) -> Result<IndexPassResult, EngineError> {
     throw_if_cancelled(context.signal.as_ref())?;
     report(
@@ -454,6 +522,7 @@ async fn run_index_pass(
         timings,
         progress_base,
         model_prepared,
+        observed_identity,
     )
     .await?;
     Ok(IndexPassResult {
@@ -629,6 +698,7 @@ async fn index_candidates(
     timings: &mut TimingCollector,
     progress_base: Option<ProgressBase>,
     model_prepared: &mut bool,
+    observed_identity: &mut RunIdentityObservation,
 ) -> Result<IndexWriteStats, EngineError> {
     let policy = resolve_embedding_policy(
         context.embedding_concurrency,
@@ -751,8 +821,15 @@ async fn index_candidates(
 
         if running.len() >= scheduler.task_concurrency()
             && let Some(outcome) = running.next().await
-            && let Err(error) =
-                apply_embedding_outcome(context, diff, progress_base, timings, &mut stats, outcome)
+            && let Err(error) = apply_embedding_outcome(
+                context,
+                diff,
+                progress_base,
+                timings,
+                &mut stats,
+                outcome,
+                observed_identity,
+            )
         {
             drain_embedding_futures(&mut running).await;
             return Err(error);
@@ -764,9 +841,15 @@ async fn index_candidates(
         push_embedding(&mut running, current_batch, context, Arc::clone(&scheduler));
     }
     while let Some(outcome) = running.next().await {
-        if let Err(error) =
-            apply_embedding_outcome(context, diff, progress_base, timings, &mut stats, outcome)
-        {
+        if let Err(error) = apply_embedding_outcome(
+            context,
+            diff,
+            progress_base,
+            timings,
+            &mut stats,
+            outcome,
+            observed_identity,
+        ) {
             drain_embedding_futures(&mut running).await;
             return Err(error);
         }
@@ -818,6 +901,12 @@ fn push_embedding<'context>(
         scheduler,
         context.signal.clone(),
         context.on_progress.clone(),
+        // An incremental update must not append fallback-runtime vectors to
+        // a live generation; a fresh build may fall back and relabel itself
+        // at publication. An adopted seed is a build that must keep the
+        // seed's identity, so fallback stays disabled for it. The run mode
+        // is explicit on the context.
+        context.is_build && context.expected_backend_identity.is_none(),
     )));
 }
 
@@ -832,6 +921,7 @@ fn apply_embedding_outcome(
     timings: &mut TimingCollector,
     stats: &mut IndexWriteStats,
     outcome: Result<EmbeddingBatchOutcome, ModelError>,
+    observed_identity: &mut RunIdentityObservation,
 ) -> Result<(), EngineError> {
     let outcome = outcome.map_err(ModelError::into_engine_error)?;
     timings.record("index_embedding", outcome.duration, outcome.outcomes.len());
@@ -842,7 +932,59 @@ fn apply_embedding_outcome(
         timings,
         stats,
         outcome.outcomes,
+        observed_identity,
     )
+}
+
+/// Refuse to commit vectors produced by a runtime whose live identity no
+/// longer matches the generation being appended to. Runs after a batch is
+/// embedded but before any of its records are written, so an incremental
+/// update whose provider fell back mid-run aborts with a single-runtime
+/// prefix instead of committing a cross-runtime mixture; the run's identity
+/// must also stay stable across batches.
+fn ensure_runtime_identity(
+    context: &IndexingContext<'_>,
+    observed: &mut RunIdentityObservation,
+) -> Result<(), EngineError> {
+    let Some(model) = context.embedding_models.first() else {
+        return Ok(());
+    };
+    let current = model
+        .backend_identity()
+        .or_else(|| model.info().backend_identity());
+    if !observed.saw_batch {
+        // First batch of this run: an incremental update must start from
+        // the generation's recorded identity. A fresh build accepts its
+        // starting point and relabels the staging generation at
+        // publication. An adopted build's staging is discarded on failure,
+        // so its recovery is retrying (and re-adopting), not rebuilding a
+        // live generation.
+        if let Some(expected) = context.expected_backend_identity.as_ref()
+            && current.as_ref() != Some(expected)
+        {
+            return Err(if context.is_build {
+                crate::domain::model::fresh_build_identity_flip(Some(expected), current.as_ref())
+            } else {
+                crate::domain::model::mid_run_backend_mismatch(Some(expected), current.as_ref())
+            });
+        }
+        observed.identity = current;
+        observed.saw_batch = true;
+    } else if current.as_ref() != observed.identity.as_ref() {
+        // A mid-run flip. A build has no live generation to rebuild: its
+        // staging is discarded and the recovery is retrying the build. An
+        // incremental update keeps its live generation's identity, so a
+        // rebuild remains the guaranteed recovery there. The run mode is
+        // explicit on the context — an identity-less incremental generation
+        // also arrives with no expected identity.
+        let started = observed.identity.as_ref();
+        return Err(if context.is_build {
+            crate::domain::model::fresh_build_identity_flip(started, current.as_ref())
+        } else {
+            crate::domain::model::mid_run_backend_mismatch(started, current.as_ref())
+        });
+    }
+    Ok(())
 }
 
 fn apply_embedding_files(
@@ -852,7 +994,9 @@ fn apply_embedding_files(
     timings: &mut TimingCollector,
     stats: &mut IndexWriteStats,
     outcomes: Vec<EmbeddedFileOutcome>,
+    observed_identity: &mut RunIdentityObservation,
 ) -> Result<(), EngineError> {
+    ensure_runtime_identity(context, observed_identity)?;
     for outcome in outcomes {
         throw_if_cancelled(context.signal.as_ref())?;
         match outcome {
@@ -1263,6 +1407,7 @@ async fn embed_prepared_files(
     scheduler: Arc<EmbeddingScheduler>,
     signal: Option<CancellationToken>,
     progress: Option<IndexProgressReporter>,
+    allow_provider_fallback: bool,
 ) -> Result<EmbeddingBatchOutcome, ModelError> {
     let started = Instant::now();
     if files.len() == 1 && files[0].fragments.len() > model.info().max_batch_size {
@@ -1273,6 +1418,7 @@ async fn embed_prepared_files(
             &scheduler,
             signal.as_ref(),
             progress,
+            allow_provider_fallback,
         )
         .await
         {
@@ -1306,6 +1452,7 @@ async fn embed_prepared_files(
         &scheduler,
         signal.as_ref(),
         progress.clone(),
+        allow_provider_fallback,
     )
     .await;
     let outcomes = match result {
@@ -1320,6 +1467,7 @@ async fn embed_prepared_files(
                     &scheduler,
                     signal.as_ref(),
                     progress.clone(),
+                    allow_provider_fallback,
                 )
                 .await
                 {
@@ -1382,6 +1530,7 @@ async fn embed_file(
     scheduler: &EmbeddingScheduler,
     signal: Option<&CancellationToken>,
     progress: Option<IndexProgressReporter>,
+    allow_provider_fallback: bool,
 ) -> Result<EmbeddingResult, ModelError> {
     let maximum = model.info().max_batch_size;
     let batch_signal = signal.map_or_else(CancellationToken::new, CancellationToken::child_token);
@@ -1394,6 +1543,7 @@ async fn embed_file(
             scheduler,
             Some(&batch_signal),
             progress.clone(),
+            allow_provider_fallback,
         ));
     }
 
@@ -1445,12 +1595,22 @@ async fn embed_fragment_batch(
     scheduler: &EmbeddingScheduler,
     signal: Option<&CancellationToken>,
     progress: Option<IndexProgressReporter>,
+    allow_provider_fallback: bool,
 ) -> Result<FragmentBatchResult, ModelError> {
     let contents = fragments
         .iter()
         .map(|fragment| fragment.embedding_content.clone())
         .collect::<Vec<_>>();
-    match embed_with_retry(model, &contents, scheduler, signal, progress.clone()).await {
+    match embed_with_retry(
+        model,
+        &contents,
+        scheduler,
+        signal,
+        progress.clone(),
+        allow_provider_fallback,
+    )
+    .await
+    {
         Ok(embedding) => Ok(FragmentBatchResult { start, embedding }),
         Err(error) if fragments.len() == 1 || error.should_fail_fast() => Err(error),
         Err(_) => {
@@ -1463,6 +1623,7 @@ async fn embed_fragment_batch(
                     scheduler,
                     signal,
                     progress.clone(),
+                    allow_provider_fallback,
                 )
                 .await
                 .map_err(|error| {
@@ -1496,6 +1657,7 @@ async fn embed_with_retry(
     scheduler: &EmbeddingScheduler,
     signal: Option<&CancellationToken>,
     progress: Option<IndexProgressReporter>,
+    allow_provider_fallback: bool,
 ) -> Result<EmbeddingResult, ModelError> {
     let mut attempt = 0;
     loop {
@@ -1509,6 +1671,7 @@ async fn embed_with_retry(
                 EmbeddingOptions {
                     purpose: EmbeddingPurpose::Document,
                     signal: signal.cloned(),
+                    allow_provider_fallback,
                     ..EmbeddingOptions::default()
                 },
                 progress.clone(),
@@ -1896,7 +2059,11 @@ fn validate_context(context: &IndexingContext<'_>) -> Result<(), EngineError> {
             .ok_or_else(|| {
                 EngineError::invalid_argument("runtime model is not in workspace index")
             })?;
-        schema.ensure_index_compatible(model.info())?;
+        // Capsle only: the recorded identity was already checked when the
+        // storage opened against this manifest target, and a provider
+        // fallback during this build is corrected at publication, so the
+        // pipeline itself never compares a mid-build live identity.
+        schema.ensure_model_compatible(model.info())?;
         let _ =
             resolve_embedding_policy(context.embedding_concurrency, model.concurrency_defaults())?;
     }
@@ -2383,6 +2550,8 @@ fn build_index_result(
         timings: timings.entries,
         skipped: first.skipped.clone(),
         skipped_counts: first.skipped_counts.clone(),
+        seeded: false,
+        seed: None,
     }
 }
 
@@ -2892,6 +3061,8 @@ mod tests {
                     max_batch_size: 1,
                     max_input_tokens: Some(64),
                     max_image_bytes: None,
+                    backend: None,
+                    dtype: None,
                 },
                 prepare_calls: AtomicUsize::new(0),
                 prepare_failures: AtomicUsize::new(0),
@@ -2920,6 +3091,8 @@ mod tests {
                     max_batch_size: 1,
                     max_input_tokens: Some(64),
                     max_image_bytes: None,
+                    backend: None,
+                    dtype: None,
                 },
                 calls: AtomicUsize::new(0),
                 active: AtomicUsize::new(0),
@@ -3124,6 +3297,8 @@ mod tests {
                     max_batch_size: 32,
                     max_input_tokens: Some(64),
                     max_image_bytes: None,
+                    backend: None,
+                    dtype: None,
                 },
                 crate::domain::FtsConfig::default(),
             )),
@@ -3160,6 +3335,8 @@ mod tests {
                 on_progress: None,
                 signal: None,
                 changes: &[],
+                is_build: true,
+                expected_backend_identity: None,
             })
             .await
             .expect_err("a storage failure must abort indexing");
@@ -3200,6 +3377,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         })
         .await
         .expect("embedding errors allow the index to finish");
@@ -3240,6 +3419,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         };
 
         let error = index_workspace(&context)
@@ -3285,6 +3466,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         })
         .await
         .expect_err("shared embedding failure must abort indexing");
@@ -3320,6 +3503,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         };
         let operation = index_workspace(&context);
         tokio::pin!(operation);
@@ -3364,7 +3549,7 @@ mod tests {
             prepared_fragment("first fragment", 0),
             prepared_fragment("second fragment", 1),
         ];
-        let operation = embed_file(&fragments, &model, &scheduler, None, None);
+        let operation = embed_file(&fragments, &model, &scheduler, None, None, true);
         tokio::pin!(operation);
 
         loop {
@@ -3414,6 +3599,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         })
         .await
         .expect_err("exhausted transient failures must abort indexing");
@@ -3448,6 +3635,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         })
         .await
         .expect("request-specific failures remain file failures");
@@ -3487,6 +3676,8 @@ mod tests {
             on_progress: None,
             signal: Some(signal),
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         })
         .await
         .expect_err("pre-cancelled indexing must stop before preparation");
@@ -3539,6 +3730,8 @@ mod tests {
                 on_progress: None,
                 signal: None,
                 changes: &[],
+                is_build: true,
+                expected_backend_identity: None,
             };
             index_workspace(&context)
                 .await
@@ -3573,6 +3766,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         };
         index_workspace(&context).await.expect("initial index");
         assert_eq!(model.prepare_calls.load(Ordering::Acquire), 1);
@@ -3695,6 +3890,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         };
         index_workspace(&context).await.expect("initial index");
         let calls = model.calls.load(Ordering::Acquire);
@@ -3759,6 +3956,8 @@ mod tests {
             on_progress: Some(reporter),
             signal: None,
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         };
 
         let first = index_workspace(&context).await.expect("initial index");
@@ -3815,6 +4014,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         })
         .await
         .expect("initial index");
@@ -3831,6 +4032,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &changes,
+            is_build: true,
+            expected_backend_identity: None,
         })
         .await
         .expect("narrow index");
@@ -3885,6 +4088,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         })
         .await
         .expect("initial index");
@@ -3925,6 +4130,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &changes,
+            is_build: true,
+            expected_backend_identity: None,
         })
         .await
         .expect("repair during scoped update");
@@ -4016,6 +4223,8 @@ mod tests {
             on_progress: None,
             signal: None,
             changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
         })
         .await
         .expect("index supported sources");
@@ -4297,5 +4506,155 @@ mod tests {
         assert_eq!(error.origin().line, origin_line);
         let invalid = map_host_error(HostError::invalid_argument("bad root"));
         assert_eq!(invalid.code(), EngineError::INVALID_ARGUMENT);
+    }
+
+    /// A runtime that reports a live backend identity which flips after a
+    /// controlled number of embeds, for exercising the identity checks. It
+    /// also records the last-seen `allow_provider_fallback` so tests can
+    /// assert the run mode the pipeline handed to the embedding path.
+    struct FlippingIdentityModel {
+        info: EmbeddingModelInfo,
+        embeds: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        fallback_after: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        observed_allow_fallback: AtomicBool,
+    }
+
+    impl FlippingIdentityModel {
+        fn new(
+            embeds: std::sync::Arc<std::sync::atomic::AtomicU32>,
+            fallback_after: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        ) -> Self {
+            Self {
+                info: EmbeddingModelInfo {
+                    model: crate::domain::model::ModelInfo {
+                        provider: "local".to_owned(),
+                        name: "test".to_owned(),
+                        endpoint: None,
+                    },
+                    dimension: 2,
+                    metric: Metric::Cosine,
+                    max_batch_size: 1,
+                    max_input_tokens: Some(64),
+                    max_image_bytes: None,
+                    backend: Some("stub-gpu".to_owned()),
+                    dtype: Some("q8".to_owned()),
+                },
+                embeds,
+                fallback_after,
+                observed_allow_fallback: AtomicBool::new(false),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl IndexEmbeddingRuntime for FlippingIdentityModel {
+        fn info(&self) -> &EmbeddingModelInfo {
+            &self.info
+        }
+
+        fn backend_identity(&self) -> Option<crate::domain::model::BackendIdentity> {
+            let fallen_back =
+                self.embeds.load(Ordering::Acquire) > self.fallback_after.load(Ordering::Acquire);
+            Some(crate::domain::model::BackendIdentity {
+                backend: if fallen_back {
+                    "stub-cpu".to_owned()
+                } else {
+                    "stub-gpu".to_owned()
+                },
+                dtype: "q8".to_owned(),
+            })
+        }
+
+        fn concurrency_defaults(&self) -> EmbeddingConcurrencyDefaults {
+            EmbeddingConcurrencyDefaults {
+                initial: 2,
+                maximum: 2,
+            }
+        }
+
+        async fn prepare(
+            &self,
+            _options: EmbeddingPrepareOptions,
+            _progress: Option<IndexProgressReporter>,
+        ) -> Result<(), ModelError> {
+            Ok(())
+        }
+
+        async fn embed(
+            &self,
+            contents: &[Vec<Content>],
+            options: EmbeddingOptions,
+            _progress: Option<IndexProgressReporter>,
+        ) -> Result<EmbeddingResult, ModelError> {
+            self.embeds.fetch_add(1, Ordering::AcqRel);
+            self.observed_allow_fallback
+                .store(options.allow_provider_fallback, Ordering::Release);
+            Ok(EmbeddingResult {
+                vectors: contents
+                    .iter()
+                    .map(|_| vec![0.25; self.info.dimension])
+                    .collect(),
+                truncated: Vec::new(),
+            })
+        }
+    }
+
+    /// The production-unreachable combination — an incremental run whose
+    /// generation recorded no identity — must keep the incremental flip
+    /// wording: the run mode, not the absent expected identity, selects the
+    /// guidance. Reached only by construction today (the service refuses
+    /// identity-less incremental generations before the pipeline), so this
+    /// locks the semantics in should a future backend make it reachable.
+    #[tokio::test]
+    async fn an_incremental_run_without_recorded_identity_keeps_incremental_flip_wording() {
+        let directory = tempdir().expect("workspace");
+        std::fs::write(directory.path().join("one.txt"), "indexable text").expect("source");
+        std::fs::write(directory.path().join("two.txt"), "more indexable text").expect("source");
+        let workspace = workspace(directory.path());
+        let scanner = RecordingScanner::new();
+        let storage = MemoryStorage::default();
+        let embeds = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        // The identity flips after the first embed, so the first batch's
+        // check accepts the starting identity and the second batch's flips.
+        let fallback_after = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(1));
+        let model = FlippingIdentityModel::new(
+            std::sync::Arc::clone(&embeds),
+            std::sync::Arc::clone(&fallback_after),
+        );
+
+        let error = index_workspace(&IndexingContext {
+            workspace_index: &workspace,
+            storage: &storage,
+            scanner: &scanner,
+            embedding_models: &[&model],
+            // Serialize the batches so the flip lands between identity checks.
+            embedding_concurrency: Some(1),
+            on_progress: None,
+            signal: None,
+            changes: &[],
+            is_build: false,
+            expected_backend_identity: None,
+        })
+        .await
+        .expect_err("a mid-run flip on an incremental run must refuse");
+        assert_eq!(error.code(), EngineError::INDEX_BACKEND_MISMATCH);
+        assert!(
+            error.message().contains("the storage opened with")
+                && error.message().contains("rebuild the index with"),
+            "incremental runs keep the rebuild guidance: {}",
+            error.message()
+        );
+        assert!(
+            !error.message().contains("changed during the build"),
+            "an incremental run never stages a build: {}",
+            error.message()
+        );
+        // The run mode also governs the embedding path: an identity-less
+        // incremental run must not allow provider fallback, which would let
+        // fallback-runtime vectors append to a live generation.
+        assert!(
+            !model.observed_allow_fallback.load(Ordering::Acquire),
+            "incremental runs must pass allow_provider_fallback: false"
+        );
     }
 }

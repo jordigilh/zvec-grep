@@ -16,12 +16,31 @@ const MAIN_CATALOG_SOURCE_REVISION: &str = "8d0d5e277f37d897e83749cdaa0e9c07f5e9
 
 #[test]
 fn catalog_matches_main_typescript_field_for_field() {
-    let expected: Value = serde_json::from_str(include_str!("fixtures/catalog-main-oracle.json"))
+    let mut expected: Value = serde_json::from_str(include_str!("fixtures/catalog-main-oracle.json"))
         .unwrap_or_else(|error| {
             panic!(
                 "TypeScript catalog oracle from {MAIN_CATALOG_SOURCE_REVISION} must be valid JSON: {error}"
             )
         });
+    // Deliberate divergence from the frozen TypeScript oracle (issue #73):
+    // the 8192-token transformer models are capped at 1024 because retrieval
+    // metrics measured identical on all five language fixtures while the
+    // longer context paid 64x attention memory.
+    for reference in [
+        "local/jina-embeddings-v2-base-code",
+        "local/gte-modernbert-base",
+    ] {
+        let entry = expected
+            .as_array_mut()
+            .expect("oracle array")
+            .iter_mut()
+            .find(|entry| entry.get("reference").and_then(Value::as_str) == Some(reference))
+            .unwrap_or_else(|| panic!("{reference} must be present in the oracle"));
+        entry
+            .as_object_mut()
+            .expect("oracle entry object")
+            .insert("maxInputTokens".to_owned(), json!(1_024));
+    }
     let actual = actual_catalog();
     assert_eq!(actual, expected);
 }
@@ -30,8 +49,13 @@ fn actual_catalog() -> Value {
     Value::Array(
         list_embedding_models()
             .into_iter()
-            // Bekko is a Rust-only addition; keep the historical TS oracle frozen.
-            .filter(|entry| entry.reference() != "local/bekko-256-int8")
+            // Bekko and MLX are Rust-only additions; keep the historical TS
+            // oracle frozen.
+            .filter(|entry| {
+                entry.reference() != "local/bekko-256-int8"
+                    && entry.reference() != "local/jina-embeddings-v2-base-code-mlx"
+                    && entry.reference() != "local/all-minilm-l6-v2-mlx"
+            })
             .map(entry_value)
             .collect(),
     )
@@ -50,6 +74,10 @@ fn print_current_catalog_fixture() {
 fn entry_value(entry: EmbeddingCatalogEntry) -> Value {
     match entry {
         EmbeddingCatalogEntry::Bekko(_) => {
+            unreachable!("Rust-only models are excluded from the TS oracle")
+        }
+        #[cfg(feature = "mlx")]
+        EmbeddingCatalogEntry::Mlx(_) => {
             unreachable!("Rust-only models are excluded from the TS oracle")
         }
         EmbeddingCatalogEntry::LlamaCpp(LlamaCppConfig {
@@ -164,6 +192,9 @@ fn entry_value(entry: EmbeddingCatalogEntry) -> Value {
             repo,
             revision,
             download,
+            // The TS oracle predates the model2vec dtype field (#84);
+            // refresh the fixture when main's catalog gains it.
+            dtype: _,
             model_file,
             embedding_tensor,
             tokenizer_file,

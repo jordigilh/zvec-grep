@@ -1,0 +1,1192 @@
+{
+  "go-inventory-audit-v1": {
+    "fixture_id": "go-inventory-audit-v1",
+    "grader": "blind-1",
+    "queries": {
+      "mutex-deferred-unlock-methods": {
+        "judged_units": 45,
+        "threshold_agreement": 66.7,
+        "kappa": 0.976
+      },
+      "context-value-plumbing": {
+        "judged_units": 45,
+        "threshold_agreement": 75.0,
+        "kappa": 0.879
+      },
+      "error-returning-constructors": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 0.921
+      },
+      "ranged-loop-with-skip": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 0.716
+      },
+      "nil-receiver-guard-methods": {
+        "judged_units": 45,
+        "threshold_agreement": 83.3,
+        "kappa": 0.902
+      },
+      "exact-state-type-name": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 0.981
+      },
+      "regex-access-denied-error": {
+        "judged_units": 45,
+        "threshold_agreement": 33.3,
+        "kappa": 0.375
+      },
+      "exact-audit-write-permission": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 0.943
+      },
+      "regex-context-key-type": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 0.96
+      }
+    },
+    "overall": {
+      "threshold_agreement": 83.3,
+      "exact_agreement": 93.8,
+      "quadratic_weighted_kappa": 0.899,
+      "threshold_disagreements": 5
+    },
+    "disagreements": [
+      {
+        "query_id": "mutex-deferred-unlock-methods",
+        "unit_id": "internal/inventory/state.go::AssetState",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Declares the guarded mutex and map fields the pattern protects.",
+        "blind_rationale": "Declares the mu sync.RWMutex field the pattern operates on (state.go:11) but never locks it itself."
+      },
+      {
+        "query_id": "context-value-plumbing",
+        "unit_id": "internal/audit/review.go::CheckAccess",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Exercises the typed context read via inventory.AssetStateFromContext(ctx) (review.go:14)."
+      },
+      {
+        "query_id": "nil-receiver-guard-methods",
+        "unit_id": "internal/tools/list_assets.go::RecordScanned",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Guards nil state before touching it, but wraps the call in if state != nil instead of an early return (list_assets.go:23-25)."
+      },
+      {
+        "query_id": "regex-access-denied-error",
+        "unit_id": "internal/permissions/enforcer.go::AccessDenied",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Declares the fail-closed enforcement error type carrying the message (enforcer.go:26-29)."
+      },
+      {
+        "query_id": "regex-access-denied-error",
+        "unit_id": "internal/permissions/enforcer.go::Enforcer.RequirePermission",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Constructs and returns the AccessDenied fail-closed error when enforcement fails (enforcer.go:19-24)."
+      }
+    ]
+  },
+  "go-workflow-discovery-v1": {
+    "fixture_id": "go-workflow-discovery-v1",
+    "grader": "blind-1",
+    "queries": {
+      "mutex-deferred-unlock-methods": {
+        "judged_units": 38,
+        "threshold_agreement": 66.7,
+        "kappa": 0.975
+      },
+      "context-value-plumbing": {
+        "judged_units": 38,
+        "threshold_agreement": 100.0,
+        "kappa": 0.975
+      },
+      "error-returning-constructors": {
+        "judged_units": 38,
+        "threshold_agreement": 100.0,
+        "kappa": 0.938
+      },
+      "ranged-loop-with-skip": {
+        "judged_units": 38,
+        "threshold_agreement": 100.0,
+        "kappa": 0.943
+      },
+      "variadic-recorder-signature": {
+        "judged_units": 38,
+        "threshold_agreement": 100.0,
+        "kappa": 0.943
+      },
+      "exact-state-type-name": {
+        "judged_units": 38,
+        "threshold_agreement": 100.0,
+        "kappa": 0.98
+      },
+      "regex-missing-parameter-error": {
+        "judged_units": 38,
+        "threshold_agreement": 100.0,
+        "kappa": 1.0
+      },
+      "exact-recommended-source-tag": {
+        "judged_units": 38,
+        "threshold_agreement": 100.0,
+        "kappa": 1.0
+      },
+      "regex-context-key-type": {
+        "judged_units": 38,
+        "threshold_agreement": 100.0,
+        "kappa": 0.96
+      }
+    },
+    "overall": {
+      "threshold_agreement": 95.7,
+      "exact_agreement": 96.8,
+      "quadratic_weighted_kappa": 0.966,
+      "threshold_disagreements": 1
+    },
+    "disagreements": [
+      {
+        "query_id": "mutex-deferred-unlock-methods",
+        "unit_id": "internal/discovery/state.go::WorkflowState",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Declares the guarded mutex and map fields the pattern protects.",
+        "blind_rationale": "Declares the guarded fields `mu sync.RWMutex` and `ids map[string]struct{}` but does not itself lock or defer."
+      }
+    ]
+  },
+  "java-inventory-audit-v1": {
+    "fixture_id": "java-inventory-audit-v1",
+    "grader": "blind-1",
+    "queries": {
+      "guarded-set-insertion": {
+        "judged_units": 44,
+        "threshold_agreement": 50.0,
+        "kappa": 0.678
+      },
+      "state-from-context": {
+        "judged_units": 44,
+        "threshold_agreement": 33.3,
+        "kappa": 0.678
+      },
+      "throw-on-enforcement": {
+        "judged_units": 44,
+        "threshold_agreement": 100.0,
+        "kappa": 0.965
+      },
+      "stream-filter-skip": {
+        "judged_units": 44,
+        "threshold_agreement": 100.0,
+        "kappa": 0.921
+      },
+      "null-guard-early-returns": {
+        "judged_units": 44,
+        "threshold_agreement": 100.0,
+        "kappa": 1.0
+      },
+      "exact-state-type-name": {
+        "judged_units": 44,
+        "threshold_agreement": 40.0,
+        "kappa": 0.828
+      },
+      "regex-access-denied-error": {
+        "judged_units": 44,
+        "threshold_agreement": 100.0,
+        "kappa": 0.943
+      },
+      "exact-audit-write-permission": {
+        "judged_units": 44,
+        "threshold_agreement": 100.0,
+        "kappa": 0.943
+      },
+      "regex-context-key": {
+        "judged_units": 44,
+        "threshold_agreement": 100.0,
+        "kappa": 0.943
+      }
+    },
+    "overall": {
+      "threshold_agreement": 73.9,
+      "exact_agreement": 94.7,
+      "quadratic_weighted_kappa": 0.89,
+      "threshold_disagreements": 6
+    },
+    "disagreements": [
+      {
+        "query_id": "guarded-set-insertion",
+        "unit_id": "inventory/ScanState.java::ScanState",
+        "draft": 2,
+        "blind": 0,
+        "draft_rationale": "Declares the insertion-ordered ids set that the guarded insertion mutates.",
+        "blind_rationale": ""
+      },
+      {
+        "query_id": "state-from-context",
+        "unit_id": "audit/Review.java::Review.checkAccess",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Exercises the accessor: ScanState state = ScanState.stateFromContext(context) (Review.java:23)."
+      },
+      {
+        "query_id": "state-from-context",
+        "unit_id": "inventory/ScanState.java::ScanState",
+        "draft": 2,
+        "blind": 0,
+        "draft_rationale": "Declares the type the fallback constructs.",
+        "blind_rationale": ""
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "audit/Review.java::Review.checkAccess",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Local declaration ScanState state = ScanState.stateFromContext(context); consumer in another package.",
+        "blind_rationale": "Declares and uses ScanState via ScanState.stateFromContext(context) (Review.java:23)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/Assets.java::Assets.listAssets",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+        "blind_rationale": "Takes a ScanState parameter and passes it to recordScanned (Assets.java:29-32)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/Assets.java::Assets.recordScanned",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+        "blind_rationale": "Takes a ScanState parameter and calls state.add on it (Assets.java:35-39)."
+      }
+    ]
+  },
+  "java-workflow-discovery-v1": {
+    "fixture_id": "java-workflow-discovery-v1",
+    "grader": "blind-1",
+    "queries": {
+      "record-value-declarations": {
+        "judged_units": 40,
+        "threshold_agreement": 100.0,
+        "kappa": 0.985
+      },
+      "instanceof-ternary-fallback": {
+        "judged_units": 40,
+        "threshold_agreement": 50.0,
+        "kappa": 0.96
+      },
+      "throw-on-policy-failure": {
+        "judged_units": 40,
+        "threshold_agreement": 80.0,
+        "kappa": 0.784
+      },
+      "stream-filter-tolist": {
+        "judged_units": 40,
+        "threshold_agreement": 50.0,
+        "kappa": 0.798
+      },
+      "guarded-set-insertion": {
+        "judged_units": 40,
+        "threshold_agreement": 50.0,
+        "kappa": 0.919
+      },
+      "exact-state-type-name": {
+        "judged_units": 40,
+        "threshold_agreement": 33.3,
+        "kappa": 0.833
+      },
+      "regex-invalid-parameters-error": {
+        "judged_units": 40,
+        "threshold_agreement": 100.0,
+        "kappa": 0.943
+      },
+      "exact-recommended-source-tag": {
+        "judged_units": 40,
+        "threshold_agreement": 100.0,
+        "kappa": 0.829
+      },
+      "regex-context-key": {
+        "judged_units": 40,
+        "threshold_agreement": 100.0,
+        "kappa": 0.955
+      }
+    },
+    "overall": {
+      "threshold_agreement": 66.7,
+      "exact_agreement": 91.7,
+      "quadratic_weighted_kappa": 0.889,
+      "threshold_disagreements": 8
+    },
+    "disagreements": [
+      {
+        "query_id": "instanceof-ternary-fallback",
+        "unit_id": "discovery/WorkflowState.java::WorkflowState",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Declares the type the fallback constructs.",
+        "blind_rationale": "discovery/WorkflowState.java:17-36 — enclosing class of the instanceof-ternary in stateFromContext; the class itself does not use the pattern."
+      },
+      {
+        "query_id": "throw-on-policy-failure",
+        "unit_id": "selection/WorkflowValidator.java::ValidationException",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "selection/WorkflowValidator.java:7 — declares the RuntimeException raised when the selection policy fails."
+      },
+      {
+        "query_id": "stream-filter-tolist",
+        "unit_id": "catalog/WorkflowCatalog.java::WorkflowCatalog.getWorkflow",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Filters a stream but collects with findFirst, not toList.",
+        "blind_rationale": "catalog/WorkflowCatalog.java:44-46 — stream().filter(...).findFirst(); filters a stream but does not collect to a list."
+      },
+      {
+        "query_id": "guarded-set-insertion",
+        "unit_id": "discovery/WorkflowState.java::WorkflowState",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Declares the shared insertion-ordered set the guard protects.",
+        "blind_rationale": "discovery/WorkflowState.java:18 — declares the shared LinkedHashSet the guarded add inserts into; the guard itself lives in add."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "selection/WorkflowValidator.java::WorkflowValidator",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Holds a field of the type; qualifier-only reference.",
+        "blind_rationale": "selection/WorkflowValidator.java:16 — declares the `WorkflowState workflowState` field holding the shared discovery state on the validator."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "selection/WorkflowValidator.java::WorkflowValidator.setWorkflowState",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+        "blind_rationale": "selection/WorkflowValidator.java:22-24 — attaches the WorkflowState instance to the validator (type name in signature)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/Workflows.java::Workflows.listWorkflows",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+        "blind_rationale": "tools/Workflows.java:25-28 — accepts a WorkflowState and records discovered workflow IDs into it."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/Workflows.java::Workflows.recordDiscoveredWorkflows",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+        "blind_rationale": "tools/Workflows.java:32-34 — accepts a WorkflowState and calls state.add on it."
+      }
+    ]
+  },
+  "python-inventory-audit-v1": {
+    "fixture_id": "python-inventory-audit-v1",
+    "grader": "blind-1",
+    "queries": {
+      "dataclass-state-declarations": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 1.0
+      },
+      "dict-get-default-lookup": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 0.939
+      },
+      "raise-on-enforcement-failure": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 0.894
+      },
+      "comprehension-with-condition": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 0.939
+      },
+      "none-guard-early-returns": {
+        "judged_units": 45,
+        "threshold_agreement": 50.0,
+        "kappa": 0.92
+      },
+      "exact-state-type-name": {
+        "judged_units": 45,
+        "threshold_agreement": 66.7,
+        "kappa": 0.966
+      },
+      "regex-access-denied-error": {
+        "judged_units": 45,
+        "threshold_agreement": 50.0,
+        "kappa": 0.773
+      },
+      "exact-audit-write-permission": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 0.943
+      },
+      "regex-context-key": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 0.971
+      }
+    },
+    "overall": {
+      "threshold_agreement": 90.3,
+      "exact_agreement": 95.1,
+      "quadratic_weighted_kappa": 0.95,
+      "threshold_disagreements": 3
+    },
+    "disagreements": [
+      {
+        "query_id": "none-guard-early-returns",
+        "unit_id": "tools/select_asset.py::handle_select_asset",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "if asset is None: raise KeyError(asset_id) guards the lookup, but raises instead of early-returning; a None-parameter guard, not a plain early return.",
+        "blind_rationale": "select_asset.py:45-46: guards 'if asset is None' but raises KeyError instead of returning early; adjacent."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "audit/review.py::check_access",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "isinstance(state, ScanState) recheck; qualifier-only usage reached via the inventory.state import.",
+        "blind_rationale": "review.py:13-14: isinstance(state, ScanState) and state.contains exercise the type."
+      },
+      {
+        "query_id": "regex-access-denied-error",
+        "unit_id": "permissions/enforcer.py::AccessDenied",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "enforcer.py:6-13: class span includes the 'access denied' message text in __str__."
+      }
+    ]
+  },
+  "python-workflow-discovery-v1": {
+    "fixture_id": "python-workflow-discovery-v1",
+    "grader": "blind-1",
+    "queries": {
+      "dict-get-default-lookup": {
+        "judged_units": 33,
+        "threshold_agreement": 100.0,
+        "kappa": 0.967
+      },
+      "comprehension-with-condition": {
+        "judged_units": 33,
+        "threshold_agreement": 100.0,
+        "kappa": 0.959
+      },
+      "raise-on-validation-failure": {
+        "judged_units": 33,
+        "threshold_agreement": 66.7,
+        "kappa": 0.809
+      },
+      "dataclass-decorated-declarations": {
+        "judged_units": 33,
+        "threshold_agreement": 100.0,
+        "kappa": 1.0
+      },
+      "field-default-factory": {
+        "judged_units": 33,
+        "threshold_agreement": 100.0,
+        "kappa": 1.0
+      },
+      "exact-state-type-name": {
+        "judged_units": 33,
+        "threshold_agreement": 100.0,
+        "kappa": 1.0
+      },
+      "regex-invalid-parameters-error": {
+        "judged_units": 33,
+        "threshold_agreement": 100.0,
+        "kappa": 1.0
+      },
+      "exact-recommended-source-tag": {
+        "judged_units": 33,
+        "threshold_agreement": 100.0,
+        "kappa": 0.885
+      },
+      "regex-context-key": {
+        "judged_units": 33,
+        "threshold_agreement": 100.0,
+        "kappa": 1.0
+      }
+    },
+    "overall": {
+      "threshold_agreement": 92.6,
+      "exact_agreement": 95.6,
+      "quadratic_weighted_kappa": 0.952,
+      "threshold_disagreements": 2
+    },
+    "disagreements": [
+      {
+        "query_id": "raise-on-validation-failure",
+        "unit_id": "selection/validator.py::Validator",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "validator.py:10-25 validation class whose validate() raises ValidationError on failure."
+      },
+      {
+        "query_id": "raise-on-validation-failure",
+        "unit_id": "tools/workflows.py::handle_select_workflow",
+        "draft": 3,
+        "blind": 1,
+        "draft_rationale": "Raises KeyError(workflow_id) when the catalog lookup returns None.",
+        "blind_rationale": "workflows.py:45-46 raises KeyError on a failed catalog lookup; a guard raise, adjacent to validation failure."
+      }
+    ]
+  },
+  "rust-inventory-audit-v1": {
+    "fixture_id": "rust-inventory-audit-v1",
+    "grader": "blind-1",
+    "queries": {
+      "guarded-shared-state-mutation": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 0.926
+      },
+      "context-state-extraction": {
+        "judged_units": 45,
+        "threshold_agreement": 33.3,
+        "kappa": 0.638
+      },
+      "error-returning-constructors": {
+        "judged_units": 45,
+        "threshold_agreement": 60.0,
+        "kappa": 0.859
+      },
+      "iterator-filter-collect": {
+        "judged_units": 45,
+        "threshold_agreement": 57.1,
+        "kappa": 0.71
+      },
+      "guard-early-returns": {
+        "judged_units": 45,
+        "threshold_agreement": 28.6,
+        "kappa": 0.538
+      },
+      "exact-state-type-name": {
+        "judged_units": 45,
+        "threshold_agreement": 33.3,
+        "kappa": 0.868
+      },
+      "regex-permission-missing-error": {
+        "judged_units": 45,
+        "threshold_agreement": 100.0,
+        "kappa": 0.797
+      },
+      "exact-audit-write-permission": {
+        "judged_units": 45,
+        "threshold_agreement": 50.0,
+        "kappa": 0.716
+      },
+      "regex-context-key": {
+        "judged_units": 45,
+        "threshold_agreement": 50.0,
+        "kappa": 0.948
+      }
+    },
+    "overall": {
+      "threshold_agreement": 55.0,
+      "exact_agreement": 89.1,
+      "quadratic_weighted_kappa": 0.788,
+      "threshold_disagreements": 18
+    },
+    "disagreements": [
+      {
+        "query_id": "context-state-extraction",
+        "unit_id": "src/audit/review.rs::check_access",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Exercises the concept: let state = scan_state_from_context(context) before consulting it (review.rs:14)."
+      },
+      {
+        "query_id": "context-state-extraction",
+        "unit_id": "src/inventory/state.rs::ScanState",
+        "draft": 2,
+        "blind": 0,
+        "draft_rationale": "The value type stored in the context map (HashMap<String, ScanState>).",
+        "blind_rationale": ""
+      },
+      {
+        "query_id": "error-returning-constructors",
+        "unit_id": "src/audit/ledger.rs::AuditLedger.record",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Propagates the enforcement error with the ? operator (self.enforcer.require_permission(\"audit:write\")?) but constructs no new error.",
+        "blind_rationale": "Returns Result<(), AccessDenied> but only propagates via ? (ledger.rs:26); constructs no new error itself; adjacent."
+      },
+      {
+        "query_id": "error-returning-constructors",
+        "unit_id": "src/permissions/enforcer.rs::Enforcer",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Span 3-28 includes require_permission, which returns Err(AccessDenied{...}) constructed on failure (enforcer.rs:22-24)."
+      },
+      {
+        "query_id": "iterator-filter-collect",
+        "unit_id": "src/audit/ledger.rs::AuditLedger",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Span 10-38 includes entries: records.iter().filter(...).collect() (ledger.rs:33-36)."
+      },
+      {
+        "query_id": "iterator-filter-collect",
+        "unit_id": "src/inventory/registry.rs::AssetRegistry",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Span 11-39 includes list_assets: values().filter(apply_tag_filters).cloned().collect() (registry.rs:29-33)."
+      },
+      {
+        "query_id": "iterator-filter-collect",
+        "unit_id": "src/inventory/state.rs::ScanState",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Span 3-20 includes add: extend(iter().filter(!is_empty).cloned()) (state.rs:13-14)."
+      },
+      {
+        "query_id": "guard-early-returns",
+        "unit_id": "src/permissions/enforcer.rs::Enforcer",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Span 3-28 includes require_permission, which early-returns Err when the permission check fails (enforcer.rs:21-25)."
+      },
+      {
+        "query_id": "guard-early-returns",
+        "unit_id": "src/permissions/enforcer.rs::Enforcer.require_permission",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Early return on failed precondition: if !self.check_access(name) { return Err(AccessDenied{...}) } (enforcer.rs:21-25)."
+      },
+      {
+        "query_id": "guard-early-returns",
+        "unit_id": "src/tools/select_asset.rs::authorize_access",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "First statement early-returns Err when membership precondition fails (select_asset.rs:31-33)."
+      },
+      {
+        "query_id": "guard-early-returns",
+        "unit_id": "src/tools/select_asset.rs::handle_select_asset",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Early Err returns on failed preconditions before registry/ledger state is touched (select_asset.rs:49-52)."
+      },
+      {
+        "query_id": "guard-early-returns",
+        "unit_id": "src/tools/select_asset.rs::is_asset_in_scan_result",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "if result.recommended_id == asset_id { return true; } is a positive fast-path early return, not a failure guard.",
+        "blind_rationale": "Early return on a positive match rather than a failing precondition (select_asset.rs:18-20); adjacent early-return shape."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/audit/review.rs::check_access",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter (context: &HashMap<String, ScanState>); qualifier-only reference.",
+        "blind_rationale": "Takes context: &HashMap<String, ScanState> and reads state from it (review.rs:10,14)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/tools/list_assets.rs::list_assets",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter (state: &mut ScanState); qualifier-only reference.",
+        "blind_rationale": "Takes state: &mut ScanState and records scanned IDs into it (list_assets.rs:10,16)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/tools/list_assets.rs::record_scanned",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter (state: &mut ScanState); qualifier-only reference.",
+        "blind_rationale": "Takes state: &mut ScanState and mutates it via state.add (list_assets.rs:20-21)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/tools/select_asset.rs::handle_select_asset",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter (context: &HashMap<String, ScanState>); qualifier-only reference.",
+        "blind_rationale": "Takes context: &HashMap<String, ScanState> and passes it to check_access (select_asset.rs:42,50)."
+      },
+      {
+        "query_id": "exact-audit-write-permission",
+        "unit_id": "src/audit/ledger.rs::AuditLedger",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Span 10-38 contains the enforcement site: require_permission(\"audit:write\") before push (ledger.rs:24-27)."
+      },
+      {
+        "query_id": "regex-context-key",
+        "unit_id": "src/audit/review.rs::check_access",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Calls scan_state_from_context(context); the key fragment appears only inside the accessor name.",
+        "blind_rationale": "User of the context key via its accessor: let state = scan_state_from_context(context) (review.rs:14)."
+      }
+    ]
+  },
+  "rust-workflow-discovery-v1": {
+    "fixture_id": "rust-workflow-discovery-v1",
+    "grader": "blind-1",
+    "queries": {
+      "guarded-shared-state-mutation": {
+        "judged_units": 39,
+        "threshold_agreement": 66.7,
+        "kappa": 0.787
+      },
+      "context-state-extraction": {
+        "judged_units": 39,
+        "threshold_agreement": 50.0,
+        "kappa": 0.919
+      },
+      "error-returning-constructors": {
+        "judged_units": 39,
+        "threshold_agreement": 57.1,
+        "kappa": 0.853
+      },
+      "iterator-filter-collect": {
+        "judged_units": 39,
+        "threshold_agreement": 100.0,
+        "kappa": 0.907
+      },
+      "slice-recorder-signature": {
+        "judged_units": 39,
+        "threshold_agreement": 100.0,
+        "kappa": 0.912
+      },
+      "exact-state-type-name": {
+        "judged_units": 39,
+        "threshold_agreement": 33.3,
+        "kappa": 0.866
+      },
+      "regex-invalid-parameters-error": {
+        "judged_units": 39,
+        "threshold_agreement": 100.0,
+        "kappa": 0.829
+      },
+      "exact-recommended-source-tag": {
+        "judged_units": 39,
+        "threshold_agreement": 100.0,
+        "kappa": 0.886
+      },
+      "regex-context-key": {
+        "judged_units": 39,
+        "threshold_agreement": 80.0,
+        "kappa": 0.962
+      }
+    },
+    "overall": {
+      "threshold_agreement": 67.6,
+      "exact_agreement": 90.3,
+      "quadratic_weighted_kappa": 0.884,
+      "threshold_disagreements": 11
+    },
+    "disagreements": [
+      {
+        "query_id": "guarded-shared-state-mutation",
+        "unit_id": "src/tools/workflows.rs::list_workflows",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Takes state: &mut WorkflowState and records into shared state via record_discovered_workflows (workflows.rs:16-22)."
+      },
+      {
+        "query_id": "guarded-shared-state-mutation",
+        "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Mutates shared WorkflowState through &mut reference via state.add (workflows.rs:26-28)."
+      },
+      {
+        "query_id": "context-state-extraction",
+        "unit_id": "src/discovery/state.rs::WorkflowState",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "The value type stored in the context map (HashMap<String, WorkflowState>).",
+        "blind_rationale": "The state type extracted from the context map, adjacent to the extraction itself (state.rs:4)."
+      },
+      {
+        "query_id": "error-returning-constructors",
+        "unit_id": "src/selection/retry.rs::select_with_retry",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Delegates the error arm to self_correct_selection via match; constructs no new error.",
+        "blind_rationale": "Returns Result but only propagates an existing error, constructs no new one (retry.rs:8-11)."
+      },
+      {
+        "query_id": "error-returning-constructors",
+        "unit_id": "src/selection/retry.rs::self_correct_selection",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Propagates the error with the ? operator (validator.validate(workflow_id)?) but constructs no new error.",
+        "blind_rationale": "Propagates the validator's error via ?, constructs no new error (retry.rs:18)."
+      },
+      {
+        "query_id": "error-returning-constructors",
+        "unit_id": "src/selection/validator.rs::ValidationError",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Defines the error value newly constructed on failure (validator.rs:4-6)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/selection/validator.rs::WorkflowValidator",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Holds a field of the type; references it via the crate path (workflow_state: Option<WorkflowState>).",
+        "blind_rationale": "Uses WorkflowState as the field type: workflow_state: Option<WorkflowState> (validator.rs:10)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/selection/validator.rs::WorkflowValidator.set_workflow_state",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter (state: WorkflowState); qualifier-only reference.",
+        "blind_rationale": "Accepts a WorkflowState parameter and stores it (validator.rs:21)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/tools/workflows.rs::list_workflows",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter (state: &mut WorkflowState); qualifier-only reference.",
+        "blind_rationale": "Takes state: &mut WorkflowState and mutates it (workflows.rs:16)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "src/tools/workflows.rs::record_discovered_workflows",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter (state: &mut WorkflowState); qualifier-only reference.",
+        "blind_rationale": "Takes state: &mut WorkflowState and calls state.add (workflows.rs:26)."
+      },
+      {
+        "query_id": "regex-context-key",
+        "unit_id": "src/selection/validator.rs::WorkflowValidator.new",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Initializes the field: workflow_state: None.",
+        "blind_rationale": "Incidental occurrence initializing workflow_state: None (validator.rs:17)."
+      }
+    ]
+  },
+  "typescript-inventory-audit-v1": {
+    "fixture_id": "typescript-inventory-audit-v1",
+    "grader": "blind-1",
+    "queries": {
+      "guarded-set-insertion": {
+        "judged_units": 43,
+        "threshold_agreement": 66.7,
+        "kappa": 0.638
+      },
+      "context-map-plumbing": {
+        "judged_units": 43,
+        "threshold_agreement": 33.3,
+        "kappa": 0.905
+      },
+      "throw-on-policy-failure": {
+        "judged_units": 43,
+        "threshold_agreement": 25.0,
+        "kappa": 0.477
+      },
+      "array-filter-pipeline": {
+        "judged_units": 43,
+        "threshold_agreement": 50.0,
+        "kappa": 0.681
+      },
+      "undefined-guard-early-exit": {
+        "judged_units": 43,
+        "threshold_agreement": 75.0,
+        "kappa": 0.829
+      },
+      "exact-state-type-name": {
+        "judged_units": 43,
+        "threshold_agreement": 50.0,
+        "kappa": 0.928
+      },
+      "regex-access-denied-error": {
+        "judged_units": 43,
+        "threshold_agreement": 100.0,
+        "kappa": 0.96
+      },
+      "exact-audit-write-permission": {
+        "judged_units": 43,
+        "threshold_agreement": 50.0,
+        "kappa": 0.716
+      },
+      "regex-context-key": {
+        "judged_units": 43,
+        "threshold_agreement": 100.0,
+        "kappa": 0.971
+      }
+    },
+    "overall": {
+      "threshold_agreement": 56.7,
+      "exact_agreement": 91.5,
+      "quadratic_weighted_kappa": 0.795,
+      "threshold_disagreements": 13
+    },
+    "disagreements": [
+      {
+        "query_id": "guarded-set-insertion",
+        "unit_id": "tools/list_assets.ts::recordScanned",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Exercises the guarded Set insertion by calling state.add (list_assets.ts:19)."
+      },
+      {
+        "query_id": "context-map-plumbing",
+        "unit_id": "inventory/state.ts::AssetState",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Declares the class the instanceof test and the fallback constructor use.",
+        "blind_rationale": "The type checked via instanceof and the fresh instance constructed on mismatch (state.ts:19)."
+      },
+      {
+        "query_id": "context-map-plumbing",
+        "unit_id": "inventory/state.ts::assetStateKey",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Defines the unexported key constant used by the reader.",
+        "blind_rationale": "The context key constant read by stateFromContext's context.get (state.ts:15,18)."
+      },
+      {
+        "query_id": "throw-on-policy-failure",
+        "unit_id": "permissions/enforcer.ts::AccessDenied",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Declares the fail-closed error subclass whose instances handleSelectAsset rethrows via throw denied / throw recorded.",
+        "blind_rationale": "Defines the Error subclass constructed on policy failure, but is not itself a throw site (enforcer.ts:4)."
+      },
+      {
+        "query_id": "throw-on-policy-failure",
+        "unit_id": "permissions/enforcer.ts::Enforcer.requirePermission",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Constructs the new AccessDenied (Error subclass) on policy failure for callers to throw (enforcer.ts:20)."
+      },
+      {
+        "query_id": "throw-on-policy-failure",
+        "unit_id": "tools/select_asset.ts::authorizeAccess",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Constructs new Error on scan-policy failure and surfaces AccessDenied, both thrown by its caller (select_asset.ts:25-28)."
+      },
+      {
+        "query_id": "array-filter-pipeline",
+        "unit_id": "audit/ledger.ts::AuditLedger",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Span contains the entries .filter pipeline (ledger.ts:23)."
+      },
+      {
+        "query_id": "array-filter-pipeline",
+        "unit_id": "inventory/filters.ts::applyTagFilters",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "The predicate callback invoked inside the listAssets .filter pipeline (registry.ts:16)."
+      },
+      {
+        "query_id": "array-filter-pipeline",
+        "unit_id": "inventory/registry.ts::AssetRegistry",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Span contains the listAssets filter pipeline (registry.ts:16)."
+      },
+      {
+        "query_id": "undefined-guard-early-exit",
+        "unit_id": "audit/ledger.ts::AuditLedger",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Span contains record's undefined-check early return (ledger.ts:17)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/list_assets.ts::listAssets",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+        "blind_rationale": "AssetState appears in span as the state parameter's type annotation (list_assets.ts:10)."
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/list_assets.ts::recordScanned",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+        "blind_rationale": "AssetState appears in span as the state parameter's type annotation (list_assets.ts:18)."
+      },
+      {
+        "query_id": "exact-audit-write-permission",
+        "unit_id": "audit/ledger.ts::AuditLedger",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "Span contains the \"audit:write\" enforcement in record (ledger.ts:16)."
+      }
+    ]
+  },
+  "typescript-workflow-discovery-v1": {
+    "fixture_id": "typescript-workflow-discovery-v1",
+    "grader": "blind-1",
+    "queries": {
+      "interface-value-declarations": {
+        "judged_units": 33,
+        "threshold_agreement": 100.0,
+        "kappa": 1.0
+      },
+      "instanceof-ternary-fallback": {
+        "judged_units": 33,
+        "threshold_agreement": 50.0,
+        "kappa": 0.837
+      },
+      "throw-on-policy-failure": {
+        "judged_units": 33,
+        "threshold_agreement": 100.0,
+        "kappa": 0.921
+      },
+      "array-filter-pipeline": {
+        "judged_units": 33,
+        "threshold_agreement": 75.0,
+        "kappa": 0.854
+      },
+      "guarded-set-insertion": {
+        "judged_units": 33,
+        "threshold_agreement": 50.0,
+        "kappa": 0.959
+      },
+      "exact-state-type-name": {
+        "judged_units": 33,
+        "threshold_agreement": 33.3,
+        "kappa": 0.828
+      },
+      "regex-invalid-parameters-error": {
+        "judged_units": 33,
+        "threshold_agreement": 100.0,
+        "kappa": 1.0
+      },
+      "exact-recommended-source-tag": {
+        "judged_units": 33,
+        "threshold_agreement": 50.0,
+        "kappa": 0.714
+      },
+      "regex-context-key": {
+        "judged_units": 33,
+        "threshold_agreement": 100.0,
+        "kappa": 1.0
+      }
+    },
+    "overall": {
+      "threshold_agreement": 70.4,
+      "exact_agreement": 93.6,
+      "quadratic_weighted_kappa": 0.917,
+      "threshold_disagreements": 8
+    },
+    "disagreements": [
+      {
+        "query_id": "instanceof-ternary-fallback",
+        "unit_id": "discovery/state.ts::WorkflowState",
+        "draft": 2,
+        "blind": 0,
+        "draft_rationale": "Declares the class the instanceof test and the fallback constructor use.",
+        "blind_rationale": ""
+      },
+      {
+        "query_id": "array-filter-pipeline",
+        "unit_id": "discovery/catalog.ts::WorkflowCatalog.getWorkflow",
+        "draft": 2,
+        "blind": 0,
+        "draft_rationale": "Narrows with a predicate callback but via .find(...), not .filter — the findFirst analog.",
+        "blind_rationale": ""
+      },
+      {
+        "query_id": "guarded-set-insertion",
+        "unit_id": "discovery/state.ts::WorkflowState",
+        "draft": 2,
+        "blind": 1,
+        "draft_rationale": "Declares the private readonly ids Set the guard protects.",
+        "blind_rationale": "state.ts:2 declares the private 'ids = new Set<string>()' whose guarded insertion lives inside this class span"
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "selection/validator.ts::WorkflowValidator",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Holds a field of the type; qualifier-only reference via the type-only import.",
+        "blind_rationale": "validator.ts:6 field 'workflowState: WorkflowState | undefined' — typed use of the exact name in span"
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "selection/validator.ts::WorkflowValidator.setWorkflowState",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+        "blind_rationale": "validator.ts:10 parameter 'state: WorkflowState' — typed use of the exact name"
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/workflows.ts::listWorkflows",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+        "blind_rationale": "workflows.ts:14 parameter 'state: WorkflowState' — typed use of the exact name"
+      },
+      {
+        "query_id": "exact-state-type-name",
+        "unit_id": "tools/workflows.ts::recordDiscoveredWorkflows",
+        "draft": 1,
+        "blind": 2,
+        "draft_rationale": "Accepts the type as a parameter; qualifier-only reference.",
+        "blind_rationale": "workflows.ts:20 parameter 'state: WorkflowState' — typed use of the exact name"
+      },
+      {
+        "query_id": "exact-recommended-source-tag",
+        "unit_id": "tools/workflows.ts::DiscoveryResult",
+        "draft": 0,
+        "blind": 2,
+        "draft_rationale": "",
+        "blind_rationale": "workflows.ts:5 'recommended: string' declares the recommended-path field of DiscoveryResult"
+      }
+    ]
+  }
+}

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     env, fmt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -7,19 +7,22 @@ use std::{
 
 use std::sync::Arc;
 
-use zg_host_native::{NativeScanner, WorkspaceScannerPort};
+use zg_host_native::{NativeScanner, ScanRequest, TaskControl, WorkspaceScannerPort};
 
 use crate::{
     EngineError,
     api::{
-        index::{IndexOptions, IndexResult, options::EmbeddingModelSpec},
+        index::{
+            IndexOptions, IndexResult, options::EmbeddingModelSpec, result::SeedRelation,
+            result::SeedReport,
+        },
         info::{
             InfoOptions, InfoResult,
             result::{IndexCompatibility, InfoSource, WorkspaceIndexInfo, WorkspaceIndexPolicy},
         },
     },
     domain::{
-        FtsConfig, IndexDescriptor, IndexState, ScanRules, Workspace,
+        FtsConfig, IndexDescriptor, IndexState, Workspace,
         model::{Device, ModelConfig},
     },
     models::{
@@ -47,11 +50,11 @@ use crate::{
 };
 
 use super::pipeline::{
-    IndexEmbeddingRuntime, IndexingContext, get_workspace_index_status, index_workspace,
-    workspace_is_code_dominant,
+    IndexEmbeddingRuntime, IndexingContext, RunIdentityObservation, get_workspace_index_status,
+    index_workspace_observing, workspace_is_code_dominant,
 };
 
-const DEFAULT_LOCAL_EMBEDDING: &str = "local/potion-code-16m-v2";
+const DEFAULT_LOCAL_EMBEDDING: &str = "local/gte-modernbert-base";
 
 #[derive(Clone)]
 pub(crate) struct WorkspaceIndexService {
@@ -62,6 +65,79 @@ pub(crate) struct WorkspaceIndexService {
     _registry_directory: Option<Arc<tempfile::TempDir>>,
     #[cfg(test)]
     fail_index_completion: bool,
+    /// Test hook: fail the seed copy after the seed's storage was opened,
+    /// exercising the full-build fallback (issue #72).
+    #[cfg(test)]
+    fail_seed_copy: bool,
+    /// Test hook: mutate the selected donor between selection and adoption,
+    /// exercising the copy-time freshness check (issue #105 failure matrix).
+    #[cfg(test)]
+    donor_mutation_after_selection: Option<DonorMutationAfterSelection>,
+    /// Test hook: park adoption between selection and the copy-time re-check
+    /// so a concurrent donor rebuild overlaps deterministically.
+    #[cfg(test)]
+    adoption_gate: Option<Arc<AdoptionGate>>,
+    /// Test hook: override the copy-on-write probe (issue #108) so adoption
+    /// tests do not depend on the filesystem the suite runs on. `None` uses
+    /// the real probe.
+    #[cfg(test)]
+    cow_copy_capability: Option<crate::workspace::seed::CowCapability>,
+}
+
+/// What a test hook does to the selected donor after selection (issue #105).
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) enum DonorMutationAfterSelection {
+    /// Rebuild the donor's index, moving it to a new generation.
+    Rebuild,
+    /// Incrementally update the donor's index in place, keeping its
+    /// generation (an in-place update must still be re-measured).
+    Update,
+    /// Disable indexing on the donor, invalidating the selection invariants.
+    Disable,
+}
+
+/// Which gate declined a donor during adoption, kept with the donor so the
+/// reported refusal follows rank order across gates (issue #108 review).
+#[derive(Clone, Copy)]
+enum DeclinedReason {
+    /// The re-measured divergence exceeded the guard.
+    OverThreshold,
+    /// A static-lookup model's generation could not be confirmed clonable.
+    CopyOnWrite(crate::workspace::seed::CowCapability),
+}
+
+/// Test-only gate that parks adoption between selection and the copy-time
+/// re-check, so a concurrent donor rebuild overlaps that window
+/// deterministically. It is async (a `Notify`), so both futures in a
+/// `tokio::join!` keep interleaving at the await point instead of blocking a
+/// runtime worker.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct AdoptionGate {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl AdoptionGate {
+    /// Resolves once adoption reaches the gate.
+    pub(crate) async fn wait_until_entered(&self) {
+        self.entered.notified().await;
+    }
+
+    /// Parks the adopting future until `release` is called.
+    pub(crate) async fn wait_for_release(&self) {
+        self.release.notified().await;
+    }
+
+    pub(crate) fn release(&self) {
+        self.release.notify_one();
+    }
+
+    fn signal_entered(&self) {
+        self.entered.notify_one();
+    }
 }
 
 impl WorkspaceIndexService {
@@ -74,6 +150,14 @@ impl WorkspaceIndexService {
             _registry_directory: None,
             #[cfg(test)]
             fail_index_completion: false,
+            #[cfg(test)]
+            fail_seed_copy: false,
+            #[cfg(test)]
+            donor_mutation_after_selection: None,
+            #[cfg(test)]
+            adoption_gate: None,
+            #[cfg(test)]
+            cow_copy_capability: None,
         }
     }
 
@@ -89,7 +173,27 @@ impl WorkspaceIndexService {
             ),
             _registry_directory: Some(directory),
             fail_index_completion: false,
+            fail_seed_copy: false,
+            donor_mutation_after_selection: None,
+            adoption_gate: None,
+            // Seed-flow tests exercise the adoption protocol, not the host
+            // filesystem: force a supported probe so an ext4 CI run does not
+            // turn every model2vec adoption into a copy-on-write refusal. The
+            // real probe is covered in `workspace::seed` and by the
+            // end-to-end test that clears this override.
+            cow_copy_capability: Some(crate::workspace::seed::CowCapability::Supported),
         }
+    }
+
+    /// A service sharing an explicit registry path. The caller owns the
+    /// registry directory; the concurrency test runs two independent services
+    /// against one registry this way.
+    #[cfg(test)]
+    pub(crate) fn with_registry_at(path: PathBuf) -> Self {
+        let mut service = Self::new();
+        service.registry = Some(WorkspaceRegistry::at(path).expect("registry path"));
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Supported);
+        service
     }
 
     fn registry(&self) -> Result<WorkspaceRegistry, EngineError> {
@@ -116,6 +220,32 @@ impl WorkspaceIndexService {
             )));
         }
         Ok(())
+    }
+
+    /// Resolves the scan rules, the workspace glob filter and, for a new
+    /// workspace, the model its dominant source language prefers — or, when
+    /// seed selection found a guard-passing donor, the closest donor's model
+    /// (issue #105: a release-train worktree inherits its donor's model
+    /// instead of paying a full build under the language default).
+    async fn index_profile(
+        &self,
+        existing: Option<&WorkspaceManifest>,
+        options: &IndexOptions,
+        root: &Path,
+        donor_model: Option<String>,
+    ) -> Result<Option<String>, EngineError> {
+        let scan = resolve_scan(existing, options);
+        let selection = crate::file_selection::GlobMatcher::new(root, &scan.globs)?;
+        dominant_language_model(
+            &self.scanner,
+            existing,
+            options,
+            root,
+            &scan,
+            &selection,
+            donor_model,
+        )
+        .await
     }
 
     fn register_name(
@@ -152,6 +282,10 @@ impl WorkspaceIndexService {
         Ok(name)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the admission sequence (lock, recovery, naming, seed selection, staging) reads as one linear protocol"
+    )]
     pub(crate) async fn index(
         &self,
         models: &ModelRuntimeManager,
@@ -203,31 +337,149 @@ impl WorkspaceIndexService {
         if let Some(active) = &mut existing {
             active.workspace.name = name;
         }
-        let (rebuilding, scan) =
-            resolve_index_scope(&location.root, existing.as_ref(), &mut options)?;
-        let (fts, code_warning) = resolve_index_analysis(
-            &self.scanner,
+        let rebuilding = options.rebuild
+            || existing
+                .as_ref()
+                .is_none_or(|manifest| !is_indexed(manifest));
+        if options.reset_paths
+            || options.scan != crate::api::index::options::ScanRulesUpdate::default()
+        {
+            // A changed selection can admit files outside a watcher's narrow change scope.
+            options.changes.clear();
+        }
+        // Resolve the effective FTS analysis: an existing index keeps its
+        // saved analysis, a new workspace starts from global defaults.
+        // The code-dominance classifier and native validation are deferred
+        // past seed selection to avoid scan interference (test finding).
+        let (fts, code_warning) = {
+            let previous = existing
+                .as_ref()
+                .and_then(|m| m.workspace.index.descriptor());
+            let base = match previous {
+                Some(prev) => prev.fts.clone(),
+                None => FtsConfig::default(),
+            };
+            let mut fts = options.fts.apply(&base)?;
+            let mut warning = None;
+            if rebuilding
+                && options.auto_code_filter == Some(true)
+                && !fts.has_code_filter()
+                && workspace_is_code_dominant(
+                    &self.scanner,
+                    &location.root,
+                    &resolve_scan(existing.as_ref(), &options),
+                    options.signal.clone(),
+                )
+                .await?
+            {
+                fts.prepend_code_filter();
+                warning = Some(format!(
+                    "Code-dominant workspace detected. Added the requested identifier-splitting 'code' filter to the workspace FTS filters [{}]. A later explicit --rebuild changes it.",
+                    fts.filters.join(", ")
+                ));
+            }
+            fts.validate()?;
+            if rebuilding || !options.fts.is_empty() {
+                crate::storage::validate_fts(&fts)?;
+            }
+            (fts, warning)
+        };
+        // Seed selection precedes model acquisition (issue #105): the closest
+        // donor's model may become this workspace's model, and the ranking is
+        // measured against the target's current tree. Only a brand-new
+        // workspace — not an explicit `--rebuild` — considers donors.
+        let (
+            seed_selection,
+            IndexModels {
+                runtimes: acquired,
+                descriptor,
+            },
+        ) = Box::pin(self.resolve_fresh_models(
+            models,
             existing.as_ref(),
-            &scan,
-            &location.root,
             &options,
+            &location.root,
+            rebuilding && !options.rebuild,
+            fts.clone(),
+        ))
+        .await?;
+        // Test hook (issue #105 failure matrix): mutate the selected donor
+        // after selection but before adoption, exercising the copy-time
+        // freshness check. Production builds never take this path.
+        #[cfg(test)]
+        if let Some(mutation) = self.donor_mutation_after_selection
+            && let Some(donor) = seed_selection
+                .as_ref()
+                .and_then(|selection| selection.donors.first())
+        {
+            let donor_root = donor.manifest.workspace.root.clone();
+            match mutation {
+                DonorMutationAfterSelection::Rebuild => {
+                    let mut donor_options = IndexOptions {
+                        root: Some(donor_root),
+                        rebuild: true,
+                        ..IndexOptions::default()
+                    };
+                    donor_options.embedding = Some(EmbeddingModelSpec {
+                        reference: "local/potion-code-16m-v2".into(),
+                        revision: None,
+                        cache_dir: None,
+                        endpoint: None,
+                        device: crate::domain::model::Device::Cpu,
+                    });
+                    Box::pin(self.index(models, donor_options))
+                        .await
+                        .expect("test hook rebuilds the donor");
+                }
+                DonorMutationAfterSelection::Update => {
+                    // An incremental update keeps the donor's generation: the
+                    // adoption path must still re-measure it.
+                    let mut donor_options = IndexOptions {
+                        root: Some(donor_root),
+                        ..IndexOptions::default()
+                    };
+                    donor_options.embedding = Some(EmbeddingModelSpec {
+                        reference: "local/potion-code-16m-v2".into(),
+                        revision: None,
+                        cache_dir: None,
+                        endpoint: None,
+                        device: crate::domain::model::Device::Cpu,
+                    });
+                    Box::pin(self.index(models, donor_options))
+                        .await
+                        .expect("test hook updates the donor");
+                }
+                DonorMutationAfterSelection::Disable => {
+                    let home = donor_root.join(".zvec-grep");
+                    let mut donor_manifest = read_workspace_manifest(&home)
+                        .expect("donor manifest read")
+                        .expect("donor manifest");
+                    let _writer = crate::workspace::lock::acquire_home_lock(
+                        &home,
+                        LockMode::Write,
+                        "test.disable_donor",
+                    )
+                    .expect("donor writer");
+                    donor_manifest.workspace.index = IndexState::Disabled;
+                    donor_manifest.index_version = None;
+                    donor_manifest.storage_generation = None;
+                    write_workspace_manifest(&home, &donor_manifest).expect("disable donor");
+                }
+            }
+        }
+        // Acquisition precedes the identity refusal below: construction is
+        // lazy and runtime-manager-cached, while the true backend identity is
+        // only known once the backend exists. Globs validate before it.
+        let mut descriptor = descriptor;
+        check_incremental_identity(
+            existing.as_ref(),
             rebuilding,
+            &mut descriptor,
+            &acquired,
+            options.signal.clone(),
+            options.on_progress.clone(),
         )
         .await?;
-        let IndexModels {
-            runtimes: acquired,
-            descriptor,
-        } = acquire_index_models(models, existing.as_ref(), &options, fts)?;
-        if !rebuilding
-            && let Some(previous) = existing
-                .as_ref()
-                .and_then(|manifest| manifest.workspace.index.descriptor())
-        {
-            previous.ensure_index_compatible(&descriptor)?;
-        }
-        // Surface the automatic-code-filter notice on every coalesced progress
-        // snapshot and once in the result.
-        inject_setup_warning(&mut options, code_warning.as_deref());
         let mut manifest = index_manifest(
             &location,
             existing.as_ref(),
@@ -235,19 +487,34 @@ impl WorkspaceIndexService {
             &acquired,
             descriptor,
         )?;
-        let build = if rebuilding {
-            // Fresh builds always cover the full configured workspace.
-            options.changes.clear();
-            let build = prepare_build(manifest)?;
-            manifest = build.target.clone();
-            Some(build)
+        // An in-place update starts from the active generation's provenance:
+        // a no-op or partially failed refresh must not wipe the recorded
+        // label (the publication gate only overwrites it on a fully
+        // successful change). Fresh builds establish their own at publication.
+        if !rebuilding && let Some(active) = existing.as_ref() {
+            manifest.provenance = active.provenance.clone();
+        }
+        let (manifest, build, seed_report) = if rebuilding {
+            self.stage_fresh_build(manifest, &mut options, &acquired, seed_selection)
+                .await?
         } else {
-            None
+            (manifest, None, None)
         };
         let pending = build.clone();
-        let mut result = self
-            .run_index(manifest, build, acquired, options, Arc::clone(&home_lock))
-            .await;
+        // Surface the automatic-code-filter notice on every coalesced progress
+        // snapshot and once in the result.
+        inject_setup_warning(&mut options, code_warning.as_deref());
+        // Boxed: run_index's future (pipeline, publication) keeps this
+        // function's state machine under the large-future budget.
+        let mut result = Box::pin(self.run_index(
+            manifest,
+            build,
+            acquired,
+            options,
+            Arc::clone(&home_lock),
+            seed_report,
+        ))
+        .await;
         if let Ok(indexed) = &mut result
             && let Some(warning) = code_warning
         {
@@ -263,17 +530,509 @@ impl WorkspaceIndexService {
         result
     }
 
+    /// Stage a fresh build. An explicit `--rebuild` replaces on purpose;
+    /// otherwise a brand-new workspace first tries to adopt a seed — the
+    /// closest index of the same repository by measured divergence, built by
+    /// a compatible model and backend identity, copied copy-on-write so the
+    /// indexing pass only re-embeds the delta (issues #72 and #105). Without
+    /// a seed it starts empty.
+    async fn stage_fresh_build(
+        &self,
+        manifest: WorkspaceManifest,
+        options: &mut IndexOptions,
+        acquired: &[ModelRuntimeLease],
+        seed_selection: Option<crate::workspace::seed::SeedSelection>,
+    ) -> Result<
+        (
+            WorkspaceManifest,
+            Option<WorkspaceBuild>,
+            Option<SeedReport>,
+        ),
+        EngineError,
+    > {
+        // Fresh builds always cover the full configured workspace.
+        options.changes.clear();
+        let mut seed_report = None;
+        let adopted = if options.rebuild {
+            None
+        } else {
+            Box::pin(self.adopt_seed(
+                &manifest,
+                acquired,
+                options,
+                seed_selection,
+                &mut seed_report,
+            ))
+            .await?
+        };
+        let build = match adopted {
+            Some(build) => build,
+            None => prepare_build(manifest)?,
+        };
+        Ok((build.target.clone(), Some(build), seed_report))
+    }
+
+    /// Rank seed donors for a brand-new workspace (issue #105). Delegates to
+    /// [`crate::workspace::seed::select_seed`]; split so the scan rules and
+    /// glob matcher resolve exactly as the indexing pass will resolve them.
+    async fn select_seed(
+        &self,
+        root: &Path,
+        existing: Option<&WorkspaceManifest>,
+        options: &IndexOptions,
+    ) -> Result<Option<crate::workspace::seed::SeedSelection>, EngineError> {
+        let registry = self.registry()?;
+        let scan = resolve_scan(existing, options);
+        let selection = crate::file_selection::GlobMatcher::new(root, &scan.globs)?;
+        crate::workspace::seed::select_seed(
+            &registry,
+            root,
+            &self.scanner,
+            &scan,
+            &selection,
+            options.signal.as_ref(),
+        )
+        .await
+    }
+
+    /// Seed selection plus model acquisition (issue #105). When `selecting`,
+    /// donors are ranked by measured divergence first, and a workspace with no
+    /// model signal of its own may adopt the closest donor's model. A donor
+    /// model that cannot be acquired (missing key, unauthorized remote,
+    /// unavailable provider) degrades to the language profile instead of
+    /// failing the request; adoption then re-filters the donors by the capsule
+    /// actually acquired.
+    async fn resolve_fresh_models(
+        &self,
+        models: &ModelRuntimeManager,
+        existing: Option<&WorkspaceManifest>,
+        options: &IndexOptions,
+        root: &Path,
+        selecting: bool,
+        fts: FtsConfig,
+    ) -> Result<(Option<crate::workspace::seed::SeedSelection>, IndexModels), EngineError> {
+        let seed_selection = if selecting {
+            // Boxed: the selection future (scan, per-dor measurement, git
+            // queries) would otherwise inflate every caller's state machine
+            // past the large-future budget.
+            Box::pin(self.select_seed(root, existing, options)).await?
+        } else {
+            None
+        };
+        let donor_model = seed_selection
+            .as_ref()
+            .and_then(crate::workspace::seed::SeedSelection::donor_model);
+        // Validate before model acquisition; invalid globs must not trigger
+        // downloads or inference.
+        let language_default = self
+            .index_profile(existing, options, root, donor_model.clone())
+            .await?;
+        let acquired = match acquire_index_models(
+            models,
+            existing,
+            options,
+            language_default.as_deref(),
+            fts.clone(),
+        ) {
+            Ok(acquired) => acquired,
+            Err(error)
+                if donor_model.is_some()
+                    && language_default.as_deref() == donor_model.as_deref() =>
+            {
+                tracing::warn!(
+                    code = error.code(),
+                    "acquiring the seed donor's model failed, falling back to the language default: {}",
+                    error.message()
+                );
+                // Re-resolve the profile the workspace would use without the
+                // donor, so the retry keeps the language profile instead of
+                // dropping to the generalist default (CodeRabbit review).
+                let profile = self
+                    .index_profile(existing, options, root, None)
+                    .await?
+                    .filter(|profile| donor_model.as_deref() != Some(profile.as_str()));
+                acquire_index_models(models, existing, options, profile.as_deref(), fts)?
+            }
+            Err(error) => return Err(error),
+        };
+        Ok((seed_selection, acquired))
+    }
+
+    /// Try to seed this brand-new workspace from a registered sibling index
+    /// of the same repository. Returns the staged adopted build, or `None`
+    /// when no seed matches (different repo, model, or backend identity) —
+    /// the caller then pays an ordinary full build. The runtime is prepared
+    /// first so its live backend identity is known before a seed is adopted;
+    /// a mismatched identity refuses adoption rather than silently
+    /// re-embedding with another runtime, mirroring the incremental refusal.
+    /// Preparation here precedes the first embedding batch (unlike the
+    /// pipeline's lazy prepare) because the identity must be verified before
+    /// the copy; a workspace whose delta embeds nothing still prepares once,
+    /// and the runtime manager caches the result for the run.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "donor adoption is one protocol: capsule filter, identity prepare, refresh, copy, report"
+    )]
+    async fn adopt_seed(
+        &self,
+        target: &WorkspaceManifest,
+        models: &[ModelRuntimeLease],
+        options: &IndexOptions,
+        seed_selection: Option<crate::workspace::seed::SeedSelection>,
+        seed_report: &mut Option<SeedReport>,
+    ) -> Result<Option<WorkspaceBuild>, EngineError> {
+        let Some(mut selection) = seed_selection else {
+            return Ok(None);
+        };
+        let Some(model) = models.first() else {
+            return Ok(None);
+        };
+        // The capsule the run actually resolved (possibly the donor's own
+        // model, possibly the caller's explicit choice): a donor on another
+        // model is never silently re-embedded. Filtering by capsule before
+        // preparing the runtime also keeps a run whose model has no matching
+        // donor from loading that model merely to learn its identity — its
+        // preparation stays lazy in the pipeline (issue #105).
+        let capsule = target
+            .embedding()
+            .expect("indexing resolves exactly one embedding model");
+        // Whether any donor passed the guard, and the closest one, captured
+        // before the donors are consumed: they distinguish a guard refusal
+        // from a capsule mismatch and name the closest donor either way.
+        let donors_passed_guard = !selection.donors.is_empty();
+        let closest_donor = selection.donors.first().cloned();
+        let compatible: Vec<crate::workspace::seed::RankedSeed> = selection
+            .donors
+            .into_iter()
+            .filter(|donor| {
+                donor
+                    .manifest
+                    .embedding()
+                    .expect("donors record an embedding")
+                    .ensure_model_compatible(capsule)
+                    .is_ok()
+            })
+            .collect();
+        if compatible.is_empty() {
+            // Attribute the refusal to its actual cause (review finding): the
+            // guard refusal only applies when no donor passed it at all; a
+            // donor set emptied by the capsule filter is a model mismatch.
+            if donors_passed_guard {
+                if let Some(donor) = closest_donor.as_ref().or(selection.refused.as_ref()) {
+                    let mut report = SeedReport::from_donor(donor, None);
+                    report.refusal = Some(format!(
+                        "no seed donor matches the resolved model capsule; the closest donor {} was estimated at {:.0}% divergence",
+                        donor.manifest.workspace.root.display(),
+                        donor.divergence.ratio * 100.0,
+                    ));
+                    *seed_report = Some(report);
+                }
+            } else if let Some(donor) = selection.refused {
+                *seed_report = Some(SeedReport::refused(&donor));
+            }
+            return Ok(None);
+        }
+        // Prepare to learn the runtime's live identity before adopting: a lazy
+        // runtime's construction-time info may not report it, and a mismatched
+        // identity refuses adoption rather than silently re-embedding with
+        // another runtime, mirroring the incremental refusal. A preparation
+        // failure declines adoption instead of aborting the build (CodeRabbit
+        // review): adoption is an optimization, and the ordinary build fails
+        // at embedding time exactly like an explicit-model request whose
+        // model cannot load.
+        if let Err(error) = model
+            .prepare(
+                crate::models::EmbeddingPrepareOptions {
+                    signal: options.signal.clone(),
+                    ..Default::default()
+                },
+                options
+                    .on_progress
+                    .clone()
+                    .map(super::model_progress::for_index),
+            )
+            .await
+        {
+            let error = ModelError::into_engine_error(error);
+            tracing::warn!(
+                code = error.code(),
+                "preparing the runtime for seed adoption failed, declining adoption: {}",
+                error.message()
+            );
+            return Ok(None);
+        }
+        let live = model
+            .backend_identity()
+            .or_else(|| model.info().backend_identity());
+        // A runtime that records no identity cannot vouch for a seed's
+        // vectors; never adopt across unknown provenance.
+        let Some(live) = live else {
+            if let Some(donor) = selection.refused {
+                *seed_report = Some(SeedReport::refused(&donor));
+            }
+            return Ok(None);
+        };
+        // The first declined donor in rank order, whichever gate declined it
+        // (CodeRabbit review): `IndexResult.seed` documents the *closest*
+        // declined donor, so a lower-ranked donor's refusal must never
+        // displace a higher-ranked one's, regardless of which gate fired.
+        let mut first_declined: Option<(crate::workspace::seed::RankedSeed, DeclinedReason)> = None;
+        // Test hook: park adoption here so a concurrent donor rebuild lands
+        // between selection and the copy-time re-check deterministically.
+        #[cfg(test)]
+        if let Some(gate) = self.adoption_gate.clone() {
+            gate.signal_entered();
+            gate.wait_for_release().await;
+        }
+        // Issue #108: a static-lookup model re-embeds the corpus faster than a
+        // plain full copy, so its donor is only adoptable when the generation
+        // can actually be cloned into this workspace's filesystem.
+        // The best-ranked copy-on-write refusal, kept for reporting when no
+        // donor is adopted (donors arrive best-first).
+        let mut cow_probe = crate::workspace::seed::CowProbe::new(&target.path);
+        for donor in compatible {
+            // The donor may have been rebuilt since selection: re-inspect its
+            // manifest and re-measure when the generation moved. A donor that
+            // no longer matches is skipped, never fatal; an over-threshold
+            // re-measurement is kept as a reported refusal.
+            let donor = match self
+                .refreshed_donor(donor, &mut selection.snapshot, target, options)
+                .await
+            {
+                crate::workspace::seed::Remeasured::Usable(donor) => donor,
+                crate::workspace::seed::Remeasured::OverThreshold(donor) => {
+                    first_declined.get_or_insert((donor, DeclinedReason::OverThreshold));
+                    continue;
+                }
+                crate::workspace::seed::Remeasured::Unavailable => continue,
+            };
+            // A refreshed donor may have been disabled or reconfigured since
+            // selection: re-validate the selection-time invariants instead of
+            // trusting them (review finding: a disabled donor must be
+            // skipped, never panic).
+            let Some(donor_embedding) = donor.manifest.embedding() else {
+                continue;
+            };
+            // A rebuilt donor may have changed model or moved past the guard.
+            if donor_embedding.ensure_model_compatible(capsule).is_err()
+                || donor.divergence.ratio > crate::workspace::seed::SEED_MAX_DIVERGENCE_RATIO
+            {
+                continue;
+            }
+            let Some(seed) = crate::workspace::seed::open_seed(vec![donor.manifest.clone()], &live)
+            else {
+                continue;
+            };
+            // Issue #108: static-lookup models pay a full-tree write on a
+            // filesystem without copy-on-write, which costs more than their
+            // near-free re-embedding. Probe the actual donor/target filesystem
+            // pair before paying that copy; transformer and unknown models are
+            // unaffected. The seed's read lock is held for the probe too, so a
+            // concurrent drop or rebuild cannot move the bytes being probed.
+            // Cancellation exits here just like selection does.
+            if crate::workspace::seed::is_static_lookup(&capsule.model.reference()) {
+                let capability = self.cow_capability(
+                    &mut cow_probe,
+                    &seed.storage_home(),
+                    options.signal.as_ref(),
+                );
+                match capability {
+                    crate::workspace::seed::CowCapability::Supported
+                    | crate::workspace::seed::CowCapability::NothingToCopy => {}
+                    crate::workspace::seed::CowCapability::Cancelled => {
+                        if let Err(error) = seed.close() {
+                            tracing::warn!(
+                                code = error.code(),
+                                "closing the cancelled seed: {}",
+                                error.message()
+                            );
+                        }
+                        return Ok(None);
+                    }
+                    crate::workspace::seed::CowCapability::Unsupported
+                    | crate::workspace::seed::CowCapability::Unknown => {
+                        if let Err(error) = seed.close() {
+                            tracing::warn!(
+                                code = error.code(),
+                                "closing the declined seed: {}",
+                                error.message()
+                            );
+                        }
+                        first_declined.get_or_insert((
+                            donor.clone(),
+                            DeclinedReason::CopyOnWrite(capability),
+                        ));
+                        continue;
+                    }
+                }
+            }
+            // The adopted manifest keeps the seed's index descriptor (identical
+            // capsule and identity) while this workspace owns the root, name and
+            // scan rules the caller resolved. Adoption is an optimization: a
+            // failed copy falls back to an ordinary full build, never a failed
+            // index request.
+            let mut adopted = target.clone();
+            adopted.workspace.index = seed.manifest.workspace.index.clone();
+            // Capture the copy outcome for the report. The cell is created
+            // after the last await and read only on a successful build: a
+            // copy followed by a failed sync must not attach a seed report.
+            let copied = std::cell::Cell::new(None::<crate::workspace::seed::CowCopy>);
+            #[cfg(test)]
+            let copy: &dyn Fn(&Path, &Path) -> Result<(), EngineError> = if self.fail_seed_copy {
+                &|_source, _destination| {
+                    Err(EngineError::storage_failure("injected seed copy failure"))
+                }
+            } else {
+                &|source, destination| {
+                    let outcome = crate::workspace::seed::copy_tree_cow(source, destination)?;
+                    copied.set(Some(outcome));
+                    Ok(())
+                }
+            };
+            #[cfg(not(test))]
+            let copy: &dyn Fn(&Path, &Path) -> Result<(), EngineError> = &|source, destination| {
+                let outcome = crate::workspace::seed::copy_tree_cow(source, destination)?;
+                copied.set(Some(outcome));
+                Ok(())
+            };
+            let build = crate::workspace::build::prepare_adopted_build(
+                adopted,
+                live,
+                &seed.storage_home(),
+                copy,
+            );
+            // Release the seed's shared storage lock before the run starts; the
+            // handle also drops, so a close failure never discards a staged build.
+            if let Err(error) = seed.close() {
+                tracing::warn!(
+                    code = error.code(),
+                    "closing the adopted seed: {}",
+                    error.message()
+                );
+            }
+            match build {
+                Ok(build) => {
+                    let outcome = copied.get().unwrap_or_default();
+                    *seed_report = Some(SeedReport::adopted(&donor, outcome));
+                    return Ok(Some(build));
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        code = error.code(),
+                        "seed adoption failed, falling back to a full build: {}",
+                        error.message()
+                    );
+                    // Exit the loop rather than returning directly (CodeRabbit
+                    // review): an earlier donor's refusal still deserves its
+                    // report on the fresh build that follows.
+                    break;
+                }
+            }
+        }
+        // No donor matched: report why. The first declined donor in rank
+        // order wins across both gates (issue #108, CodeRabbit review); the
+        // selection-time guard refusal (issue #105) is the fallback.
+        if seed_report.is_none() {
+            if let Some((donor, reason)) = first_declined {
+                *seed_report = Some(match reason {
+                    DeclinedReason::OverThreshold => SeedReport::refused(&donor),
+                    DeclinedReason::CopyOnWrite(capability) => {
+                        let reason = crate::workspace::seed::static_lookup_refusal_reason(
+                            &donor,
+                            &capsule.model.reference(),
+                            capability,
+                        );
+                        SeedReport::from_donor(&donor, Some(reason))
+                    }
+                });
+            } else if let Some(donor) = selection.refused {
+                *seed_report = Some(SeedReport::refused(&donor));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The copy-on-write capability for a donor's storage (issue #108). Test
+    /// builds may override the probe; production always probes the real
+    /// donor/target filesystem pair.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "production reads no fields; the test hook reads self"
+        )
+    )]
+    fn cow_capability(
+        &self,
+        probe: &mut crate::workspace::seed::CowProbe,
+        donor_storage: &Path,
+        signal: Option<&tokio_util::sync::CancellationToken>,
+    ) -> crate::workspace::seed::CowCapability {
+        #[cfg(test)]
+        if let Some(capability) = self.cow_copy_capability {
+            return capability;
+        }
+        probe.capability(donor_storage, signal)
+    }
+
+    /// Re-inspect and re-measure a donor that may have changed since
+    /// selection. The donor's `storage_generation` does **not** change on an
+    /// incremental update, so generation equality cannot establish that the
+    /// measured content is unchanged — the donor is always re-measured from
+    /// its current records (found in code review). `Unavailable` when the donor
+    /// is gone or busy: skip it, never fatal; `OverThreshold` carries the
+    /// fresh measurement for a reported divergence refusal.
+    async fn refreshed_donor(
+        &self,
+        donor: crate::workspace::seed::RankedSeed,
+        snapshot: &mut crate::workspace::seed::TargetSnapshot,
+        target: &WorkspaceManifest,
+        options: &IndexOptions,
+    ) -> crate::workspace::seed::Remeasured {
+        let Some(current) = crate::workspace::seed::reinspect_donor(&donor.manifest) else {
+            return crate::workspace::seed::Remeasured::Unavailable;
+        };
+        let scan = resolve_scan(None, options);
+        let Ok(selection) =
+            crate::file_selection::GlobMatcher::new(&target.workspace.root, &scan.globs)
+        else {
+            return crate::workspace::seed::Remeasured::Unavailable;
+        };
+        crate::workspace::seed::remeasure_donor(
+            &current,
+            snapshot,
+            &target.workspace.root,
+            &selection,
+            &scan,
+        )
+        .await
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the storage-open-to-publication path is one state machine; the fts field adds one line over the limit"
+    )]
     async fn run_index(
         &self,
-        mut manifest: WorkspaceManifest,
+        manifest: WorkspaceManifest,
         build: Option<WorkspaceBuild>,
         models: Vec<ModelRuntimeLease>,
         options: IndexOptions,
         home_lock: Arc<FileLock>,
+        mut seed_report: Option<SeedReport>,
     ) -> Result<IndexResult, EngineError> {
+        // Whether this run adopted a seed's generation (issue #72): reported
+        // on the result so callers can observe that only the delta paid.
+        let seeded = build
+            .as_ref()
+            .is_some_and(|build| build.expected_identity.is_some());
+        // The storage schema records the same identity the manifest target
+        // carries, so a generation published after a provider fallback keeps
+        // one consistent identity across both records.
+        let opened_embeddings: Vec<_> = manifest.embeddings().to_vec();
         let storage = IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
             storage_path: manifest.storage_home(),
-            embeddings: models.iter().map(|model| model.info().clone()).collect(),
+            embeddings: opened_embeddings.clone(),
             fts: manifest
                 .workspace
                 .index
@@ -295,16 +1054,35 @@ impl WorkspaceIndexService {
             .iter()
             .map(|model| model as &dyn IndexEmbeddingRuntime)
             .collect::<Vec<_>>();
-        let result = index_workspace(&IndexingContext {
-            workspace_index: &manifest.workspace,
-            storage: &writer.session.storage,
-            scanner: &self.scanner,
-            embedding_models: &embedding_models,
-            embedding_concurrency: options.embedding_concurrency,
-            on_progress: options.on_progress,
-            signal: options.signal.clone(),
-            changes: &options.changes,
-        })
+        let mut run_observation = RunIdentityObservation::default();
+        let result = index_workspace_observing(
+            &IndexingContext {
+                workspace_index: &manifest.workspace,
+                storage: &writer.session.storage,
+                scanner: &self.scanner,
+                embedding_models: &embedding_models,
+                embedding_concurrency: options.embedding_concurrency,
+                on_progress: options.on_progress,
+                signal: options.signal.clone(),
+                changes: &options.changes,
+                // An incremental update appends to a live generation and must not
+                // mix runtimes, so the pipeline enforces the recorded identity
+                // per batch before committing. A fresh build accepts its starting
+                // identity and relabels its staging generation at publication.
+                // The run mode is explicit on the context, never inferred from
+                // the expected identity's absence. An adopted seed is a build
+                // that must keep the seed's recorded identity: no provider
+                // fallback, per-batch enforcement.
+                is_build: build.is_some(),
+                expected_backend_identity: match &build {
+                    Some(build) => build.expected_identity.clone(),
+                    None => opened_embeddings
+                        .first()
+                        .and_then(crate::domain::model::EmbeddingModelInfo::backend_identity),
+                },
+            },
+            &mut run_observation,
+        )
         .await;
         #[cfg(test)]
         let result = result.and_then(|indexed| {
@@ -317,6 +1095,13 @@ impl WorkspaceIndexService {
         });
         // Closing precedes publication: all checkpoints and native handles belong
         // to the completed generation before the active manifest can select it.
+        // Capture the runtime's live identity first: the models that produced
+        // this generation's vectors are owned by the writer session.
+        let runtime_identity = writer.session.models.first().and_then(|model| {
+            model
+                .backend_identity()
+                .or_else(|| model.info().backend_identity())
+        });
         writer.retire().await;
         let close_result = writer.session.storage.close();
         let indexed = result?;
@@ -331,12 +1116,31 @@ impl WorkspaceIndexService {
             ));
         }
         let now = epoch_millis();
-        if let Some(build) = build {
-            publish_build(build, now)?;
-        } else {
-            manifest.record_update(now);
-            write_workspace_manifest(&manifest.path, &manifest)?;
+        let opened_identity = opened_embeddings
+            .first()
+            .and_then(crate::domain::model::EmbeddingModelInfo::backend_identity);
+        publish_completed_run(
+            manifest,
+            build,
+            CompletedRun {
+                opened_identity,
+                runtime_identity,
+                run_observation: &run_observation,
+                indexed: &indexed,
+                now,
+                signal: options.signal.as_ref(),
+            },
+        )
+        .await?;
+        let mut indexed = indexed;
+        indexed.seeded = seeded;
+        if let Some(report) = seed_report.as_mut()
+            && seeded
+        {
+            // The adoption's actual re-embed count replaces the estimate.
+            report.files_re_embedded = indexed.files_added + indexed.files_modified;
         }
+        indexed.seed = seed_report;
         Ok(indexed)
     }
 
@@ -498,6 +1302,226 @@ fn workspace_has_index_data(location: &WorkspaceIndexLocation) -> Result<bool, E
         || has_generation_storage(&location.home)?)
 }
 
+/// Check an incremental update against the previous generation. The
+/// descriptor's identity is construction-time; when it disagrees with the
+/// previous generation, retry against the loaded runtime's live identity
+/// before refusing, so a machine whose accelerated provider persistently
+/// falls back to CPU can still refresh the generation it published under
+/// that live identity.
+async fn check_incremental_identity(
+    existing: Option<&WorkspaceManifest>,
+    rebuilding: bool,
+    descriptor: &mut crate::domain::IndexDescriptor,
+    acquired: &[ModelRuntimeLease],
+    signal: Option<tokio_util::sync::CancellationToken>,
+    on_progress: Option<crate::api::index::progress::IndexProgressReporter>,
+) -> Result<(), EngineError> {
+    if rebuilding {
+        return Ok(());
+    }
+    let Some(previous) = existing.and_then(|manifest| manifest.workspace.index.descriptor()) else {
+        return Ok(());
+    };
+    let model = acquired
+        .first()
+        .expect("indexing acquires exactly one model");
+    if let Err(error) = previous.ensure_index_compatible(descriptor)
+        && error.code() == EngineError::INDEX_BACKEND_MISMATCH
+    {
+        model
+            .prepare(
+                crate::models::EmbeddingPrepareOptions {
+                    signal,
+                    on_progress: None,
+                    ..Default::default()
+                },
+                on_progress.map(super::model_progress::for_index),
+            )
+            .await
+            .map_err(ModelError::into_engine_error)?;
+        if let Some(identity) = model
+            .backend_identity()
+            .or_else(|| model.info().backend_identity())
+            && let Some(info) = descriptor.embeddings.first_mut()
+        {
+            info.record_backend_identity(identity);
+        }
+        return previous.ensure_index_compatible(descriptor);
+    }
+    Ok(())
+}
+
+/// Refusal for an incremental update whose runtime changed identity after
+/// the storage opened. The live generation already holds vectors from both
+/// runtimes; it keeps its recorded identity, and the structured error names
+/// both so the caller can rebuild.
+/// Record the identity of the runtime that actually produced this build's
+/// vectors before the generation is published. A session that fell back to
+/// CPU after the manifest target was created must not publish its
+/// accelerated-provider label.
+fn record_runtime_backend_identity(
+    manifest: &mut WorkspaceManifest,
+    identity: Option<crate::domain::model::BackendIdentity>,
+) {
+    let Some(identity) = identity else {
+        return;
+    };
+    let Some(info) = manifest
+        .workspace
+        .index
+        .descriptor()
+        .and_then(|descriptor| descriptor.embeddings.first())
+    else {
+        return;
+    };
+    if info.backend.as_deref() == Some(identity.backend.as_str())
+        && info.dtype.as_deref() == Some(identity.dtype.as_str())
+    {
+        return;
+    }
+    let mut updated = info.clone();
+    updated.record_backend_identity(identity);
+    let fts = manifest
+        .workspace
+        .index
+        .descriptor()
+        .map_or_else(FtsConfig::jieba_lowercase, |index| index.fts.clone());
+    manifest.workspace.index = IndexState::Enabled(IndexDescriptor::single(updated, fts));
+}
+
+/// Whether an incremental run's changes advance the recorded provenance
+/// (issue #105): content must have moved and every file must have succeeded —
+/// a partial failure keeps the previous provenance, so status never claims a
+/// commit the stored content does not reflect.
+fn provenance_advances(
+    files_added: usize,
+    files_modified: usize,
+    files_deleted: usize,
+    files_failed: usize,
+) -> bool {
+    files_added + files_modified + files_deleted > 0 && files_failed == 0
+}
+
+/// Record the working tree's git provenance on a manifest at publication
+/// (issue #105). Advisory metadata only — it never touches the embedding
+/// descriptor, backend identity or model capsule. Unknown git state leaves
+/// any previously recorded provenance untouched.
+async fn record_provenance(manifest: &mut WorkspaceManifest, root: &Path) {
+    let provenance = crate::workspace::git::read_provenance(root).await;
+    if provenance.is_known() {
+        manifest.provenance = Some(provenance);
+    }
+}
+
+/// The completed-run state publication needs, grouped to keep the
+/// publication helper's argument list small.
+struct CompletedRun<'a> {
+    opened_identity: Option<crate::domain::model::BackendIdentity>,
+    runtime_identity: Option<crate::domain::model::BackendIdentity>,
+    run_observation: &'a RunIdentityObservation,
+    indexed: &'a IndexResult,
+    now: u64,
+    signal: Option<&'a tokio_util::sync::CancellationToken>,
+}
+
+/// Publish a completed indexing run: fresh and adopted builds publish a new
+/// generation (recording the target's git provenance, issue #105); an
+/// incremental update appends in place and advances the recorded provenance
+/// only when the content fully changed.
+async fn publish_completed_run(
+    mut manifest: WorkspaceManifest,
+    build: Option<WorkspaceBuild>,
+    run: CompletedRun<'_>,
+) -> Result<(), EngineError> {
+    let CompletedRun {
+        opened_identity,
+        runtime_identity,
+        run_observation,
+        indexed,
+        now,
+        signal,
+    } = run;
+    if let Some(mut build) = build {
+        if build.expected_identity.is_none() {
+            // A fresh build may relabel itself: the storage schema was
+            // written before the models loaded, so an accelerated provider
+            // that fell back to CPU while embedding is corrected here, before
+            // the generation is published. Storage handles are closed and
+            // the home write lock is still held.
+            record_runtime_backend_identity(&mut manifest, runtime_identity.clone());
+            if opened_identity != runtime_identity {
+                IndexStore::rewrite_schema(
+                    &manifest.storage_home(),
+                    manifest.embeddings(),
+                    &manifest
+                        .workspace
+                        .index
+                        .descriptor()
+                        .map_or_else(FtsConfig::jieba_lowercase, |index| index.fts.clone()),
+                )?;
+            }
+        }
+        // An adopted seed keeps the identity it was copied with: the
+        // runtime was verified against it before the copy, fallback was
+        // disabled, and each batch enforced it. Relabeling here would
+        // launder the seed's vectors under a different runtime.
+        // Provenance (issue #105): a fresh or adopted generation records the
+        // target's commit, branch and dirty flag at publication — the seed's
+        // own provenance is superseded by the delta pass that just ran. A
+        // build is a new generation born from the target's tree, so a
+        // zero-delta adoption still records it; only failed files withhold
+        // the label, because successful files remain published and the stored
+        // content would not fully reflect the recorded commit.
+        if indexed.files_failed == 0 {
+            let provenance_root = manifest.workspace.root.clone();
+            record_provenance(&mut manifest, &provenance_root).await;
+        }
+        // The git query above can wait on a subprocess: re-check
+        // cancellation before the active generation is replaced, so a cancel
+        // during that window still unwinds through the staged-build cleanup
+        // (CodeRabbit review).
+        if signal.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+            return Err(EngineError::cancelled(
+                "indexing was cancelled before publication",
+            ));
+        }
+        build.target = manifest.clone();
+        publish_build(build, now)?;
+        return Ok(());
+    }
+    // An incremental update appends to the live generation in place.
+    // The pipeline already refused any batch whose runtime identity
+    // deviated before committing it; this end-of-run check is a
+    // backstop for drift that bypassed the batches (for example a
+    // sticky fallen-back snapshot appearing after the last batch).
+    // It applies only to runs that completed at least one batch —
+    // `saw_batch` is set by the first batch's identity check even
+    // if that batch's files all failed — so a no-op run on an
+    // up-to-date generation never refuses.
+    if run_observation.saw_batch() && opened_identity != runtime_identity {
+        return Err(crate::domain::model::mid_run_backend_mismatch(
+            opened_identity.as_ref(),
+            runtime_identity.as_ref(),
+        ));
+    }
+    // Provenance (issue #105): an incremental run advances the recorded
+    // commit only when the content actually moved and every file succeeded —
+    // a partial failure keeps the previous provenance so status never claims
+    // a commit the stored content does not reflect.
+    if provenance_advances(
+        indexed.files_added,
+        indexed.files_modified,
+        indexed.files_deleted,
+        indexed.files_failed,
+    ) {
+        let provenance_root = manifest.workspace.root.clone();
+        record_provenance(&mut manifest, &provenance_root).await;
+    }
+    manifest.record_update(now);
+    write_workspace_manifest(&manifest.path, &manifest)?;
+    Ok(())
+}
+
 fn index_manifest(
     location: &WorkspaceIndexLocation,
     active: Option<&WorkspaceManifest>,
@@ -537,6 +1561,45 @@ fn index_manifest(
     Ok(manifest)
 }
 
+impl SeedReport {
+    fn from_donor(donor: &crate::workspace::seed::RankedSeed, refusal: Option<String>) -> Self {
+        let provenance = donor.manifest.provenance.as_ref();
+        Self {
+            donor_root: donor.manifest.workspace.root.clone(),
+            donor_commit: provenance.and_then(|p| p.commit.clone()),
+            donor_branch: provenance.and_then(|p| p.branch.clone()),
+            relation: match donor.relation {
+                crate::workspace::git::CommitRelation::Same => SeedRelation::SameCommit,
+                crate::workspace::git::CommitRelation::Ancestor => SeedRelation::Ancestor,
+                crate::workspace::git::CommitRelation::Unrelated => SeedRelation::Unrelated,
+            },
+            commits_behind: match donor.relation {
+                crate::workspace::git::CommitRelation::Same => Some(0),
+                _ => donor.commits_behind,
+            },
+            files_matched: donor.divergence.matched,
+            files_re_embedded: donor.divergence.added_or_modified,
+            files_deleted: donor.divergence.deleted,
+            divergence_permille: donor.divergence.permille(),
+            copy_on_write: None,
+            refusal,
+        }
+    }
+
+    fn adopted(
+        donor: &crate::workspace::seed::RankedSeed,
+        copy: crate::workspace::seed::CowCopy,
+    ) -> Self {
+        let mut report = Self::from_donor(donor, None);
+        report.copy_on_write = Some(copy.is_copy_on_write());
+        report
+    }
+
+    fn refused(donor: &crate::workspace::seed::RankedSeed) -> Self {
+        Self::from_donor(donor, Some(crate::workspace::seed::refusal_reason(donor)))
+    }
+}
+
 impl Default for WorkspaceIndexService {
     fn default() -> Self {
         Self::new()
@@ -549,6 +1612,117 @@ impl fmt::Debug for WorkspaceIndexService {
             .debug_struct("WorkspaceIndexService")
             .field("scanner", &self.scanner)
             .finish_non_exhaustive()
+    }
+}
+
+/// Chooses the model for a workspace that has no model of its own yet.
+///
+/// A workspace embeds text with one model, so a polyglot repository has to be
+/// served by a single choice. The dominant source language picks its measured
+/// best model and the other languages stay indexed under it. Explicit
+/// requests, a stored model, and a configured global default all win over
+/// this inference; only a fresh workspace with no other signal is profiled.
+async fn dominant_language_model(
+    scanner: &dyn WorkspaceScannerPort,
+    existing: Option<&WorkspaceManifest>,
+    options: &IndexOptions,
+    root: &Path,
+    scan: &crate::domain::ScanRules,
+    selection: &crate::file_selection::GlobMatcher,
+    donor_model: Option<String>,
+) -> Result<Option<String>, EngineError> {
+    if options.embedding.is_some() || existing.and_then(|manifest| manifest.embedding()).is_some() {
+        return Ok(None);
+    }
+    let config = crate::config::read()?;
+    let configured = crate::config::string(&config, &["defaults", "embedding"]);
+    if configured_default_wins(configured.as_deref(), options.implicit) {
+        return Ok(None);
+    }
+    // Donor-model adoption (issue #105): a workspace with no model signal of
+    // its own inherits the closest donor's model, so the seed's vectors stay
+    // reusable. A local donor always qualifies; a remote donor model only on
+    // an explicit build that already carries remote authorization — implicit
+    // builds never select remote models, and an unauthorized remote donor
+    // falls back to the language profile rather than failing the request.
+    if let Some(donor) = donor_model
+        && (donor.starts_with("local/")
+            || (!options.implicit
+                && (options.allow_remote || !options.authorized_remote.is_empty())))
+    {
+        return Ok(Some(donor));
+    }
+
+    language_model_from_scan(scanner, options, root, scan, selection)
+        .await
+        .map(|model| model.map(str::to_owned))
+}
+
+/// Scans the workspace and maps its file profile to a model. Split from the
+/// configuration gate so the scanner-to-profile path is testable.
+async fn language_model_from_scan(
+    scanner: &dyn WorkspaceScannerPort,
+    options: &IndexOptions,
+    root: &Path,
+    scan: &crate::domain::ScanRules,
+    selection: &crate::file_selection::GlobMatcher,
+) -> Result<Option<&'static str>, EngineError> {
+    let root_spec = crate::file_selection::ScanPolicy::root_spec(root, scan)?;
+    let snapshot = scanner
+        .discover(
+            &ScanRequest {
+                roots: vec![root_spec],
+                scope_paths: Vec::new(),
+            },
+            &TaskControl::new(options.signal.clone().unwrap_or_default()),
+        )
+        .await
+        .map_err(super::pipeline::map_host_error)?;
+
+    Ok(profile_model(
+        snapshot
+            .files
+            .into_iter()
+            .map(|file| (file.relative_path, file.size_bytes)),
+        selection,
+    ))
+}
+
+/// Reports whether a configured default will decide this build, making the
+/// language profile irrelevant. An implicit build ignores a remote default
+/// (implicit builds never select remote models), so profiling still applies.
+fn configured_default_wins(configured: Option<&str>, implicit: bool) -> bool {
+    configured.is_some_and(|reference| !implicit || reference.starts_with("local/"))
+}
+
+/// Selects a model from a file listing. Split out from the scanner call so the
+/// weighting and glob filtering are testable without a workspace.
+fn profile_model(
+    files: impl IntoIterator<Item = (PathBuf, u64)>,
+    selection: &crate::file_selection::GlobMatcher,
+) -> Option<&'static str> {
+    let mut weights = HashMap::new();
+    let mut unmapped_bytes = 0_u64;
+    for (path, size) in files {
+        if !selection.matches_path(&path) {
+            continue;
+        }
+        match super::language_profile::language_for_path(&path) {
+            Some(language) => *weights.entry(language).or_default() += size,
+            // A language with no measured preference still competes for
+            // dominance: if it outweighs every mapped language, no mapping may
+            // speak for the repository and the generalist applies.
+            None if super::language_profile::is_source_like(&path) => unmapped_bytes += size,
+            None => {}
+        }
+    }
+    let dominant =
+        super::language_profile::dominant_language(weights.iter().map(|(k, v)| (*k, *v)));
+    match dominant {
+        Some(language) if weights.get(&language).copied().unwrap_or_default() > unmapped_bytes => {
+            Some(language.preferred_model())
+        }
+        _ => None,
     }
 }
 
@@ -574,9 +1748,10 @@ fn acquire_index_models(
     models: &ModelRuntimeManager,
     existing: Option<&WorkspaceManifest>,
     options: &IndexOptions,
+    language_default: Option<&str>,
     fts: FtsConfig,
 ) -> Result<IndexModels, EngineError> {
-    let model = acquire_model(models, existing, options)?;
+    let model = acquire_model(models, existing, options, language_default)?;
     let descriptor = IndexDescriptor::single(model.info().clone(), fts);
     descriptor.validate()?;
     Ok(IndexModels {
@@ -585,24 +1760,13 @@ fn acquire_index_models(
     })
 }
 
-/// Rebuild decision and effective scan rules, validated before model
-/// acquisition: invalid globs must not trigger downloads or inference.
-fn resolve_index_scope(
-    root: &Path,
-    existing: Option<&WorkspaceManifest>,
-    options: &mut IndexOptions,
-) -> Result<(bool, ScanRules), EngineError> {
-    let rebuilding = options.rebuild || existing.is_none_or(|manifest| !is_indexed(manifest));
-    let scan = resolve_scan(existing, options);
-    crate::file_selection::GlobMatcher::new(root, &scan.globs)?;
-    if options.reset_paths || options.scan != crate::api::index::options::ScanRulesUpdate::default()
-    {
-        // A changed selection can admit files outside a watcher's narrow change scope.
-        options.changes.clear();
-    }
-    Ok((rebuilding, scan))
-}
-
+/// Resolves the effective FTS analysis for this operation before any storage
+/// is opened, so invalid analyzers fail before downloads or inference.
+///
+/// An existing index keeps its saved analysis: explicit `fts` updates are
+/// validated and require a rebuild (enforced by descriptor compatibility).
+/// A brand-new workspace starts from the global defaults; a known workspace
+/// without an enabled index keeps the historical analysis. Code-dominant
 /// Keeps a workspace setup notice on every coalesced progress snapshot.
 fn inject_setup_warning(options: &mut IndexOptions, warning: Option<&str>) {
     if let Some(warning) = warning
@@ -618,61 +1782,9 @@ fn inject_setup_warning(options: &mut IndexOptions, warning: Option<&str>) {
     }
 }
 
-/// Resolves the effective analysis for this operation before any storage is
-/// opened, so invalid analyzers fail before downloads or inference.
-///
-/// An existing index keeps its saved analysis: explicit `fts` updates are
-/// validated and require a rebuild (enforced by descriptor compatibility).
-/// A brand-new workspace starts from the global defaults; a known workspace
-/// without an enabled index keeps the historical analysis. In code-dominant
-/// workspaces, builds prepend the identifier-splitting `code` filter unless
-/// the request opts out, and emit a one-time setup notice.
-async fn resolve_index_analysis(
-    scanner: &dyn WorkspaceScannerPort,
-    existing: Option<&WorkspaceManifest>,
-    scan: &ScanRules,
-    root: &Path,
-    options: &IndexOptions,
-    rebuilding: bool,
-) -> Result<(FtsConfig, Option<String>), EngineError> {
-    let previous = existing.and_then(|manifest| manifest.workspace.index.descriptor());
-    let base = match (existing, previous) {
-        (Some(_), Some(previous)) => previous.fts.clone(),
-        // A known workspace without an enabled index keeps the historical
-        // analysis; only a brand-new workspace starts from the global defaults.
-        (Some(_), None) => FtsConfig::jieba_lowercase(),
-        (None, _) => crate::config::fts_defaults()?,
-    };
-    let mut fts = options.fts.apply(&base)?;
-    // A refresh inherits the saved filters unless a list (or an already
-    // resolved preset) was supplied; only then may the automatic code filter
-    // apply. Watch refreshes never supply filters, so they keep saved analysis.
-    let resolve_filters = rebuilding || options.fts.specifies_filters();
-    let mut code_warning = None;
-    if resolve_filters
-        && options.auto_code_filter != Some(false)
-        && !fts.has_code_filter()
-        && workspace_is_code_dominant(scanner, root, scan, options.signal.clone()).await?
-    {
-        fts.prepend_code_filter();
-        if rebuilding {
-            code_warning = Some(format!(
-                "Code-dominant workspace detected. Automatically added 'code' to workspace FTS filters [{}]. Use --no-auto-code-filter to disable automatic insertion.",
-                fts.filters.join(", ")
-            ));
-        }
-    }
-    if rebuilding || !options.fts.is_empty() {
-        crate::storage::validate_fts(&fts)?;
-    }
-    Ok((fts, code_warning))
-}
-
-fn acquire_model(
-    models: &ModelRuntimeManager,
-    existing: Option<&WorkspaceManifest>,
-    options: &IndexOptions,
-) -> Result<ModelRuntimeLease, EngineError> {
+/// Rejects a pinned model revision: the catalog-backed runtime only supports
+/// the revision it ships.
+fn reject_revision_override(options: &IndexOptions) -> Result<(), EngineError> {
     if options
         .embedding
         .as_ref()
@@ -683,7 +1795,23 @@ fn acquire_model(
             "embedding revision overrides are not supported by the catalog-backed runtime",
         ));
     }
-    let reference = embedding_reference(existing, options.embedding.as_ref())?;
+    Ok(())
+}
+
+fn acquire_model(
+    models: &ModelRuntimeManager,
+    existing: Option<&WorkspaceManifest>,
+    options: &IndexOptions,
+    language_default: Option<&str>,
+) -> Result<ModelRuntimeLease, EngineError> {
+    reject_revision_override(options)?;
+    let reference = embedding_reference(
+        existing,
+        options.embedding.as_ref(),
+        language_default,
+        options.implicit,
+        options.suppress_environment,
+    )?;
     let config = crate::config::read()?;
     let local = reference.starts_with("local/");
     if (!local && options.device.is_some()) || (local && options.endpoint.is_some()) {
@@ -770,19 +1898,51 @@ fn acquire_model(
         .map_err(ModelError::into_engine_error)
 }
 
+/// Reports whether the configured local model can decide this build's model,
+/// i.e. the build is implicit and nothing explicit or stored already wins.
+fn needs_implicit_fallback(implicit: bool, has_requested: bool, has_stored: bool) -> bool {
+    implicit && !has_requested && !has_stored
+}
+
 pub(crate) fn embedding_reference(
     existing: Option<&WorkspaceManifest>,
     requested: Option<&EmbeddingModelSpec>,
+    language_default: Option<&str>,
+    implicit: bool,
+    suppress_environment: bool,
 ) -> Result<String, EngineError> {
     let config = crate::config::read()?;
+    // An implicit build may use a configured local model, but never a remote
+    // one, and a stored model still outranks both. Resolving it as a fallback
+    // rather than as an explicit request keeps a refresh of an existing index
+    // on its stored model. Only resolve it when it can decide the outcome, so
+    // an unusable configured value cannot fail a request that names its model.
+    let has_stored = existing.and_then(|manifest| manifest.embedding()).is_some();
+    let implicit_local = if needs_implicit_fallback(implicit, requested.is_some(), has_stored) {
+        if suppress_environment {
+            crate::config::implicit_local_default()?
+        } else {
+            crate::config::implicit_embedding_override()?
+        }
+    } else {
+        None
+    };
     resolve_embedding_reference(ResolveEmbeddingReferenceOptions {
         explicit: requested.map(|embedding| embedding.reference.clone()),
         existing: existing
             .and_then(|manifest| manifest.embedding())
             .map(|embedding| embedding.model.reference()),
-        global_default: crate::config::string(&config, &["defaults", "embedding"]),
-        fallback: Some(DEFAULT_LOCAL_EMBEDDING.to_owned()),
-        ..ResolveEmbeddingReferenceOptions::default()
+        global_default: (!implicit)
+            .then(|| crate::config::string(&config, &["defaults", "embedding"]))
+            .flatten(),
+        // An empty map suppresses ZVEC_GREP_EMBEDDING for implicit builds,
+        // which must never select a remote model on their own.
+        environment: implicit.then(std::collections::HashMap::new),
+        fallback: Some(
+            implicit_local
+                .or_else(|| language_default.map(str::to_owned))
+                .unwrap_or_else(|| DEFAULT_LOCAL_EMBEDDING.to_owned()),
+        ),
     })
     .map_err(ModelError::into_engine_error)?
     .ok_or_else(|| EngineError::internal("default embedding model is not configured"))
@@ -815,7 +1975,15 @@ pub(in crate::pipelines) fn assert_embedding_compatible(
                 "model is not part of the workspace index; rebuild the index",
             )
         })?;
-    schema.ensure_index_compatible(model.info())
+    // The capsule comes from the construction-time info; the identity is
+    // checked against the runtime's live execution path, because a loaded
+    // session that fell back to another provider must be compared by what it
+    // now uses, not by what its device requested.
+    schema.ensure_model_compatible(model.info())?;
+    let current = model
+        .backend_identity()
+        .or_else(|| model.info().backend_identity());
+    schema.ensure_backend_compatible(current.as_ref())
 }
 
 fn resolve_scan(
@@ -961,7 +2129,7 @@ fn epoch_millis() -> u64 {
 }
 
 fn workspace_info(manifest: &WorkspaceManifest) -> WorkspaceIndexInfo {
-    WorkspaceIndexInfo::from_workspace(&manifest.workspace, &manifest.path, manifest.index_version)
+    WorkspaceIndexInfo::from_manifest(manifest)
 }
 
 /// Find the old registration of a physically moved workspace. The recorded root
@@ -1008,9 +2176,18 @@ fn moved_registration_for(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     use tempfile::tempdir;
+    use zg_host_native::{ScanRequest, TaskControl, WorkspaceScannerPort};
+
+    use super::AdoptionGate;
+    use super::provenance_advances;
+    use crate::api::index::result::{SeedRelation, SeedReport};
+    use crate::pipelines::indexing::service::DonorMutationAfterSelection;
+    use crate::workspace::lock::LockMode;
+    use crate::workspace::manifest::WorkspaceManifest;
 
     use crate::{
         api::{
@@ -1508,6 +2685,173 @@ mod tests {
         assert!(!super::has_build(&home));
         assert!(!active.storage_home().exists());
         models.close();
+    }
+
+    #[test]
+    fn implicit_fallback_only_decides_when_nothing_else_does() {
+        // The configured local model may decide an implicit build only when no
+        // explicit model was requested and no index model is stored. This is
+        // the arm that keeps a daemon refresh on its existing model.
+        assert!(super::needs_implicit_fallback(true, false, false));
+        assert!(!super::needs_implicit_fallback(false, false, false));
+        assert!(
+            !super::needs_implicit_fallback(true, true, false),
+            "an explicit request wins"
+        );
+        assert!(
+            !super::needs_implicit_fallback(true, false, true),
+            "a stored index model wins"
+        );
+    }
+
+    #[test]
+    fn a_configured_default_only_suppresses_profiling_when_it_will_be_used() {
+        assert!(!super::configured_default_wins(None, true));
+        assert!(super::configured_default_wins(
+            Some("local/all-minilm-l6-v2"),
+            true
+        ));
+        assert!(super::configured_default_wins(
+            Some("local/all-minilm-l6-v2"),
+            false
+        ));
+        assert!(
+            !super::configured_default_wins(Some("qwen/text-embedding-v4"), true),
+            "an implicit build ignores a remote default and still profiles"
+        );
+        assert!(super::configured_default_wins(
+            Some("qwen/text-embedding-v4"),
+            false
+        ));
+    }
+
+    struct PythonWorkspace;
+
+    #[async_trait::async_trait]
+    impl WorkspaceScannerPort for PythonWorkspace {
+        async fn discover(
+            &self,
+            _request: &ScanRequest,
+            _control: &TaskControl,
+        ) -> Result<zg_host_native::ScanSnapshot, zg_host_native::HostError> {
+            Ok(zg_host_native::ScanSnapshot {
+                files: vec![zg_host_native::DiscoveredFile {
+                    root: PathBuf::from("/repo"),
+                    relative_path: PathBuf::from("src/task.py"),
+                    size_bytes: 900,
+                    modified_epoch_ms: None,
+                    source_fingerprint: String::new(),
+                }],
+                ..zg_host_native::ScanSnapshot::default()
+            })
+        }
+
+        async fn read_batch(
+            &self,
+            _request: &zg_host_native::ReadBatchRequest,
+            _control: &TaskControl,
+        ) -> Result<Vec<zg_host_native::SourceFile>, zg_host_native::HostError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_python_dominant_workspace_selects_e5_small() {
+        // End-to-end scan -> profile -> model for a workspace whose only source
+        // file is Python, without acquiring or downloading a model.
+        let directory = tempdir().expect("profile root");
+        let selection =
+            crate::file_selection::GlobMatcher::new(directory.path(), &[]).expect("matcher");
+        let options = IndexOptions {
+            implicit: true,
+            ..IndexOptions::default()
+        };
+        let scan = crate::domain::ScanRules::default();
+        assert_eq!(
+            super::language_model_from_scan(
+                &PythonWorkspace,
+                &options,
+                directory.path(),
+                &scan,
+                &selection,
+            )
+            .await
+            .expect("language model"),
+            Some("local/multilingual-e5-small")
+        );
+    }
+
+    #[test]
+    fn profile_model_picks_the_dominant_language() {
+        let directory = tempdir().expect("profile root");
+        let selection =
+            crate::file_selection::GlobMatcher::new(directory.path(), &[]).expect("matcher");
+        let files = [
+            (PathBuf::from("pkg/validate.py"), 900),
+            (PathBuf::from("cmd/main.rs"), 100),
+            (PathBuf::from("README.md"), 5_000),
+        ];
+        assert_eq!(
+            super::profile_model(files, &selection),
+            Some("local/multilingual-e5-small")
+        );
+    }
+
+    #[test]
+    fn an_unmapped_majority_language_falls_back_to_the_generalist() {
+        let directory = tempdir().expect("profile root");
+        let selection =
+            crate::file_selection::GlobMatcher::new(directory.path(), &[]).expect("matcher");
+        // C++ outweighs Python, and no mapping exists for C++: no language may
+        // speak for the repository.
+        let cpp_majority = [
+            (PathBuf::from("src/engine.cpp"), 100_000),
+            (PathBuf::from("tools/task.py"), 1_000),
+        ];
+        assert_eq!(super::profile_model(cpp_majority, &selection), None);
+        // The same listing with the majority mapped still selects.
+        let python_majority = [
+            (PathBuf::from("src/engine.cpp"), 1_000),
+            (PathBuf::from("tools/task.py"), 100_000),
+        ];
+        assert_eq!(
+            super::profile_model(python_majority, &selection),
+            Some("local/multilingual-e5-small")
+        );
+    }
+
+    #[test]
+    fn profile_model_ties_and_unmapped_files_fall_back() {
+        let directory = tempdir().expect("profile root");
+        let selection =
+            crate::file_selection::GlobMatcher::new(directory.path(), &[]).expect("matcher");
+        let tied = [(PathBuf::from("a.rs"), 500), (PathBuf::from("b.java"), 500)];
+        assert_eq!(super::profile_model(tied, &selection), None);
+        let unmapped = [(PathBuf::from("notes.txt"), 10_000)];
+        assert_eq!(super::profile_model(unmapped, &selection), None);
+        // None falls back to the generalist default.
+        assert_eq!(super::DEFAULT_LOCAL_EMBEDDING, "local/gte-modernbert-base");
+    }
+
+    #[test]
+    fn profile_model_respects_the_workspace_globs() {
+        let directory = tempdir().expect("profile root");
+        let selection = crate::file_selection::GlobMatcher::new(
+            directory.path(),
+            &[crate::domain::GlobRule {
+                pattern: "!vendor/**".to_owned(),
+                case_insensitive: false,
+            }],
+        )
+        .expect("matcher");
+        let files = [
+            (PathBuf::from("vendor/generated.py"), 10_000),
+            (PathBuf::from("cmd/main.rs"), 100),
+        ];
+        assert_eq!(
+            super::profile_model(files, &selection),
+            Some("local/jina-embeddings-v2-base-code")
+        );
     }
 
     fn empty_index_options(root: &Path) -> IndexOptions {
@@ -2310,6 +3654,2542 @@ mod tests {
 
         assert!(service.drop_index(&info_options).await.expect("drop index"));
         assert!(!super::IndexStore::exists(&rebuilt.storage_home()).expect("storage was deleted"));
+        models.close();
+    }
+
+    async fn run_context_query(
+        service: &WorkspaceIndexService,
+        models: &ModelRuntimeManager,
+        options: &crate::api::context::ContextOptions,
+    ) -> Result<(), crate::EngineError> {
+        crate::pipelines::indexed_search::service::context(service, models, options, None, false)
+            .await
+            .map(|_| ())
+    }
+
+    fn route_options(
+        root: &Path,
+        mode: crate::api::context::options::ContextRouteMode,
+        auto_update: bool,
+    ) -> crate::api::context::ContextOptions {
+        crate::api::context::ContextOptions {
+            root: Some(root.to_path_buf()),
+            auto_update,
+            routes: vec![crate::api::context::options::ContextRoute {
+                mode,
+                query: "orchard".into(),
+            }],
+            ..crate::api::context::ContextOptions::default()
+        }
+    }
+
+    /// Simulate a generation recorded by a different (or older) embedding
+    /// runtime by rewriting the manifest's backend identity on disk.
+    fn rewrite_manifest_identity(
+        manifest: &super::WorkspaceManifest,
+        backend: Option<&str>,
+        dtype: Option<&str>,
+    ) {
+        let embedding = crate::domain::model::EmbeddingModelInfo {
+            backend: backend.map(str::to_owned),
+            dtype: dtype.map(str::to_owned),
+            ..manifest.embedding().expect("embedding").clone()
+        };
+        let mut rewritten = manifest.clone();
+        rewritten.workspace.index = IndexState::Enabled(crate::domain::IndexDescriptor::single(
+            embedding,
+            crate::domain::FtsConfig::default(),
+        ));
+        let home = &manifest.path;
+        let _writer = crate::workspace::lock::acquire_home_lock_eventually(
+            home,
+            crate::workspace::lock::LockMode::Write,
+            "test.rewrite",
+        );
+        super::write_workspace_manifest(home, &rewritten).expect("rewrite manifest");
+    }
+
+    #[tokio::test]
+    async fn backend_identity_refuses_cross_backend_queries_until_rebuild() {
+        let directory = tempdir().expect("workspace");
+        let root = std::fs::canonicalize(directory.path()).expect("root");
+        std::fs::write(root.join("notes.txt"), "orchard vines and orchard rows").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&root))
+            .await
+            .expect("index");
+        let home = root.join(".zvec-grep");
+        let manifest = super::read_workspace_manifest(&home)
+            .expect("manifest")
+            .expect("active");
+        // The generation records the identity of the runtime that built it.
+        let embedding = manifest.embedding().expect("embedding");
+        assert_eq!(embedding.backend.as_deref(), Some("model2vec"));
+        assert_eq!(embedding.dtype.as_deref(), Some("f16"));
+
+        let vector = || {
+            route_options(
+                &root,
+                crate::api::context::options::ContextRouteMode::Vector,
+                false,
+            )
+        };
+        let fts = || {
+            route_options(
+                &root,
+                crate::api::context::options::ContextRouteMode::Fts,
+                false,
+            )
+        };
+        // Index-then-query on the same backend succeeds.
+        run_context_query(&service, &models, &vector())
+            .await
+            .expect("same backend serves the index");
+
+        // A generation recorded by a foreign runtime refuses vector queries.
+        rewrite_manifest_identity(&manifest, Some("onnx-cpu"), Some("q8"));
+        let error = run_context_query(&service, &models, &vector())
+            .await
+            .expect_err("cross-backend query must refuse");
+        assert_eq!(error.code(), crate::EngineError::INDEX_BACKEND_MISMATCH);
+        assert!(error.message().contains("onnx-cpu"), "{}", error.message());
+        assert!(error.message().contains("model2vec"), "{}", error.message());
+        assert!(error.message().contains("rebuild"), "{}", error.message());
+        // FTS-only queries never acquire an embedding model, so a mismatched
+        // generation keeps serving them instead of failing closed.
+        run_context_query(&service, &models, &fts())
+            .await
+            .expect("fts stays usable on a foreign generation");
+        // Incremental indexing also refuses; only an explicit rebuild recovers.
+        service
+            .index(&models, empty_index_options(&root))
+            .await
+            .expect_err("incremental index must refuse a foreign generation");
+
+        // A legacy generation without a recorded identity fails closed.
+        rewrite_manifest_identity(&manifest, None, None);
+        let error = run_context_query(&service, &models, &vector())
+            .await
+            .expect_err("legacy identity must refuse");
+        assert_eq!(error.code(), crate::EngineError::INDEX_BACKEND_MISMATCH);
+        assert!(
+            error.message().contains("built before backend recording"),
+            "{}",
+            error.message()
+        );
+
+        // Rebuilding on this runtime records its identity and serves queries.
+        let mut rebuild = empty_index_options(&root);
+        rebuild.rebuild = true;
+        service
+            .index(&models, rebuild)
+            .await
+            .expect("rebuild on this runtime");
+        let reindexed = super::read_workspace_manifest(&home)
+            .expect("manifest")
+            .expect("rebuilt index");
+        assert_eq!(
+            reindexed.embedding().expect("embedding").backend.as_deref(),
+            Some("model2vec")
+        );
+        run_context_query(&service, &models, &vector())
+            .await
+            .expect("query after rebuild recovers");
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn fts_only_auto_update_survives_an_incompatible_refresh() {
+        let directory = tempdir().expect("workspace");
+        let root = std::fs::canonicalize(directory.path()).expect("root");
+        std::fs::write(root.join("notes.txt"), "orchard vines and orchard rows").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&root))
+            .await
+            .expect("index");
+        let manifest = super::read_workspace_manifest(&root.join(".zvec-grep"))
+            .expect("manifest")
+            .expect("active");
+        rewrite_manifest_identity(&manifest, Some("onnx-cpu"), Some("q8"));
+        // A changed workspace makes an auto-update request attempt an
+        // incremental refresh of the incompatible generation.
+        std::fs::write(root.join("extra.txt"), "orchard rows extended").expect("changed source");
+        // FTS-only retrieval survives the failed refresh and serves the stored
+        // full-text results instead of failing the query.
+        run_context_query(
+            &service,
+            &models,
+            &route_options(
+                &root,
+                crate::api::context::options::ContextRouteMode::Fts,
+                true,
+            ),
+        )
+        .await
+        .expect("auto-update fts serves results despite the incompatible generation");
+        // Vector requests keep the hard refusal: they cannot mix embeddings
+        // across runtimes, even when an automatic refresh is requested.
+        let error = run_context_query(
+            &service,
+            &models,
+            &route_options(
+                &root,
+                crate::api::context::options::ContextRouteMode::Vector,
+                true,
+            ),
+        )
+        .await
+        .expect_err("auto-update vector query must still refuse");
+        assert_eq!(error.code(), crate::EngineError::INDEX_BACKEND_MISMATCH);
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn fts_only_auto_update_still_fails_on_other_refresh_errors() {
+        let directory = tempdir().expect("workspace");
+        let root = std::fs::canonicalize(directory.path()).expect("root");
+        std::fs::write(root.join("notes.txt"), "orchard vines and orchard rows").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&root))
+            .await
+            .expect("index");
+        let home = root.join(".zvec-grep");
+        let manifest = super::read_workspace_manifest(&home)
+            .expect("manifest")
+            .expect("active");
+        // A changed workspace makes an auto-update request attempt an
+        // incremental refresh. Rewriting the stored model to a reference the
+        // catalog cannot resolve makes that refresh fail with an error that is
+        // not the terminal backend mismatch, so it must propagate even for an
+        // FTS-only request: only the identity mismatch is swallowable.
+        std::fs::write(root.join("extra.txt"), "orchard rows extended").expect("changed source");
+        let mut unknown_model = manifest.embedding().expect("embedding").clone();
+        unknown_model.model.name = "does-not-exist".into();
+        let mut rewritten = manifest.clone();
+        rewritten.workspace.index = IndexState::Enabled(crate::domain::IndexDescriptor::single(
+            unknown_model,
+            crate::domain::FtsConfig::default(),
+        ));
+        {
+            let _writer = crate::workspace::lock::acquire_home_lock_eventually(
+                &home,
+                crate::workspace::lock::LockMode::Write,
+                "test.rewrite",
+            );
+            super::write_workspace_manifest(&home, &rewritten).expect("rewrite manifest");
+        }
+        let error = run_context_query(
+            &service,
+            &models,
+            &route_options(
+                &root,
+                crate::api::context::options::ContextRouteMode::Fts,
+                true,
+            ),
+        )
+        .await
+        .expect_err("other refresh errors must fail the query");
+        assert_ne!(error.code(), crate::EngineError::INDEX_BACKEND_MISMATCH);
+        assert!(
+            error.message().contains("does-not-exist"),
+            "{}",
+            error.message()
+        );
+        models.close();
+    }
+
+    /// A runtime whose construction-time identity names an accelerated
+    /// provider but persistently executes on CPU: every generation it
+    /// publishes records the live CPU identity.
+    struct PersistentCpuFallbackStub {
+        info: crate::domain::model::EmbeddingModelInfo,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::models::EmbeddingModel for PersistentCpuFallbackStub {
+        fn info(&self) -> &crate::domain::model::EmbeddingModelInfo {
+            &self.info
+        }
+
+        fn backend_identity(&self) -> Option<crate::domain::model::BackendIdentity> {
+            Some(crate::domain::model::BackendIdentity {
+                backend: "stub-cpu".to_owned(),
+                dtype: "q8".to_owned(),
+            })
+        }
+
+        async fn prepare(
+            &self,
+            _options: crate::models::EmbeddingPrepareOptions,
+        ) -> Result<(), crate::models::ModelError> {
+            Ok(())
+        }
+
+        async fn embed(
+            &self,
+            inputs: &[Vec<crate::domain::Content>],
+            _options: crate::models::EmbeddingOptions,
+        ) -> Result<crate::domain::model::EmbeddingResult, crate::models::ModelError> {
+            Ok(crate::domain::model::EmbeddingResult {
+                vectors: inputs
+                    .iter()
+                    .map(|_| vec![0.25; self.info.dimension])
+                    .collect(),
+                truncated: Vec::new(),
+            })
+        }
+    }
+
+    fn persistent_fallback_manager() -> ModelRuntimeManager {
+        ModelRuntimeManager::with_factory(|_reference, _options, _compute| {
+            Ok(std::sync::Arc::new(PersistentCpuFallbackStub {
+                info: crate::domain::model::EmbeddingModelInfo {
+                    model: crate::domain::model::ModelInfo {
+                        provider: "local".into(),
+                        name: "potion-code-16m-v2".into(),
+                        endpoint: None,
+                    },
+                    dimension: 8,
+                    metric: crate::domain::model::Metric::Cosine,
+                    max_batch_size: 32,
+                    max_input_tokens: Some(64),
+                    max_image_bytes: None,
+                    // The construction-time label names the accelerated
+                    // provider the runtime never manages to use.
+                    backend: Some("stub-accelerated".into()),
+                    dtype: Some("q8".into()),
+                },
+            }))
+        })
+    }
+
+    #[tokio::test]
+    async fn a_persistently_falling_back_runtime_refreshes_incrementally() {
+        let directory = tempdir().expect("workspace");
+        let root = std::fs::canonicalize(directory.path()).expect("root");
+        std::fs::write(root.join("notes.txt"), "orchard vines and orchard rows").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = persistent_fallback_manager();
+        service
+            .index(&models, empty_index_options(&root))
+            .await
+            .expect("initial index");
+        let home = root.join(".zvec-grep");
+        let manifest = super::read_workspace_manifest(&home)
+            .expect("manifest")
+            .expect("active");
+        // The published generation and its storage schema both record the
+        // live CPU identity, not the construction-time accelerated label.
+        assert_eq!(
+            manifest.embedding().expect("embedding").backend.as_deref(),
+            Some("stub-cpu")
+        );
+        let schema = std::fs::read_to_string(manifest.storage_home().join("storage/schema.json"))
+            .expect("schema");
+        assert!(schema.contains("stub-cpu"), "{schema}");
+        assert!(!schema.contains("stub-accelerated"), "{schema}");
+
+        // A changed workspace refreshes the same generation incrementally:
+        // the refresh retries the identity check against the loaded runtime
+        // instead of refusing the constructor-vs-live mismatch forever.
+        std::fs::write(root.join("extra.txt"), "orchard rows extended").expect("changed source");
+        service
+            .index(&models, empty_index_options(&root))
+            .await
+            .expect("incremental refresh survives the persistent fallback");
+        let refreshed = super::read_workspace_manifest(&home)
+            .expect("manifest")
+            .expect("refreshed");
+        assert_eq!(
+            refreshed.storage_generation, manifest.storage_generation,
+            "incremental refresh keeps the active generation"
+        );
+
+        // Vector queries are served by the same live identity.
+        run_context_query(
+            &service,
+            &models,
+            &route_options(
+                &root,
+                crate::api::context::options::ContextRouteMode::Vector,
+                false,
+            ),
+        )
+        .await
+        .expect("query served by the fallback runtime");
+        models.close();
+    }
+
+    /// A runtime that starts on its accelerated provider and falls back part
+    /// way through a build, controlled by the test.
+    struct MidRunFallbackStub {
+        info: crate::domain::model::EmbeddingModelInfo,
+        embeds: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        fallback_after: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::models::EmbeddingModel for MidRunFallbackStub {
+        fn info(&self) -> &crate::domain::model::EmbeddingModelInfo {
+            &self.info
+        }
+
+        fn backend_identity(&self) -> Option<crate::domain::model::BackendIdentity> {
+            let fallen_back = self.embeds.load(std::sync::atomic::Ordering::Acquire)
+                > self
+                    .fallback_after
+                    .load(std::sync::atomic::Ordering::Acquire);
+            Some(crate::domain::model::BackendIdentity {
+                backend: if fallen_back { "stub-cpu" } else { "stub-gpu" }.to_owned(),
+                dtype: "q8".to_owned(),
+            })
+        }
+
+        async fn prepare(
+            &self,
+            _options: crate::models::EmbeddingPrepareOptions,
+        ) -> Result<(), crate::models::ModelError> {
+            Ok(())
+        }
+
+        async fn embed(
+            &self,
+            inputs: &[Vec<crate::domain::Content>],
+            _options: crate::models::EmbeddingOptions,
+        ) -> Result<crate::domain::model::EmbeddingResult, crate::models::ModelError> {
+            self.embeds
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            Ok(crate::domain::model::EmbeddingResult {
+                vectors: inputs
+                    .iter()
+                    .map(|_| vec![0.25; self.info.dimension])
+                    .collect(),
+                truncated: Vec::new(),
+            })
+        }
+    }
+
+    /// Whether the named file exists in the generation and is recorded as
+    /// fully indexed. `None` means the file has no record at all.
+    fn indexed_file_state(storage_home: &Path, suffix: &str) -> Option<bool> {
+        let storage = super::IndexStore::open(super::WorkspaceIndexStorageOptions::ReadOnly {
+            storage_path: storage_home.to_path_buf(),
+        })
+        .expect("read storage");
+        let files = storage.list_files().expect("file records");
+        let state = files
+            .iter()
+            .find(|file| file.relative_path.to_path_buf().ends_with(suffix))
+            .map(|file| {
+                matches!(
+                    file.index_status,
+                    crate::domain::FileIndexStatus::Indexed { .. }
+                )
+            });
+        storage.close().expect("close storage");
+        state
+    }
+
+    /// A no-op incremental run on a runtime that already fell back must not
+    /// refuse: the end-of-run backstop only applies to runs that completed
+    /// at least one batch. The generation keeps its recorded identity, and
+    /// a later run with real changes still refuses at its first batch, as
+    /// does serving, so nothing is laundered.
+    #[tokio::test]
+    async fn a_noop_incremental_on_a_fallen_back_runtime_succeeds_without_vectors() {
+        let directory = tempdir().expect("workspace");
+        let root = std::fs::canonicalize(directory.path()).expect("root");
+        std::fs::write(root.join("notes.txt"), "orchard vines and orchard rows").expect("source");
+        let embeds = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let fallback_after = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX));
+        let manager = {
+            let embeds = std::sync::Arc::clone(&embeds);
+            let fallback_after = std::sync::Arc::clone(&fallback_after);
+            ModelRuntimeManager::with_factory(move |_reference, _options, _compute| {
+                Ok(std::sync::Arc::new(MidRunFallbackStub {
+                    info: crate::domain::model::EmbeddingModelInfo {
+                        model: crate::domain::model::ModelInfo {
+                            provider: "local".into(),
+                            name: "potion-code-16m-v2".into(),
+                            endpoint: None,
+                        },
+                        dimension: 8,
+                        metric: crate::domain::model::Metric::Cosine,
+                        max_batch_size: 32,
+                        max_input_tokens: Some(64),
+                        max_image_bytes: None,
+                        backend: Some("stub-gpu".into()),
+                        dtype: Some("q8".into()),
+                    },
+                    embeds: std::sync::Arc::clone(&embeds),
+                    fallback_after: std::sync::Arc::clone(&fallback_after),
+                }))
+            })
+        };
+        let service = WorkspaceIndexService::with_test_registry();
+        service
+            .index(&manager, empty_index_options(&root))
+            .await
+            .expect("initial gpu index");
+        let home = root.join(".zvec-grep");
+        let manifest = super::read_workspace_manifest(&home)
+            .expect("manifest")
+            .expect("active");
+
+        // The cached runtime has already fallen back: its live snapshot
+        // reports the cpu identity, but with no workspace changes the
+        // incremental run embeds nothing and must not refuse on it.
+        fallback_after.store(0, std::sync::atomic::Ordering::Release);
+        let embeds_before = embeds.load(std::sync::atomic::Ordering::Acquire);
+        service
+            .index(&manager, empty_index_options(&root))
+            .await
+            .expect("no-op incremental update succeeds without embedding");
+        assert_eq!(
+            embeds.load(std::sync::atomic::Ordering::Acquire),
+            embeds_before,
+            "the no-op run embeds nothing"
+        );
+        let unchanged = super::read_workspace_manifest(&home)
+            .expect("manifest")
+            .expect("active");
+        assert_eq!(
+            unchanged.storage_generation, manifest.storage_generation,
+            "the no-op run keeps the active generation"
+        );
+        assert_eq!(
+            unchanged.embedding().expect("embedding").backend.as_deref(),
+            Some("stub-gpu"),
+            "the no-op run does not relabel the generation"
+        );
+        let schema = std::fs::read_to_string(unchanged.storage_home().join("storage/schema.json"))
+            .expect("schema");
+        assert!(schema.contains("stub-gpu"), "{schema}");
+        assert!(!schema.contains("stub-cpu"), "{schema}");
+
+        // Nothing was laundered: once real changes arrive, the fallen-back
+        // runtime still refuses at its first batch instead of appending
+        // cpu-identity vectors to the gpu-identity generation.
+        std::fs::write(root.join("late.txt"), "orchard rows extended again").expect("late source");
+        let error = service
+            .index(&manager, empty_index_options(&root))
+            .await
+            .expect_err("a changed incremental run on the fallen-back runtime must refuse");
+        assert_eq!(
+            error.code(),
+            crate::EngineError::INDEX_BACKEND_MISMATCH,
+            "{}",
+            error.message()
+        );
+        let refused = super::read_workspace_manifest(&home)
+            .expect("manifest")
+            .expect("active");
+        assert_eq!(
+            refused.embedding().expect("embedding").backend.as_deref(),
+            Some("stub-gpu"),
+            "the refused run does not relabel the generation"
+        );
+        assert_ne!(
+            indexed_file_state(&refused.storage_home(), "late.txt"),
+            Some(true),
+            "the refused run commits no fallback vectors"
+        );
+        manager.close();
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario spans build, refused incremental, and recovery"
+    )]
+    async fn an_incremental_mid_run_fallback_refuses_instead_of_relabeling() {
+        let directory = tempdir().expect("workspace");
+        let root = std::fs::canonicalize(directory.path()).expect("root");
+        std::fs::write(root.join("notes.txt"), "orchard vines and orchard rows").expect("source");
+        let embeds = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let fallback_after = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX));
+        let manager = {
+            let embeds = std::sync::Arc::clone(&embeds);
+            let fallback_after = std::sync::Arc::clone(&fallback_after);
+            ModelRuntimeManager::with_factory(move |_reference, _options, _compute| {
+                Ok(std::sync::Arc::new(MidRunFallbackStub {
+                    info: crate::domain::model::EmbeddingModelInfo {
+                        model: crate::domain::model::ModelInfo {
+                            provider: "local".into(),
+                            name: "potion-code-16m-v2".into(),
+                            endpoint: None,
+                        },
+                        dimension: 8,
+                        metric: crate::domain::model::Metric::Cosine,
+                        max_batch_size: 32,
+                        max_input_tokens: Some(64),
+                        max_image_bytes: None,
+                        backend: Some("stub-gpu".into()),
+                        dtype: Some("q8".into()),
+                    },
+                    embeds: std::sync::Arc::clone(&embeds),
+                    fallback_after: std::sync::Arc::clone(&fallback_after),
+                }))
+            })
+        };
+        let service = WorkspaceIndexService::with_test_registry();
+        service
+            .index(&manager, empty_index_options(&root))
+            .await
+            .expect("initial gpu index");
+        let home = root.join(".zvec-grep");
+        let manifest = super::read_workspace_manifest(&home)
+            .expect("manifest")
+            .expect("active");
+        assert_eq!(
+            manifest.embedding().expect("embedding").backend.as_deref(),
+            Some("stub-gpu")
+        );
+
+        // The provider falls back from the next embedded batch onward.
+        fallback_after.store(
+            embeds.load(std::sync::atomic::Ordering::Acquire),
+            std::sync::atomic::Ordering::Release,
+        );
+        std::fs::write(root.join("extra.txt"), "orchard rows extended").expect("changed source");
+        let error = service
+            .index(&manager, empty_index_options(&root))
+            .await
+            .expect_err("incremental mid-run fallback must refuse");
+        assert_eq!(error.code(), crate::EngineError::INDEX_BACKEND_MISMATCH);
+        assert!(
+            error.message().contains("the storage opened with")
+                && error.message().contains("this runtime reports"),
+            "{}",
+            error.message()
+        );
+        assert!(
+            error.message().contains("stub-gpu") && error.message().contains("stub-cpu"),
+            "{}",
+            error.message()
+        );
+        // The live generation keeps its recorded identity instead of being
+        // relabeled over vectors from both runtimes.
+        let unchanged = super::read_workspace_manifest(&home)
+            .expect("manifest")
+            .expect("active");
+        assert_eq!(
+            unchanged.embedding().expect("embedding").backend.as_deref(),
+            Some("stub-gpu")
+        );
+        let schema = std::fs::read_to_string(unchanged.storage_home().join("storage/schema.json"))
+            .expect("schema");
+        assert!(schema.contains("stub-gpu"), "{schema}");
+        assert!(!schema.contains("stub-cpu"), "{schema}");
+        // The refusal fired before the flipped batch was committed: the
+        // changed file is absent or unfinished, so no fallback-runtime
+        // vectors entered the generation.
+        assert_ne!(
+            indexed_file_state(&unchanged.storage_home(), "extra.txt"),
+            Some(true),
+            "the refused batch must not leave indexed fallback vectors"
+        );
+        // Once the provider recovers, the same file is re-embedded and
+        // published on the recorded identity - there is nothing to launder,
+        // because no fallback vectors were committed.
+        let embeds_before_recovery = embeds.load(std::sync::atomic::Ordering::Acquire);
+        fallback_after.store(u32::MAX, std::sync::atomic::Ordering::Release);
+        service
+            .index(&manager, empty_index_options(&root))
+            .await
+            .expect("recovered runtime completes the incremental update");
+        assert!(
+            embeds.load(std::sync::atomic::Ordering::Acquire) > embeds_before_recovery,
+            "the changed file is re-embedded by the recovered runtime"
+        );
+        let recovered = super::read_workspace_manifest(&home)
+            .expect("manifest")
+            .expect("recovered");
+        assert_eq!(
+            recovered.embedding().expect("embedding").backend.as_deref(),
+            Some("stub-gpu")
+        );
+        assert_eq!(
+            indexed_file_state(&recovered.storage_home(), "extra.txt"),
+            Some(true),
+            "the recovered run commits the changed file on the gpu identity"
+        );
+        manager.close();
+    }
+
+    /// A mid-run identity flip during a build refuses with a retry hint, not
+    /// the `--rebuild` hint that targets a live generation: the staged build
+    /// is discarded, nothing is published, and a plain retry recovers once
+    /// the provider is stable again.
+    #[tokio::test]
+    async fn a_build_mid_run_identity_flip_discards_the_staging_and_suggests_retry() {
+        let directory = tempdir().expect("workspace");
+        let root = std::fs::canonicalize(directory.path()).expect("root");
+        std::fs::write(root.join("one.txt"), "orchard vines and orchard rows").expect("source");
+        std::fs::write(root.join("two.txt"), "orchard rows extended again").expect("source");
+        let embeds = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        // The provider falls back after the first embed, so the first batch's
+        // identity check accepts the gpu start and the second batch flips.
+        let fallback_after = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(1));
+        let manager = {
+            let embeds = std::sync::Arc::clone(&embeds);
+            let fallback_after = std::sync::Arc::clone(&fallback_after);
+            ModelRuntimeManager::with_factory(move |_reference, _options, _compute| {
+                Ok(std::sync::Arc::new(MidRunFallbackStub {
+                    // One input per embed call, so each single-file batch is
+                    // its own embed and the flip lands between identity checks.
+                    info: crate::domain::model::EmbeddingModelInfo {
+                        model: crate::domain::model::ModelInfo {
+                            provider: "local".into(),
+                            name: "potion-code-16m-v2".into(),
+                            endpoint: None,
+                        },
+                        dimension: 8,
+                        metric: crate::domain::model::Metric::Cosine,
+                        max_batch_size: 1,
+                        max_input_tokens: Some(64),
+                        max_image_bytes: None,
+                        backend: Some("stub-gpu".into()),
+                        dtype: Some("q8".into()),
+                    },
+                    embeds: std::sync::Arc::clone(&embeds),
+                    fallback_after: std::sync::Arc::clone(&fallback_after),
+                }))
+            })
+        };
+        let service = WorkspaceIndexService::with_test_registry();
+        let mut options = empty_index_options(&root);
+        // Serialize the batches so the second batch's identity check observes
+        // the flip instead of both batches embedding concurrently.
+        options.embedding_concurrency = Some(1);
+        let error = service
+            .index(&manager, options)
+            .await
+            .expect_err("a build mid-run flip must refuse");
+        assert_eq!(error.code(), crate::EngineError::INDEX_BACKEND_MISMATCH);
+        for part in [
+            "changed during the build",
+            "retry the index build",
+            "stub-gpu",
+            "stub-cpu",
+        ] {
+            assert!(error.message().contains(part), "{}", error.message());
+        }
+        assert!(
+            !error.message().contains("rebuild the index with"),
+            "a discarded build has no live generation to rebuild unconditionally: {}",
+            error.message()
+        );
+        // The staged build was discarded: nothing was published.
+        let home = root.join(".zvec-grep");
+        assert!(
+            super::read_workspace_manifest(&home)
+                .expect("manifest read")
+                .is_none(),
+            "no manifest may be published for a refused build"
+        );
+        // Once the provider is stable again, a plain retry — no `--rebuild` —
+        // builds and publishes the index.
+        fallback_after.store(u32::MAX, std::sync::atomic::Ordering::Release);
+        let mut retry = empty_index_options(&root);
+        retry.embedding_concurrency = Some(1);
+        service
+            .index(&manager, retry)
+            .await
+            .expect("a stable runtime retries the build successfully");
+        let recovered = super::read_workspace_manifest(&home)
+            .expect("manifest")
+            .expect("active");
+        assert_eq!(
+            recovered.embedding().expect("embedding").backend.as_deref(),
+            Some("stub-gpu")
+        );
+        assert_eq!(
+            indexed_file_state(&recovered.storage_home(), "one.txt"),
+            Some(true)
+        );
+        assert_eq!(
+            indexed_file_state(&recovered.storage_home(), "two.txt"),
+            Some(true)
+        );
+        manager.close();
+    }
+
+    /// A main checkout (`.git` directory) plus a linked worktree (`.git` file
+    /// pointing into the main repository's worktrees area).
+    fn git_repo_fixture(parent: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let main = parent.join("main");
+        let worktree = parent.join("worktree");
+        std::fs::create_dir(&main).expect("main checkout root");
+        std::fs::create_dir(&worktree).expect("worktree root");
+        let gitdir = main.join(".git/worktrees/wt");
+        std::fs::create_dir_all(&gitdir).expect("worktree gitdir");
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", gitdir.display()),
+        )
+        .expect("worktree git file");
+        (main, worktree)
+    }
+
+    #[tokio::test]
+    async fn a_new_worktree_seeds_from_the_same_repo_and_pays_only_the_delta() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        std::fs::write(main.join("two.txt"), "irrigation notes for the orchard").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        let first = service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+        assert!(!first.seeded, "the first index of a repo pays full cost");
+        let main_manifest = super::read_workspace_manifest(&main.join(".zvec-grep"))
+            .expect("main manifest read")
+            .expect("main manifest");
+        let main_bytes =
+            std::fs::read(main.join(".zvec-grep/manifest.json")).expect("main manifest bytes");
+
+        // The worktree shares the unchanged files and diverges on two.
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        std::fs::write(worktree.join("two.txt"), "rewritten irrigation notes").expect("changed");
+        std::fs::write(worktree.join("three.txt"), "a brand new orchard file").expect("added");
+        let seeded = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("seeded worktree index");
+        assert!(
+            seeded.seeded,
+            "the worktree adopts the main checkout's index"
+        );
+        // Only the divergence paid: one modified file and one added file.
+        assert_eq!(seeded.files_added + seeded.files_modified, 2);
+        assert_eq!(seeded.files_unchanged, 1);
+        assert_eq!(seeded.files_failed, 0);
+
+        let adopted = super::read_workspace_manifest(&worktree.join(".zvec-grep"))
+            .expect("worktree manifest read")
+            .expect("worktree manifest");
+        assert_ne!(
+            adopted.storage_generation, main_manifest.storage_generation,
+            "adoption copies into a fresh generation, never aliasing the seed"
+        );
+        assert_eq!(adopted.workspace.root, worktree);
+        assert_eq!(
+            adopted.embedding().expect("embedding").backend_identity(),
+            main_manifest
+                .embedding()
+                .expect("embedding")
+                .backend_identity(),
+            "the adopted generation keeps the seed's backend identity"
+        );
+        // The seed is untouched.
+        assert_eq!(
+            std::fs::read(main.join(".zvec-grep/manifest.json")).expect("reread"),
+            main_bytes
+        );
+        assert!(super::IndexStore::exists(&main_manifest.storage_home()).expect("seed storage"));
+        // The seeded index serves queries immediately.
+        run_context_query(
+            &service,
+            &models,
+            &route_options(
+                &worktree,
+                crate::api::context::options::ContextRouteMode::Fts,
+                false,
+            ),
+        )
+        .await
+        .expect("seeded index serves full-text search");
+        run_context_query(
+            &service,
+            &models,
+            &route_options(
+                &worktree,
+                crate::api::context::options::ContextRouteMode::Vector,
+                false,
+            ),
+        )
+        .await
+        .expect("seeded index serves vector search");
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn seed_adoption_refuses_a_foreign_backend_identity() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+        let main_manifest = super::read_workspace_manifest(&main.join(".zvec-grep"))
+            .expect("main manifest read")
+            .expect("main manifest");
+        // Simulate a seed recorded by a different embedding runtime.
+        rewrite_manifest_identity(&main_manifest, Some("onnx-cpu"), Some("q8"));
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(
+            !result.seeded,
+            "an identity mismatch refuses adoption and falls back to a full build"
+        );
+        assert_eq!(result.files_added, 1);
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn seed_adoption_refuses_a_different_model() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        let mut options = empty_index_options(&worktree);
+        options.embedding.as_mut().expect("model").reference =
+            "local/jina-embeddings-v2-base-code".into();
+        let result = service
+            .index(&models, options)
+            .await
+            .expect("worktree index with another model");
+        assert!(
+            !result.seeded,
+            "a model mismatch never silently re-embeds with another model"
+        );
+        let refusal = result
+            .seed
+            .as_ref()
+            .and_then(|report| report.refusal.as_deref())
+            .expect("a capsule mismatch reports its reason");
+        assert!(
+            refusal.contains("model capsule"),
+            "the refusal names the capsule mismatch: {refusal}"
+        );
+        let manifest = super::read_workspace_manifest(&worktree.join(".zvec-grep"))
+            .expect("manifest read")
+            .expect("manifest");
+        assert_eq!(
+            manifest.embedding().expect("embedding").model.reference(),
+            "local/jina-embeddings-v2-base-code",
+            "the requested model was honored, not the seed's"
+        );
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn a_workspace_without_a_repo_identity_never_seeds() {
+        let directory = tempdir().expect("repository parent");
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        std::fs::create_dir(&first).expect("first root");
+        std::fs::create_dir(&second).expect("second root");
+        std::fs::write(first.join("one.txt"), "orchard rows").expect("source");
+        std::fs::write(second.join("one.txt"), "orchard rows").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&first))
+            .await
+            .expect("first index");
+        let result = service
+            .index(&models, empty_index_options(&second))
+            .await
+            .expect("second index");
+        assert!(!result.seeded, "plain directories share no repo identity");
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn a_locked_seed_is_skipped_and_the_worktree_pays_a_full_build() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+        let main_manifest = super::read_workspace_manifest(&main.join(".zvec-grep"))
+            .expect("main manifest read")
+            .expect("main manifest");
+        // A writer holds the seed's generation exclusively (a concurrent
+        // incremental update); adoption must skip it, not fail or block.
+        let held = super::IndexStore::open(super::WorkspaceIndexStorageOptions::ReadWrite {
+            fts: crate::domain::FtsConfig::default(),
+            storage_path: main_manifest.storage_home(),
+            embeddings: main_manifest.embeddings().to_vec(),
+        })
+        .expect("hold the seed's generation");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index while the seed is busy");
+        assert!(
+            !result.seeded,
+            "a busy seed is skipped and the worktree builds from scratch"
+        );
+        assert_eq!(result.files_added, 1);
+        held.close().expect("release the seed's generation");
+        models.close();
+    }
+
+    /// Pin a workspace manifest's `updated_epoch_ms` under its home lock, so
+    /// seed-ordering tests do not depend on wall-clock millisecond spacing.
+    fn set_updated_epoch(root: &Path, epoch_ms: u64) {
+        let home = root.join(".zvec-grep");
+        let mut manifest = super::read_workspace_manifest(&home)
+            .expect("manifest read")
+            .expect("manifest");
+        let _writer = crate::workspace::lock::acquire_home_lock_eventually(
+            &home,
+            crate::workspace::lock::LockMode::Write,
+            "test.set_epoch",
+        );
+        manifest.workspace.updated_epoch_ms = epoch_ms;
+        super::write_workspace_manifest(&home, &manifest).expect("set epoch");
+    }
+
+    #[tokio::test]
+    async fn seed_selection_takes_the_closest_content_regardless_of_freshness() {
+        let directory = tempdir().expect("repository parent");
+        let main = directory.path().join("main");
+        let fresh = directory.path().join("fresh");
+        let adopter = directory.path().join("adopter");
+        for root in [&main, &fresh, &adopter] {
+            std::fs::create_dir(root).expect("worktree root");
+        }
+        std::fs::create_dir_all(main.join(".git/worktrees/fresh")).expect("gitdir");
+        std::fs::create_dir_all(main.join(".git/worktrees/adopter")).expect("gitdir");
+        for (root, name) in [(&fresh, "fresh"), (&adopter, "adopter")] {
+            std::fs::write(
+                root.join(".git"),
+                format!(
+                    "gitdir: {}\n",
+                    main.join(".git/worktrees").join(name).display()
+                ),
+            )
+            .expect("git file");
+        }
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        std::fs::write(main.join("two.txt"), "irrigation notes for the orchard").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("repo-root index");
+        // A fresher sibling with a narrower scan: adopting it would cost one
+        // added file, which distinguishes it from the repo-root seed. Issue
+        // #105 replaces freshness-first ranking: the donor with the least
+        // measured divergence wins even when a fresher one exists.
+        let mut narrow = empty_index_options(&fresh);
+        narrow.scan.globs = Some(vec!["one.txt".into()]);
+        for root in [&fresh, &adopter] {
+            std::fs::write(root.join("one.txt"), "orchard rows and orchard vines").expect("same");
+            std::fs::write(root.join("two.txt"), "irrigation notes for the orchard").expect("same");
+        }
+        service
+            .index(&models, narrow)
+            .await
+            .expect("fresher sibling index");
+        set_updated_epoch(&main, 1_000);
+        set_updated_epoch(&fresh, 2_000);
+        let result = service
+            .index(&models, empty_index_options(&adopter))
+            .await
+            .expect("adopting worktree index");
+        assert!(result.seeded);
+        let report = result.seed.as_ref().expect("seed report");
+        assert_eq!(
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            main.canonicalize().expect("donor root"),
+            "the closest content wins even when a fresher donor exists"
+        );
+        assert_eq!(
+            result.files_added, 0,
+            "the full-coverage seed pays no delta at all"
+        );
+        assert_eq!(result.files_unchanged, 2);
+        assert_eq!(report.files_matched, 2);
+        assert_eq!(report.files_re_embedded, 0);
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn seed_selection_breaks_timestamp_ties_with_the_repository_root() {
+        let directory = tempdir().expect("repository parent");
+        let main = directory.path().join("main");
+        let sibling = directory.path().join("sibling");
+        let adopter = directory.path().join("adopter");
+        for root in [&main, &sibling, &adopter] {
+            std::fs::create_dir(root).expect("worktree root");
+        }
+        std::fs::create_dir_all(main.join(".git/worktrees/sibling")).expect("gitdir");
+        std::fs::create_dir_all(main.join(".git/worktrees/adopter")).expect("gitdir");
+        for (root, name) in [(&sibling, "sibling"), (&adopter, "adopter")] {
+            std::fs::write(
+                root.join(".git"),
+                format!(
+                    "gitdir: {}\n",
+                    main.join(".git/worktrees").join(name).display()
+                ),
+            )
+            .expect("git file");
+        }
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        std::fs::write(main.join("two.txt"), "irrigation notes for the orchard").expect("source");
+        for root in [&sibling, &adopter] {
+            std::fs::write(root.join("one.txt"), "orchard rows and orchard vines").expect("same");
+            std::fs::write(root.join("two.txt"), "irrigation notes for the orchard").expect("same");
+        }
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("repo-root index");
+        let mut narrow = empty_index_options(&sibling);
+        narrow.scan.globs = Some(vec!["one.txt".into()]);
+        service.index(&models, narrow).await.expect("sibling index");
+        // Equal timestamps: the repository root wins the tie.
+        set_updated_epoch(&main, 1_000);
+        set_updated_epoch(&sibling, 1_000);
+        let result = service
+            .index(&models, empty_index_options(&adopter))
+            .await
+            .expect("adopting worktree index");
+        assert!(result.seeded);
+        assert_eq!(
+            result.files_added, 0,
+            "an equal-timestamp tie prefers the repository root's full coverage"
+        );
+        assert_eq!(result.files_unchanged, 2);
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn a_failed_seed_copy_falls_back_to_a_full_build() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.fail_seed_copy = true;
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("a failed seed copy is not a failed index");
+        assert!(
+            !result.seeded,
+            "the copy failure falls back to a full build"
+        );
+        assert!(
+            result.seed.is_none(),
+            "a failed copy publishes no seed report: the outcome is unknown"
+        );
+        assert_eq!(result.files_added, 1);
+        let home = worktree.join(".zvec-grep");
+        // The discarded adoption left no build state behind.
+        assert!(!super::has_build(&home));
+        assert!(
+            super::read_workspace_manifest(&home)
+                .expect("manifest read")
+                .expect("published full build")
+                .storage_generation
+                .is_some()
+        );
+        models.close();
+    }
+
+    /// Normalized unit ranking: ordered (rank, path, score bits, match route)
+    /// per item — the same contract the quality lanes apply to repeats.
+    fn normalized_rankings(result: &crate::api::context::result::ContextResult) -> String {
+        result
+            .items
+            .iter()
+            .map(|item| {
+                format!(
+                    "{}|{}|{:?}|{:?}",
+                    item.rank,
+                    item.relative_path.display(),
+                    item.score.map(f64::to_bits),
+                    item.matched_by
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    async fn context_result(
+        service: &WorkspaceIndexService,
+        models: &ModelRuntimeManager,
+        root: &Path,
+        mode: crate::api::context::options::ContextRouteMode,
+    ) -> crate::api::context::result::ContextResult {
+        crate::pipelines::indexed_search::service::context(
+            service,
+            models,
+            &route_options(root, mode, false),
+            None,
+            false,
+        )
+        .await
+        .expect("context query")
+    }
+
+    #[tokio::test]
+    async fn an_adopted_index_matches_a_full_rebuild_in_normalized_rankings() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        // A third, unrelated directory holds the worktree's exact content and
+        // pays a full build: the guardrail compares adoption against it.
+        let rebuilt = directory.path().join("rebuilt");
+        std::fs::create_dir(&rebuilt).expect("rebuilt root");
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        std::fs::write(main.join("two.txt"), "irrigation notes for the orchard").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        std::fs::write(worktree.join("two.txt"), "rewritten irrigation notes").expect("changed");
+        std::fs::write(worktree.join("three.txt"), "a brand new orchard file").expect("added");
+        for name in ["one.txt", "two.txt", "three.txt"] {
+            std::fs::write(
+                rebuilt.join(name),
+                std::fs::read(worktree.join(name)).expect("worktree content"),
+            )
+            .expect("rebuilt content");
+        }
+        let seeded = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("seeded worktree index");
+        assert!(seeded.seeded);
+        let full = service
+            .index(&models, empty_index_options(&rebuilt))
+            .await
+            .expect("full rebuild");
+        assert!(!full.seeded);
+
+        // The comparison never spans backends: both record the same identity.
+        let adopted_manifest = super::read_workspace_manifest(&worktree.join(".zvec-grep"))
+            .expect("adopted manifest")
+            .expect("manifest");
+        let rebuilt_manifest = super::read_workspace_manifest(&rebuilt.join(".zvec-grep"))
+            .expect("rebuilt manifest")
+            .expect("manifest");
+        assert_eq!(
+            adopted_manifest
+                .embedding()
+                .expect("embedding")
+                .backend_identity(),
+            rebuilt_manifest
+                .embedding()
+                .expect("embedding")
+                .backend_identity(),
+            "the rankings comparison must not span backend identities"
+        );
+
+        for mode in [
+            crate::api::context::options::ContextRouteMode::Fts,
+            crate::api::context::options::ContextRouteMode::Vector,
+        ] {
+            let adopted = context_result(&service, &models, &worktree, mode).await;
+            let rebuilt_result = context_result(&service, &models, &rebuilt, mode).await;
+            assert_eq!(
+                normalized_rankings(&adopted),
+                normalized_rankings(&rebuilt_result),
+                "adoption must never trade correctness for speed ({mode:?})"
+            );
+        }
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn a_failed_seed_adoption_discards_its_staging_and_retries_cleanly() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        let home = worktree.join(".zvec-grep");
+        service.fail_index_completion = true;
+        let error = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect_err("seeded run fails its checkpoint");
+        assert!(error.message().contains("checkpoint"));
+        // Nothing was published and the staging was discarded.
+        assert!(
+            super::read_workspace_manifest(&home)
+                .expect("manifest read")
+                .is_none()
+        );
+        assert!(!super::has_build(&home));
+        service.fail_index_completion = false;
+        let retried = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("clean retry");
+        assert!(retried.seeded, "the retry adopts the seed again");
+        models.close();
+    }
+
+    // ---- Issue #105: provenance, divergence-aware selection, guard, model adoption ----
+
+    fn run_git(root: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git binary on the test host");
+        assert!(
+            status.success(),
+            "git {args:?} failed in {}",
+            root.display()
+        );
+    }
+
+    fn commit_all(root: &Path, message: &str) {
+        run_git(root, &["add", "-A"]);
+        run_git(root, &["commit", "--quiet", "-m", message]);
+    }
+
+    /// A real git repository with one commit, on branch `main`.
+    fn real_git_repo(parent: &Path) -> std::path::PathBuf {
+        let root = parent.join("repo");
+        std::fs::create_dir(&root).expect("repo root");
+        run_git(&root, &["init", "--quiet", "-b", "main"]);
+        run_git(&root, &["config", "user.email", "test@example.test"]);
+        run_git(&root, &["config", "user.name", "Test"]);
+        root
+    }
+
+    fn manifest_at(root: &Path) -> WorkspaceManifest {
+        super::read_workspace_manifest(&root.join(".zvec-grep"))
+            .expect("manifest read")
+            .expect("manifest")
+    }
+
+    #[tokio::test]
+    async fn a_same_commit_seed_reports_matching_provenance_and_zero_drift() {
+        let directory = tempdir().expect("repository parent");
+        let main = real_git_repo(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        std::fs::write(main.join("two.txt"), "irrigation notes for the orchard").expect("source");
+        commit_all(&main, "initial");
+        let worktree = directory.path().join("wt");
+        run_git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                &worktree.to_string_lossy(),
+            ],
+        );
+
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+        let seeded = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("seeded worktree index");
+        assert!(seeded.seeded);
+        let report = seeded.seed.as_ref().expect("seed report");
+        assert_eq!(report.relation, SeedRelation::SameCommit);
+        assert_eq!(
+            report.files_re_embedded, 0,
+            "same-commit seed pays no delta"
+        );
+        assert_eq!(report.files_matched, 2);
+        assert_eq!(report.commits_behind, Some(0));
+        assert!(report.refusal.is_none());
+
+        // The adopted generation records the target's own provenance.
+        let manifest = manifest_at(&worktree);
+        let provenance = manifest.provenance.as_ref().expect("recorded provenance");
+        assert!(provenance.commit.is_some());
+        assert_eq!(provenance.commit, report.donor_commit);
+        // The tree is clean: the workspace's own `.zvec-grep` directory is
+        // excluded from the dirty check.
+        assert_eq!(provenance.dirty, Some(false));
+        assert!(
+            provenance.branch.is_none(),
+            "a detached worktree HEAD records no branch label"
+        );
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn a_release_worktree_prefers_its_release_donor_over_a_fresher_main_checkout() {
+        let directory = tempdir().expect("repository parent");
+        let main = real_git_repo(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        std::fs::write(main.join("two.txt"), "irrigation notes for the orchard").expect("source");
+        commit_all(&main, "initial");
+        // A release branch that diverges from main by one commit.
+        let release = directory.path().join("release");
+        run_git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "release/v1.6",
+                &release.to_string_lossy(),
+            ],
+        );
+        std::fs::write(release.join("one.txt"), "release rows for the orchard").expect("changed");
+        commit_all(&release, "release change");
+        // The target: a second checkout of the release branch's commit.
+        let target = directory.path().join("target");
+        run_git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                &target.to_string_lossy(),
+                "release/v1.6",
+            ],
+        );
+
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+        service
+            .index(&models, empty_index_options(&release))
+            .await
+            .expect("release donor index");
+        // Main is the *freshest* registration but shares less content.
+        set_updated_epoch(&main, 5_000);
+        set_updated_epoch(&release, 1_000);
+        let seeded = service
+            .index(&models, empty_index_options(&target))
+            .await
+            .expect("target worktree index");
+        assert!(seeded.seeded);
+        let report = seeded.seed.as_ref().expect("seed report");
+        assert_eq!(
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            release.canonicalize().expect("donor root"),
+            "the release donor wins over a fresher, more divergent main checkout"
+        );
+        assert_eq!(report.relation, SeedRelation::SameCommit);
+        assert_eq!(report.files_re_embedded, 0);
+        // The donor's branch label is reported (issue #105).
+        assert_eq!(report.donor_branch.as_deref(), Some("release/v1.6"));
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn a_donor_above_the_divergence_threshold_is_refused_with_a_reason() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        for index in 0..10 {
+            std::fs::write(
+                main.join(format!("file{index}.txt")),
+                format!("contents {index}"),
+            )
+            .expect("source");
+        }
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+        // Rewrite nine of ten files: ~90% estimated re-embed, above the guard.
+        for index in 0..9 {
+            std::fs::write(
+                worktree.join(format!("file{index}.txt")),
+                format!("rewritten {index}"),
+            )
+            .expect("divergence");
+        }
+        std::fs::write(worktree.join("file9.txt"), "contents 9").expect("same");
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(!result.seeded, "an over-divergent donor is refused");
+        let report = result.seed.as_ref().expect("refusal report");
+        let refusal = report.refusal.as_deref().expect("refusal reason");
+        assert!(
+            refusal.contains("threshold"),
+            "reason names the guard: {refusal}"
+        );
+        assert!(report.divergence_permille >= 850);
+        assert_eq!(result.files_added, 10, "the worktree builds fresh instead");
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn provenance_survives_adoption_and_incremental_refresh() {
+        let directory = tempdir().expect("repository parent");
+        let main = real_git_repo(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        commit_all(&main, "initial");
+        let worktree = directory.path().join("wt");
+        run_git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "topic",
+                &worktree.to_string_lossy(),
+            ],
+        );
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+        let first = manifest_at(&main);
+        let first_commit = first
+            .provenance
+            .as_ref()
+            .expect("provenance")
+            .commit
+            .clone()
+            .expect("commit");
+        let seeded = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("seeded worktree index");
+        assert!(seeded.seeded);
+        let adopted = manifest_at(&worktree);
+        assert_eq!(
+            adopted
+                .provenance
+                .as_ref()
+                .and_then(|p| p.commit.as_deref()),
+            Some(first_commit.as_str()),
+            "adoption records the target tree's commit"
+        );
+        assert_eq!(
+            adopted
+                .provenance
+                .as_ref()
+                .and_then(|p| p.branch.as_deref()),
+            Some("topic")
+        );
+        // An incremental update that fully succeeds advances the provenance.
+        std::fs::write(worktree.join("one.txt"), "changed on the topic branch").expect("change");
+        commit_all(&worktree, "topic change");
+        service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("incremental update");
+        let incremented = manifest_at(&worktree);
+        let commit = incremented
+            .provenance
+            .as_ref()
+            .and_then(|p| p.commit.clone())
+            .expect("provenance kept");
+        assert_ne!(
+            commit, first_commit,
+            "a fully successful update advances the commit"
+        );
+        assert_eq!(
+            incremented
+                .provenance
+                .as_ref()
+                .and_then(|p| p.branch.as_deref()),
+            Some("topic"),
+            "the branch label survives the incremental update"
+        );
+        // A no-op refresh must not wipe the recorded provenance (CodeRabbit
+        // review: the in-place manifest starts from the active generation's
+        // label, and only a fully successful change overwrites it).
+        service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("no-op refresh");
+        let no_op = manifest_at(&worktree);
+        assert_eq!(
+            no_op.provenance.as_ref().and_then(|p| p.commit.as_deref()),
+            Some(commit.as_str()),
+            "a no-op refresh keeps the recorded commit"
+        );
+        models.close();
+    }
+
+    #[test]
+    fn provenance_advances_only_on_fully_successful_content_changes() {
+        // Content moved, nothing failed: advance.
+        assert!(provenance_advances(1, 0, 0, 0));
+        assert!(provenance_advances(0, 2, 0, 0));
+        assert!(provenance_advances(0, 0, 3, 0));
+        // A no-op run keeps the previous provenance.
+        assert!(!provenance_advances(0, 0, 0, 0));
+        // A partial failure keeps the previous provenance: the stored content
+        // does not reflect the new commit (issue #105 review).
+        assert!(!provenance_advances(1, 0, 0, 1));
+        assert!(!provenance_advances(0, 5, 0, 2));
+    }
+
+    #[tokio::test]
+    async fn branch_labels_never_enter_the_backend_identity() {
+        let directory = tempdir().expect("repository parent");
+        let main = real_git_repo(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        commit_all(&main, "initial");
+        let worktree = directory.path().join("wt");
+        run_git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "release/v1.7",
+                &worktree.to_string_lossy(),
+            ],
+        );
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+        let donor = manifest_at(&main);
+        let seeded = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("seeded worktree index");
+        assert!(
+            seeded.seeded,
+            "identical content across branches stays shareable"
+        );
+        let adopted = manifest_at(&worktree);
+        // The identity is exactly the donor's — the branch label never leaks in.
+        assert_eq!(
+            adopted.embedding().expect("embedding").backend_identity(),
+            donor.embedding().expect("embedding").backend_identity(),
+            "the adopted generation keeps the seed's backend identity"
+        );
+        let json = serde_json::to_value(&adopted).expect("manifest JSON");
+        let embeddings = json["embeddings"].to_string();
+        assert!(
+            !embeddings.contains("release/v1.7"),
+            "the branch label never enters the embedding descriptor: {embeddings}"
+        );
+        assert!(
+            adopted
+                .embedding()
+                .expect("embedding")
+                .ensure_model_compatible(donor.embedding().expect("embedding"))
+                .is_ok(),
+            "the capsule is unaffected by the branch label"
+        );
+        // While the provenance does carry the branch, as advisory metadata.
+        assert_eq!(
+            adopted
+                .provenance
+                .as_ref()
+                .and_then(|p| p.branch.as_deref()),
+            Some("release/v1.7")
+        );
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn a_no_signal_worktree_adopts_the_donor_model() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("main checkout index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        // No explicit model, no stored model, no configured default: the
+        // worktree inherits the donor's model instead of the language profile
+        // (issue #105 model resolution).
+        let mut options = IndexOptions {
+            root: Some(worktree.clone()),
+            ..IndexOptions::default()
+        };
+        options.embedding = None;
+        let result = service
+            .index(&models, options)
+            .await
+            .expect("worktree index");
+        assert!(
+            result.seeded,
+            "the donor's model keeps the seed reusable: {:?}",
+            result.seed
+        );
+        let manifest = manifest_at(&worktree);
+        assert_eq!(
+            manifest.embedding().expect("embedding").model.reference(),
+            "local/potion-code-16m-v2",
+            "the donor's model is adopted and recorded, not the language default"
+        );
+        let report = result.seed.as_ref().expect("seed report");
+        assert_eq!(
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            main.canonicalize().expect("donor root")
+        );
+        models.close();
+    }
+
+    /// First regular file under a directory, for the test-side clone oracle.
+    fn first_regular_file_in(root: &Path) -> Option<std::path::PathBuf> {
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
+                    continue;
+                };
+                if metadata.is_file() {
+                    return Some(entry.path());
+                }
+                if metadata.is_dir() {
+                    pending.push(entry.path());
+                }
+            }
+        }
+        None
+    }
+
+    /// Issue #108: with a static-lookup model (the default fixture is
+    /// model2vec) a non-copy-on-write filesystem must refuse the seed before
+    /// paying the full-tree copy, and report it like the divergence guard.
+    #[tokio::test]
+    async fn a_static_lookup_seed_is_refused_without_copy_on_write() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Unsupported);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(!result.seeded, "a non-CoW static-lookup seed is declined");
+        assert_eq!(result.files_added, 1, "the fresh build indexes the file");
+        let report = result.seed.as_ref().expect("refusal report");
+        assert_eq!(
+            report.copy_on_write, None,
+            "a refusal never reports a copy mode"
+        );
+        let refusal = report.refusal.as_deref().expect("refusal reason");
+        assert!(refusal.contains("copy-on-write"), "{refusal}");
+        assert!(refusal.contains("static-lookup"), "{refusal}");
+        assert!(refusal.contains("potion"), "{refusal}");
+        models.close();
+    }
+
+    /// An undecidable probe is not evidence of copy-on-write: a static-lookup
+    /// seed is declined with its own reason.
+    #[tokio::test]
+    async fn an_unknown_copy_on_write_probe_refuses_a_static_lookup_seed() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Unknown);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(!result.seeded);
+        let refusal = result
+            .seed
+            .as_ref()
+            .and_then(|report| report.refusal.as_deref())
+            .expect("refusal reason");
+        assert!(refusal.contains("could not be confirmed"), "{refusal}");
+        models.close();
+    }
+
+    /// A static-lookup seed on a copy-on-write filesystem is adopted as before
+    /// and reports the achieved copy mode (the assertion is only that it is
+    /// present: the suite may itself run on ext4).
+    #[tokio::test]
+    async fn a_static_lookup_seed_is_adopted_on_copy_on_write() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Supported);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(result.seeded);
+        let report = result.seed.as_ref().expect("seed report");
+        assert!(
+            report.copy_on_write.is_some(),
+            "an adopted seed reports whether the copy was copy-on-write"
+        );
+        models.close();
+    }
+
+    /// An empty donor has nothing to copy, so the probe's `NothingToCopy`
+    /// outcome keeps the seed adoptable for a static-lookup model.
+    #[tokio::test]
+    async fn a_static_lookup_seed_with_nothing_to_copy_is_adopted() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::NothingToCopy);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(result.seeded);
+        models.close();
+    }
+
+    /// A cancellation observed by the probe exits adoption without a copy and
+    /// without inventing a refusal report, matching selection cancellation.
+    #[tokio::test]
+    async fn a_cancelled_copy_on_write_probe_exits_adoption_cleanly() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Cancelled);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(!result.seeded);
+        assert!(result.seed.is_none(), "cancellation is not a refusal");
+        models.close();
+    }
+
+    /// A transformer model embeds slowly enough that a full copy still wins:
+    /// the static-lookup gate must not touch it.
+    #[tokio::test]
+    async fn a_transformer_seed_is_adopted_without_copy_on_write() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let models = ModelRuntimeManager::with_factory(|_reference, _options, _compute| {
+            Ok(std::sync::Arc::new(PersistentCpuFallbackStub {
+                info: crate::domain::model::EmbeddingModelInfo {
+                    model: crate::domain::model::ModelInfo {
+                        provider: "local".into(),
+                        name: "multilingual-e5-small".into(),
+                        endpoint: None,
+                    },
+                    dimension: 8,
+                    metric: crate::domain::model::Metric::Cosine,
+                    max_batch_size: 32,
+                    max_input_tokens: Some(64),
+                    max_image_bytes: None,
+                    backend: Some("stub-transformer".into()),
+                    dtype: Some("q8".into()),
+                },
+            }))
+        });
+        let options = || {
+            let mut options = empty_index_options(&main);
+            options.embedding.as_mut().expect("model").reference =
+                "local/multilingual-e5-small".into();
+            options
+        };
+        let mut service = WorkspaceIndexService::with_test_registry();
+        service
+            .index(&models, options())
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Unsupported);
+        let mut worktree_options = options();
+        worktree_options.root = Some(worktree.clone());
+        let result = service
+            .index(&models, worktree_options)
+            .await
+            .expect("worktree index");
+        assert!(
+            result.seeded,
+            "a transformer seed adopts even without copy-on-write: {:?}",
+            result.seed
+        );
+        models.close();
+    }
+
+    /// When a `CoW` refusal falls back to a fresh build, the workspace keeps
+    /// the donor-derived model it already resolved; moving model resolution is
+    /// out of scope, and the recorded capsule stays deterministic.
+    #[tokio::test]
+    async fn a_refused_static_lookup_seed_keeps_the_donor_model() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Unsupported);
+        let options = IndexOptions {
+            root: Some(worktree.clone()),
+            embedding: None,
+            ..IndexOptions::default()
+        };
+        let result = service
+            .index(&models, options)
+            .await
+            .expect("worktree index");
+        assert!(!result.seeded);
+        assert_eq!(
+            manifest_at(&worktree)
+                .embedding()
+                .expect("embedding")
+                .model
+                .reference(),
+            "local/potion-code-16m-v2",
+            "the donor model resolved before the gate is still recorded"
+        );
+        models.close();
+    }
+
+    /// The real probe (no test override) decides admission on the current
+    /// filesystem. The expectation comes from a direct clone call that bypasses
+    /// `CowProbe`'s walk, cache and state machine; a clone *error* is the
+    /// probe's `Unknown` (found in code review): some hosts allow ordinary
+    /// file operations but refuse the clone syscall, and the worktree must
+    /// then build fresh with an inconclusive refusal, not panic. The achieved copy
+    /// mode is checked only for presence: admission follows the one-file
+    /// probe, while the report reflects the whole tree, which can fall back
+    /// for individual files (controlled per-file outcomes are pinned by the
+    /// `CowCopy` unit tests in `workspace::seed`).
+    #[tokio::test]
+    async fn seed_adoption_follows_the_real_copy_on_write_probe() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        service.cow_copy_capability = None;
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        let generations = worktree.join(".zvec-grep/generations");
+        std::fs::create_dir_all(&generations).expect("staging parent");
+        let donor_file = first_regular_file_in(&manifest_at(&main).storage_home())
+            .expect("the donor generation has a file");
+        let oracle_path = generations.join("oracle-clone");
+        let oracle = match crate::workspace::seed::try_clone_file(&donor_file, &oracle_path) {
+            Ok(cloned) => {
+                if cloned {
+                    crate::workspace::seed::CowCapability::Supported
+                } else {
+                    crate::workspace::seed::CowCapability::Unsupported
+                }
+            }
+            // A refused clone syscall is the probe's inconclusive outcome.
+            Err(_) => crate::workspace::seed::CowCapability::Unknown,
+        };
+        let _ = std::fs::remove_file(&oracle_path);
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        let admits = matches!(
+            oracle,
+            crate::workspace::seed::CowCapability::Supported
+                | crate::workspace::seed::CowCapability::NothingToCopy
+        );
+        assert_eq!(
+            result.seeded, admits,
+            "the static-lookup gate follows the real donor/target clone capability"
+        );
+        if result.seeded {
+            assert!(
+                result
+                    .seed
+                    .as_ref()
+                    .expect("seed report")
+                    .copy_on_write
+                    .is_some(),
+                "an adopted seed reports the achieved copy mode"
+            );
+        } else {
+            let refusal = result
+                .seed
+                .as_ref()
+                .and_then(|report| report.refusal.as_deref())
+                .expect("a declined seed reports its refusal");
+            // Assert the refusal wording for the oracle's own class
+            // (CodeRabbit follow-up): a clone error must be reported as
+            // inconclusive, not as an unsupported filesystem, so a probe that
+            // misclassified the error fails here.
+            match oracle {
+                crate::workspace::seed::CowCapability::Unknown => {
+                    assert!(
+                        refusal.contains("could not be confirmed"),
+                        "the inconclusive refusal names the undecidable probe: {refusal}"
+                    );
+                }
+                crate::workspace::seed::CowCapability::Unsupported => {
+                    assert!(
+                        refusal.contains("does not support copy-on-write"),
+                        "the refusal names the unsupported filesystem: {refusal}"
+                    );
+                }
+                other => panic!("an admitting oracle declined the seed: {other:?}"),
+            }
+        }
+        models.close();
+    }
+
+    #[test]
+    fn seed_report_copy_on_write_is_backward_compatible() {
+        let report = SeedReport {
+            donor_root: std::path::PathBuf::from("/repo/main"),
+            donor_commit: None,
+            donor_branch: None,
+            relation: crate::api::index::result::SeedRelation::SameCommit,
+            commits_behind: Some(0),
+            files_matched: 1,
+            files_re_embedded: 0,
+            files_deleted: 0,
+            divergence_permille: 0,
+            copy_on_write: None,
+            refusal: None,
+        };
+        let encoded = serde_json::to_value(&report).expect("encode");
+        let mut without = encoded.clone();
+        without
+            .as_object_mut()
+            .expect("object")
+            .remove("copy_on_write");
+        let old: SeedReport = serde_json::from_value(without).expect("old report decodes");
+        assert_eq!(
+            old.copy_on_write, None,
+            "a pre-#108 report has no copy mode"
+        );
+        let with = SeedReport {
+            copy_on_write: Some(true),
+            ..report
+        };
+        let round_tripped: SeedReport =
+            serde_json::from_value(serde_json::to_value(&with).expect("encode"))
+                .expect("new report decodes");
+        assert_eq!(round_tripped.copy_on_write, Some(true));
+    }
+
+    /// A `Cell` used to capture the copy outcome must not make the index
+    /// future non-`Send`: a regression to holding it across an await fails
+    /// this compile-time assertion.
+    #[test]
+    fn the_index_future_is_send() {
+        fn assert_send<T: Send>(_: T) {}
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        assert_send(service.index(
+            &models,
+            empty_index_options(Path::new("/nonexistent-test-root")),
+        ));
+    }
+
+    /// A follow-up run has nothing to do and the rewritten content is actually
+    /// searchable from the seeded index (not merely counted).
+    async fn assert_target_current_and_searchable(
+        service: &WorkspaceIndexService,
+        models: &ModelRuntimeManager,
+        worktree: &Path,
+    ) {
+        let follow_up = service
+            .index(models, empty_index_options(worktree))
+            .await
+            .expect("follow-up target index");
+        assert_eq!(follow_up.files_added, 0);
+        assert_eq!(follow_up.files_modified, 0);
+        assert_eq!(follow_up.files_deleted, 0);
+        assert_eq!(follow_up.files_failed, 0);
+        let context = crate::pipelines::indexed_search::service::context(
+            service,
+            models,
+            &crate::api::context::ContextOptions {
+                root: Some(worktree.to_path_buf()),
+                routes: vec![crate::api::context::options::ContextRoute {
+                    mode: crate::api::context::options::ContextRouteMode::Fts,
+                    query: "irrigation".into(),
+                }],
+                ..crate::api::context::ContextOptions::default()
+            },
+            None,
+            false,
+        )
+        .await
+        .expect("the seeded index serves the rewritten content");
+        assert!(
+            context
+                .items
+                .iter()
+                .any(|item| item.content.contains("rewritten irrigation note")),
+            "the rewritten file is in the seeded index"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_adoption_and_donor_rebuild_overlap_deterministically() {
+        let directory = tempdir().expect("repository parent");
+        let registry = tempdir().expect("registry parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        for index in 0..20 {
+            std::fs::write(
+                main.join(format!("file{index}.txt")),
+                format!("orchard source {index}"),
+            )
+            .expect("donor source");
+        }
+        let registry_path = registry.path().join("workspaces.json");
+        let mut target_service = WorkspaceIndexService::with_registry_at(registry_path.clone());
+        let donor_service = WorkspaceIndexService::with_registry_at(registry_path);
+        let models = ModelRuntimeManager::new();
+        target_service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        let donor_generation = manifest_at(&main).storage_generation;
+        // The target shares 19 files and rewrites one, so adoption is real
+        // work and the re-embedded count proves the delta.
+        for index in 0..20 {
+            let contents = if index == 0 {
+                "rewritten irrigation note".to_owned()
+            } else {
+                format!("orchard source {index}")
+            };
+            std::fs::write(worktree.join(format!("file{index}.txt")), contents).expect("target");
+        }
+        // Deterministic overlap: adoption parks between selection and the
+        // copy-time re-check, and the rebuild completes inside that window, so
+        // adoption must re-inspect the donor (the published generation differs
+        // from the one selection saw).
+        let gate = Arc::new(AdoptionGate::default());
+        target_service.adoption_gate = Some(Arc::clone(&gate));
+        let target = Box::pin(target_service.index(&models, empty_index_options(&worktree)));
+        let rebuild = Box::pin(async {
+            gate.wait_until_entered().await;
+            // Change donor content only now: selection measured the donor
+            // before this point, so a stale measurement and the fresh one
+            // differ, and the report proves which one adoption used.
+            std::fs::write(main.join("file1.txt"), "donor changed one")
+                .expect("donor change during the rebuild");
+            let result = donor_service
+                .index(&models, {
+                    let mut options = empty_index_options(&main);
+                    options.rebuild = true;
+                    options
+                })
+                .await;
+            gate.release();
+            result
+        });
+        let (target_result, donor_result) =
+            tokio::time::timeout(std::time::Duration::from_secs(120), async {
+                tokio::join!(target, rebuild)
+            })
+            .await
+            .expect("adoption and the donor rebuild must not deadlock");
+        // Disarm the gate: it is a one-shot barrier and a later adoption on
+        // this service must not park forever.
+        target_service.adoption_gate = None;
+        let target = target_result.expect("the target is never blocked by the donor");
+        let donor = donor_result.expect("the donor rebuild completes while adoption is parked");
+        assert_eq!(donor.files_failed, 0, "the donor rebuild is consistent");
+        assert!(
+            target.seeded,
+            "the target adopts across the rebuild instead of falling back"
+        );
+        // The target rewrote file0 and the donor changed file1 mid-rebuild, so
+        // a fresh measurement matches 18 files; the pre-rebuild selection
+        // measured 19. The report proves the re-measurement actually happened.
+        assert_eq!(
+            target.files_added + target.files_modified,
+            2,
+            "the rewritten target file and the donor-changed file are re-embedded"
+        );
+        assert_eq!(
+            target.files_unchanged, 18,
+            "the other 18 files come from the donor generation"
+        );
+        let report = target.seed.as_ref().expect("seed report");
+        assert_eq!(
+            report.files_matched, 18,
+            "the report carries the post-rebuild measurement, not the selection-time one"
+        );
+        assert_eq!(
+            report.divergence_permille, 100,
+            "2 of 20 files re-embed after the donor change"
+        );
+        assert_eq!(
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            main.canonicalize().expect("donor root"),
+            "the report names the rebuilt donor"
+        );
+        // The rebuild published a new generation. The re-inspect is not gated
+        // on the generation (it always re-measures), but this pins that the
+        // rebuild really landed before adoption resumed.
+        assert_ne!(
+            manifest_at(&main).storage_generation,
+            donor_generation,
+            "the rebuild replaced the donor generation"
+        );
+        // The target ends current and serves the rewritten content.
+        assert_target_current_and_searchable(&target_service, &models, &worktree).await;
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn a_donor_rebuilt_between_selection_and_adoption_is_remeasured() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        // The worktree shares one.txt and adds two.txt. Selection measures the
+        // donor before it knows two.txt; the test hook then rebuilds the donor
+        // WITH two.txt, so adoption must re-measure against the new
+        // generation instead of trusting the stale measurement.
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        std::fs::write(worktree.join("two.txt"), "irrigation notes for the orchard")
+            .expect("added");
+        std::fs::write(main.join("two.txt"), "irrigation notes for the orchard")
+            .expect("donor adds");
+        service.donor_mutation_after_selection = Some(DonorMutationAfterSelection::Rebuild);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(
+            result.seeded,
+            "the rebuilt donor is adopted after re-measurement"
+        );
+        let report = result.seed.as_ref().expect("seed report");
+        assert_eq!(
+            report
+                .donor_root
+                .canonicalize()
+                .expect("reported donor root"),
+            main.canonicalize().expect("donor root")
+        );
+        assert_eq!(
+            result.files_added + result.files_modified,
+            0,
+            "the re-measured donor covers the whole target"
+        );
+        assert_eq!(result.files_unchanged, 2);
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn a_donor_updated_in_place_past_the_guard_is_refused_at_adoption() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        // Nine extra files land in the donor's tree; an incremental update
+        // indexes them in place, keeping the storage generation. Selection
+        // measured only one.txt, so adoption must re-measure and refuse
+        // (CodeRabbit review: generation equality cannot vouch for content).
+        for index in 0..9 {
+            std::fs::write(
+                main.join(format!("extra{index}.txt")),
+                format!("extra orchard file {index}"),
+            )
+            .expect("donor growth");
+        }
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        service.donor_mutation_after_selection = Some(DonorMutationAfterSelection::Update);
+        // Force the probe to refuse: the re-measured over-threshold refusal
+        // must still win because it runs before the copy-on-write gate.
+        service.cow_copy_capability = Some(crate::workspace::seed::CowCapability::Unsupported);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index");
+        assert!(
+            !result.seeded,
+            "an in-place donor update past the guard is refused at adoption"
+        );
+        let refusal = result
+            .seed
+            .as_ref()
+            .and_then(|report| report.refusal.as_deref())
+            .expect("the re-measured refusal is reported");
+        assert!(
+            refusal.contains("threshold"),
+            "reason names the guard: {refusal}"
+        );
+        assert_eq!(result.files_added, 1, "the worktree builds fresh instead");
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn a_donor_disabled_between_selection_and_adoption_is_skipped_without_panicking() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let mut service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        // The donor is disabled after selection: its manifest no longer
+        // carries an embedding, so the adoption must skip it — never panic on
+        // the invalidated selection invariant.
+        service.donor_mutation_after_selection = Some(DonorMutationAfterSelection::Disable);
+        let result = service
+            .index(&models, empty_index_options(&worktree))
+            .await
+            .expect("worktree index without a panic");
+        assert!(!result.seeded, "a disabled donor is skipped");
+        assert_eq!(result.files_added, 1, "the worktree pays a full build");
+        models.close();
+    }
+
+    #[tokio::test]
+    async fn an_implicit_build_never_adopts_a_remote_donor_model() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        std::fs::write(main.join("one.txt"), "orchard rows and orchard vines").expect("source");
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        // Rewrite the donor's recorded model to a remote reference: a
+        // no-signal implicit build must not adopt it.
+        let donor = manifest_at(&main);
+        let mut embedding = donor.embedding().expect("embedding").clone();
+        embedding.model.provider = "dashscope".into();
+        embedding.model.name = "text-embedding-v4".into();
+        let mut rewritten = donor.clone();
+        rewritten.workspace.index = IndexState::Enabled(crate::domain::IndexDescriptor::single(
+            embedding,
+            crate::domain::FtsConfig::default(),
+        ));
+        let _writer = crate::workspace::lock::acquire_home_lock_eventually(
+            &donor.path,
+            LockMode::Write,
+            "test.rewrite_model",
+        );
+        super::write_workspace_manifest(&donor.path, &rewritten).expect("rewrite donor model");
+        // The worktree shares the donor's file, so selection offers the
+        // donor's (remote) model — which an implicit build must refuse.
+        std::fs::write(worktree.join("one.txt"), "orchard rows and orchard vines").expect("same");
+        let options = IndexOptions {
+            root: Some(worktree.clone()),
+            implicit: true,
+            ..IndexOptions::default()
+        };
+        let result = service
+            .index(&models, options)
+            .await
+            .expect("implicit worktree index");
+        assert!(!result.seeded, "a remote donor model is never adopted");
+        let reference = manifest_at(&worktree)
+            .embedding()
+            .expect("embedding")
+            .model
+            .reference();
+        assert!(
+            reference.starts_with("local/"),
+            "an implicit build falls back to a local model, not the donor's remote model: {reference}"
+        );
+        models.close();
+    }
+
+    /// The measured break-even behind `SEED_MAX_DIVERGENCE_RATIO` (issue #105):
+    /// compares an adopted build's wall time against a fresh build at
+    /// increasing divergence. Run explicitly with
+    /// `cargo test -p zg-engine --lib --ignored seed_guard_break_even_measurement -- --nocapture`.
+    #[tokio::test]
+    #[ignore = "timing measurement, not a correctness test"]
+    async fn seed_guard_break_even_measurement() {
+        let directory = tempdir().expect("repository parent");
+        let (main, worktree) = git_repo_fixture(directory.path());
+        let files = 120;
+        for index in 0..files {
+            std::fs::write(
+                main.join(format!("file{index}.txt")),
+                format!("measurement corpus contents {index}"),
+            )
+            .expect("source");
+        }
+        let service = WorkspaceIndexService::with_test_registry();
+        let models = ModelRuntimeManager::new();
+        service
+            .index(&models, empty_index_options(&main))
+            .await
+            .expect("donor index");
+        for diverged in [0, 60, 102, 114, 120] {
+            for index in 0..files {
+                let contents = if index < diverged {
+                    format!("diverged corpus contents {index}")
+                } else {
+                    format!("measurement corpus contents {index}")
+                };
+                std::fs::write(worktree.join(format!("file{index}.txt")), contents)
+                    .expect("target file");
+            }
+            // Each measurement starts from a brand-new workspace: seeding is
+            // only attempted for a workspace without an existing index.
+            let _ = std::fs::remove_dir_all(worktree.join(".zvec-grep"));
+            let started = std::time::Instant::now();
+            let seeded = service
+                .index(&models, empty_index_options(&worktree))
+                .await
+                .expect("seeded run");
+            let seed_ms = started.elapsed().as_millis();
+            if diverged * 100 <= 102 * 100 {
+                // Rows at or below the guard (102/120 = 85%) measure adoption;
+                // rows above it measure a refusal plus a fresh build, which
+                // the printed label must not present as an adopted build.
+                assert!(
+                    seeded.seeded,
+                    "in-guard rows must adopt for the timing to measure adoption"
+                );
+            }
+            std::fs::remove_dir_all(worktree.join(".zvec-grep")).expect("reset target");
+            let started = std::time::Instant::now();
+            let fresh = service
+                .index(&models, {
+                    let mut options = empty_index_options(&worktree);
+                    options.rebuild = true;
+                    options
+                })
+                .await
+                .expect("fresh run");
+            let fresh_ms = started.elapsed().as_millis();
+            println!(
+                "divergence {}/{} ({:.0}%): seeded={} seed={}ms fresh={}ms re-embed={}",
+                diverged,
+                files,
+                f64::from(diverged) / f64::from(files) * 100.0,
+                seeded.seeded,
+                seed_ms,
+                fresh_ms,
+                seeded.files_added + seeded.files_modified,
+            );
+            let _ = fresh;
+        }
         models.close();
     }
 }

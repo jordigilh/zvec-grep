@@ -1,0 +1,310 @@
+{
+  "provenance": {
+    "zg_sha256": "321b86b6990386eb40d8eab2e0ac2240058ad5e67a0a50c4f9bdbd30bb9a2656",
+    "zg_source": "built on this host from 0ed2da9 (rust/ pin) via ORT_LIB_LOCATION + ORT_PREFER_DYNAMIC_LINK against the PyPI onnxruntime 1.28.0 wheel",
+    "host": "Linux x86_64",
+    "note": "M4 per the standard: performance never overrides quality"
+  },
+  "results": [
+    {
+      "fixture": "go-workflow-discovery-v1",
+      "model_config": "default",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 16.528,
+      "index_peak_rss_mb": 689.7,
+      "cold_query_seconds": 1.899,
+      "warm_query_seconds_avg": 1.817,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "go-workflow-discovery-v1",
+      "model_config": "model2vec",
+      "model": "local/potion-code-16m-v2",
+      "index_build_seconds": 1.658,
+      "index_peak_rss_mb": 375.1,
+      "cold_query_seconds": 1.036,
+      "warm_query_seconds_avg": 1.036,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "go-workflow-discovery-v1",
+      "model_config": "best-per-language",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 11.158,
+      "index_peak_rss_mb": 689.5,
+      "cold_query_seconds": 1.923,
+      "warm_query_seconds_avg": 1.873,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "java-workflow-discovery-v1",
+      "model_config": "default",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 17.681,
+      "index_peak_rss_mb": 725.1,
+      "cold_query_seconds": 1.861,
+      "warm_query_seconds_avg": 1.88,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "java-workflow-discovery-v1",
+      "model_config": "model2vec",
+      "model": "local/potion-code-16m-v2",
+      "index_build_seconds": 1.675,
+      "index_peak_rss_mb": 375.4,
+      "cold_query_seconds": 1.089,
+      "warm_query_seconds_avg": 1.065,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "java-workflow-discovery-v1",
+      "model_config": "best-per-language",
+      "model": "local/qwen3-embedding-0.6b",
+      "index_build_seconds": 56.58,
+      "index_peak_rss_mb": 2240.9,
+      "cold_query_seconds": 2.17,
+      "warm_query_seconds_avg": 2.149,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "python-workflow-discovery-v1",
+      "model_config": "default",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 11.09,
+      "index_peak_rss_mb": 689.9,
+      "cold_query_seconds": 1.874,
+      "warm_query_seconds_avg": 1.918,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "python-workflow-discovery-v1",
+      "model_config": "model2vec",
+      "model": "local/potion-code-16m-v2",
+      "index_build_seconds": 1.7,
+      "index_peak_rss_mb": 375.6,
+      "cold_query_seconds": 1.078,
+      "warm_query_seconds_avg": 1.031,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "python-workflow-discovery-v1",
+      "model_config": "best-per-language",
+      "model": "local/multilingual-e5-small",
+      "index_build_seconds": 8.594,
+      "index_peak_rss_mb": 1021.0,
+      "cold_query_seconds": 2.595,
+      "warm_query_seconds_avg": 2.622,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "rust-workflow-discovery-v1",
+      "model_config": "default",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 14.441,
+      "index_peak_rss_mb": 690.1,
+      "cold_query_seconds": 1.777,
+      "warm_query_seconds_avg": 1.919,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "rust-workflow-discovery-v1",
+      "model_config": "model2vec",
+      "model": "local/potion-code-16m-v2",
+      "index_build_seconds": 1.675,
+      "index_peak_rss_mb": 375.9,
+      "cold_query_seconds": 1.096,
+      "warm_query_seconds_avg": 1.035,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "rust-workflow-discovery-v1",
+      "model_config": "best-per-language",
+      "model": "local/jina-embeddings-v2-base-code",
+      "index_build_seconds": 12.153,
+      "index_peak_rss_mb": 603.0,
+      "cold_query_seconds": 1.662,
+      "warm_query_seconds_avg": 1.686,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "typescript-workflow-discovery-v1",
+      "model_config": "default",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 11.494,
+      "index_peak_rss_mb": 687.5,
+      "cold_query_seconds": 1.925,
+      "warm_query_seconds_avg": 1.817,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "typescript-workflow-discovery-v1",
+      "model_config": "model2vec",
+      "model": "local/potion-code-16m-v2",
+      "index_build_seconds": 1.608,
+      "index_peak_rss_mb": 376.5,
+      "cold_query_seconds": 1.05,
+      "warm_query_seconds_avg": 1.042,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "typescript-workflow-discovery-v1",
+      "model_config": "best-per-language",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 10.794,
+      "index_peak_rss_mb": 687.7,
+      "cold_query_seconds": 1.895,
+      "warm_query_seconds_avg": 1.886,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "go-inventory-audit-v1",
+      "model_config": "default",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 14.978,
+      "index_peak_rss_mb": 689.5,
+      "cold_query_seconds": 1.887,
+      "warm_query_seconds_avg": 1.834,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "go-inventory-audit-v1",
+      "model_config": "model2vec",
+      "model": "local/potion-code-16m-v2",
+      "index_build_seconds": 1.728,
+      "index_peak_rss_mb": 375.7,
+      "cold_query_seconds": 1.041,
+      "warm_query_seconds_avg": 1.036,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "go-inventory-audit-v1",
+      "model_config": "best-per-language",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 13.206,
+      "index_peak_rss_mb": 689.4,
+      "cold_query_seconds": 1.939,
+      "warm_query_seconds_avg": 1.926,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "java-inventory-audit-v1",
+      "model_config": "default",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 22.893,
+      "index_peak_rss_mb": 752.0,
+      "cold_query_seconds": 2.157,
+      "warm_query_seconds_avg": 1.902,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "java-inventory-audit-v1",
+      "model_config": "model2vec",
+      "model": "local/potion-code-16m-v2",
+      "index_build_seconds": 1.693,
+      "index_peak_rss_mb": 376.0,
+      "cold_query_seconds": 1.056,
+      "warm_query_seconds_avg": 1.068,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "java-inventory-audit-v1",
+      "model_config": "best-per-language",
+      "model": "local/qwen3-embedding-0.6b",
+      "index_build_seconds": 54.128,
+      "index_peak_rss_mb": 2298.5,
+      "cold_query_seconds": 2.268,
+      "warm_query_seconds_avg": 2.234,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "python-inventory-audit-v1",
+      "model_config": "default",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 16.882,
+      "index_peak_rss_mb": 690.4,
+      "cold_query_seconds": 2.267,
+      "warm_query_seconds_avg": 1.967,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "python-inventory-audit-v1",
+      "model_config": "model2vec",
+      "model": "local/potion-code-16m-v2",
+      "index_build_seconds": 1.656,
+      "index_peak_rss_mb": 375.6,
+      "cold_query_seconds": 1.092,
+      "warm_query_seconds_avg": 1.083,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "python-inventory-audit-v1",
+      "model_config": "best-per-language",
+      "model": "local/multilingual-e5-small",
+      "index_build_seconds": 6.946,
+      "index_peak_rss_mb": 1019.3,
+      "cold_query_seconds": 2.725,
+      "warm_query_seconds_avg": 2.797,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "rust-inventory-audit-v1",
+      "model_config": "default",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 17.483,
+      "index_peak_rss_mb": 700.3,
+      "cold_query_seconds": 1.845,
+      "warm_query_seconds_avg": 1.89,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "rust-inventory-audit-v1",
+      "model_config": "model2vec",
+      "model": "local/potion-code-16m-v2",
+      "index_build_seconds": 1.669,
+      "index_peak_rss_mb": 376.0,
+      "cold_query_seconds": 1.032,
+      "warm_query_seconds_avg": 1.082,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "rust-inventory-audit-v1",
+      "model_config": "best-per-language",
+      "model": "local/jina-embeddings-v2-base-code",
+      "index_build_seconds": 9.868,
+      "index_peak_rss_mb": 611.9,
+      "cold_query_seconds": 1.69,
+      "warm_query_seconds_avg": 1.63,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "typescript-inventory-audit-v1",
+      "model_config": "default",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 14.551,
+      "index_peak_rss_mb": 687.7,
+      "cold_query_seconds": 1.985,
+      "warm_query_seconds_avg": 1.863,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "typescript-inventory-audit-v1",
+      "model_config": "model2vec",
+      "model": "local/potion-code-16m-v2",
+      "index_build_seconds": 1.625,
+      "index_peak_rss_mb": 375.3,
+      "cold_query_seconds": 1.037,
+      "warm_query_seconds_avg": 1.051,
+      "warm_query_count": 5
+    },
+    {
+      "fixture": "typescript-inventory-audit-v1",
+      "model_config": "best-per-language",
+      "model": "local/gte-modernbert-base",
+      "index_build_seconds": 14.498,
+      "index_peak_rss_mb": 688.5,
+      "cold_query_seconds": 1.877,
+      "warm_query_seconds_avg": 1.943,
+      "warm_query_count": 5
+    }
+  ]
+}

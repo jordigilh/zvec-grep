@@ -1,0 +1,253 @@
+{
+  "schema_version": 1,
+  "suite_id": "cross-tool-go-inventory-audit",
+  "fixture_id": "go-inventory-audit-v1",
+  "judgment_status": "adjudicated",
+  "description": "Cross-tool query suite (categories a and b) for the Go inventory-audit fixture, mirroring the workflow-discovery intents in the inventory/audit/permissions domain. Judgments are source-authored drafts pending M2 pooling and blind adjudication. Category (c) semantic queries live in the existing truth.json/qrels.json and are not duplicated here.",
+  "queries": [
+    {
+      "id": "mutex-deferred-unlock-methods",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Methods that acquire a state mutex and defer its release before touching the shared map.",
+      "query": "functions that lock a mutex and defer unlocking it",
+      "judgments": [
+        {
+          "unit_id": "internal/inventory/state.go::AssetState.Add",
+          "grade": 3,
+          "rationale": "Acquires s.mu.Lock() and defers s.mu.Unlock() around the shared ids map."
+        },
+        {
+          "unit_id": "internal/inventory/state.go::AssetState.Contains",
+          "grade": 3,
+          "rationale": "Acquires s.mu.RLock() and defers s.mu.RUnlock() around the shared ids map."
+        },
+        {
+          "unit_id": "internal/inventory/state.go::AssetState",
+          "grade": 2,
+          "rationale": "AssetState's own span declares the central fields the pattern guards — mu sync.RWMutex at state.go:11 and the shared ids map at state.go:12 — which is exactly the declaration-level container relation (state.go:10-13). The blind grader's 'never locks it itself' observation is why the grade is 2 and not 3, not why it should drop to 1; R2 keeps declaring containers at 2."
+        }
+      ]
+    },
+    {
+      "id": "context-value-plumbing",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that store or read a typed value in a context.Context.",
+      "query": "functions that put a value into or get a value from a context",
+      "judgments": [
+        {
+          "unit_id": "internal/inventory/state.go::WithAssetState",
+          "grade": 3,
+          "rationale": "Stores the state in the context via context.WithValue."
+        },
+        {
+          "unit_id": "internal/inventory/state.go::AssetStateFromContext",
+          "grade": 3,
+          "rationale": "Reads the state back via ctx.Value with a typed assertion."
+        },
+        {
+          "unit_id": "internal/inventory/state.go::assetStateKey",
+          "grade": 2,
+          "rationale": "Defines the unexported key type used by both accessors."
+        },
+        {
+          "unit_id": "internal/audit/review.go::CheckAccess",
+          "grade": 1,
+          "rationale": "CheckAccess reads the state via inventory.AssetStateFromContext(ctx) (review.go:14), not via a direct ctx.Value/context.WithValue in its own span. The go-workflow precedent grades the equivalent indirect reader SelfCorrectSelection 1 (blind grade on go-workflow-discovery-v1 context-value-plumbing: 'Consumes the context value indirectly via discovery.WorkflowStateFromContext(ctx); not a direct...' = 1). Draft 0 (not judged) was too harsh — the unit does exercise the plumbing through the accessor; blind 2 was too generous — the pattern site is not in its span. Final 1: incidental/indirect exerciser."
+        }
+      ]
+    },
+    {
+      "id": "error-returning-constructors",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions that return a newly constructed error value (errors.New or a composite error struct).",
+      "query": "functions that return a newly created error",
+      "judgments": [
+        {
+          "unit_id": "internal/permissions/enforcer.go::Enforcer.RequirePermission",
+          "grade": 3,
+          "rationale": "Returns &AccessDenied{Permission: name} on enforcement failure."
+        },
+        {
+          "unit_id": "internal/tools/select_asset.go::authorizeAccess",
+          "grade": 3,
+          "rationale": "Returns errors.New for an asset absent from the scan result."
+        },
+        {
+          "unit_id": "internal/tools/select_asset.go::HandleSelectAsset",
+          "grade": 3,
+          "rationale": "Returns errors.New for uncovered audit ledger and unknown asset."
+        }
+      ]
+    },
+    {
+      "id": "ranged-loop-with-skip",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Ranged loops that filter by skipping non-matching elements with continue.",
+      "query": "range loops that skip elements with continue",
+      "judgments": [
+        {
+          "unit_id": "internal/inventory/filters.go::FiltersFromSignal",
+          "grade": 3,
+          "rationale": "Ranged loop over signal tags with a continue-guarded empty-tag check."
+        }
+      ]
+    },
+    {
+      "id": "nil-receiver-guard-methods",
+      "category": "b",
+      "category_label": "structural pattern",
+      "intent": "Functions whose first statement guards a nil pointer before touching state.",
+      "query": "methods that return early when a value is nil",
+      "judgments": [
+        {
+          "unit_id": "internal/inventory/state.go::AssetState.Add",
+          "grade": 3,
+          "rationale": "if s == nil { return } guards the map mutation."
+        },
+        {
+          "unit_id": "internal/inventory/state.go::AssetState.Contains",
+          "grade": 3,
+          "rationale": "if s == nil { return false } guards the map read."
+        },
+        {
+          "unit_id": "internal/permissions/policy.go::PolicySet.Grant",
+          "grade": 3,
+          "rationale": "if p == nil { return } guards the map write."
+        },
+        {
+          "unit_id": "internal/permissions/policy.go::PolicySet.IsGranted",
+          "grade": 3,
+          "rationale": "if p == nil { return false } guards the map read."
+        },
+        {
+          "unit_id": "internal/tools/select_asset.go::isAssetInScanResult",
+          "grade": 2,
+          "rationale": "if result == nil { return false } guards the scan-result read; a nil-parameter guard, not a receiver guard."
+        },
+        {
+          "unit_id": "internal/tools/list_assets.go::RecordScanned",
+          "grade": 1,
+          "rationale": "RecordScanned guards nil state by wrapping the mutation in if state != nil { state.Add(...) } (list_assets.go:23-25). The query intent is 'Functions whose first statement guards a nil pointer before touching state' — a leading early-return guard. This unit checks nil and does touch state through it, so it is not irrelevant (draft 0 too harsh), but the wrapped if-guard is not the pattern's site shape, and it guards a parameter, not a receiver (blind 2 too generous). Final 1: partial/incidental match, consistent with the grade-1 partial matches in this query (AssetStateFromContext, NewAssetRegistry)."
+        }
+      ]
+    },
+    {
+      "id": "exact-state-type-name",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Locate the shared scan-state type by its exact name.",
+      "query": "AssetState",
+      "judgments": [
+        {
+          "unit_id": "internal/inventory/state.go::AssetState",
+          "grade": 3,
+          "rationale": "The type declaration itself."
+        },
+        {
+          "unit_id": "internal/inventory/state.go::NewAssetState",
+          "grade": 2,
+          "rationale": "Constructor returning the type."
+        },
+        {
+          "unit_id": "internal/inventory/state.go::AssetState.Add",
+          "grade": 2,
+          "rationale": "Method on the type; name appears in receiver."
+        },
+        {
+          "unit_id": "internal/inventory/state.go::AssetState.Contains",
+          "grade": 2,
+          "rationale": "Method on the type; name appears in receiver."
+        },
+        {
+          "unit_id": "internal/inventory/state.go::WithAssetState",
+          "grade": 2,
+          "rationale": "Stores the type in a context."
+        },
+        {
+          "unit_id": "internal/inventory/state.go::AssetStateFromContext",
+          "grade": 2,
+          "rationale": "Extracts the type from a context."
+        },
+        {
+          "unit_id": "internal/tools/list_assets.go::ListAssets",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter; qualifier-only reference."
+        },
+        {
+          "unit_id": "internal/tools/list_assets.go::RecordScanned",
+          "grade": 1,
+          "rationale": "Accepts the type as a parameter; qualifier-only reference."
+        },
+        {
+          "unit_id": "internal/audit/review.go::CheckAccess",
+          "grade": 1,
+          "rationale": "Calls AssetStateFromContext; the type name appears only inside the accessor name."
+        }
+      ]
+    },
+    {
+      "id": "regex-access-denied-error",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the fail-closed enforcement error message.",
+      "query": "access denied",
+      "judgments": [
+        {
+          "unit_id": "internal/permissions/enforcer.go::AccessDenied.Error",
+          "grade": 3,
+          "rationale": "Only unit whose source contains the message text."
+        }
+      ]
+    },
+    {
+      "id": "exact-audit-write-permission",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find where the audit-write permission is enforced before appending a ledger entry.",
+      "query": "\"audit:write\"",
+      "judgments": [
+        {
+          "unit_id": "internal/audit/ledger.go::AuditLedger.Record",
+          "grade": 3,
+          "rationale": "Enforces audit:write via RequirePermission before appending; only unit containing the literal."
+        }
+      ]
+    },
+    {
+      "id": "regex-context-key-type",
+      "category": "a",
+      "category_label": "exact-text/regex",
+      "intent": "Find the unexported context key type and its users.",
+      "query": "assetStateKey",
+      "judgments": [
+        {
+          "unit_id": "internal/inventory/state.go::assetStateKey",
+          "grade": 3,
+          "rationale": "The key type declaration."
+        },
+        {
+          "unit_id": "internal/inventory/state.go::WithAssetState",
+          "grade": 3,
+          "rationale": "Uses the key when storing."
+        },
+        {
+          "unit_id": "internal/inventory/state.go::AssetStateFromContext",
+          "grade": 3,
+          "rationale": "Uses the key when reading."
+        }
+      ]
+    }
+  ],
+  "adjudication": {
+    "grader": "blind-1",
+    "threshold_agreement": 83.3,
+    "exact_agreement": 93.8,
+    "quadratic_weighted_kappa": 0.899,
+    "reconciled_disagreements": 5,
+    "reconciliation_file": "blind/reconciliations.json"
+  }
+}

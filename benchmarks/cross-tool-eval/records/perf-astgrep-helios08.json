@@ -1,0 +1,549 @@
+{
+  "provenance": {
+    "ast_grep_sha256": "9abc33cdb0e75c909bead3cefb94deccb1e4d71751392ff5f5bff7d1d09d6861",
+    "host": "Linux x86_64",
+    "note": "stateless: every query is a fresh full-tree scan; no index, no model. Filesystem cache warms after the first query per fixture."
+  },
+  "results": [
+    {
+      "fixture": "go-workflow-discovery-v1",
+      "language": "go",
+      "queries": [
+        {
+          "query_id": "mutex-deferred-unlock-methods",
+          "wall_seconds": 0.0107,
+          "peak_rss_mb": 18.8
+        },
+        {
+          "query_id": "context-value-plumbing",
+          "wall_seconds": 0.0181,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "error-returning-constructors",
+          "wall_seconds": 0.0079,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "ranged-loop-with-skip",
+          "wall_seconds": 0.0115,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "variadic-recorder-signature",
+          "wall_seconds": 0.0114,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "wall_seconds": 0.0113,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-missing-parameter-error",
+          "wall_seconds": 0.0131,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-recommended-source-tag",
+          "wall_seconds": 0.0125,
+          "peak_rss_mb": 18.5
+        },
+        {
+          "query_id": "regex-context-key-type",
+          "wall_seconds": 0.0144,
+          "peak_rss_mb": 19.0
+        }
+      ],
+      "total_query_seconds": 0.111,
+      "avg_query_seconds": 0.0123,
+      "max_rss_mb": 19.0
+    },
+    {
+      "fixture": "java-workflow-discovery-v1",
+      "language": "java",
+      "queries": [
+        {
+          "query_id": "record-value-declarations",
+          "wall_seconds": 0.0064,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "instanceof-ternary-fallback",
+          "wall_seconds": 0.0102,
+          "peak_rss_mb": 18.4
+        },
+        {
+          "query_id": "throw-on-policy-failure",
+          "wall_seconds": 0.0307,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "stream-filter-tolist",
+          "wall_seconds": 0.0073,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "guarded-set-insertion",
+          "wall_seconds": 0.0069,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "wall_seconds": 0.012,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-invalid-parameters-error",
+          "wall_seconds": 0.0132,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-recommended-source-tag",
+          "wall_seconds": 0.0118,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-context-key",
+          "wall_seconds": 0.0071,
+          "peak_rss_mb": 19.0
+        }
+      ],
+      "total_query_seconds": 0.106,
+      "avg_query_seconds": 0.0117,
+      "max_rss_mb": 19.0
+    },
+    {
+      "fixture": "python-workflow-discovery-v1",
+      "language": "python",
+      "queries": [
+        {
+          "query_id": "dict-get-default-lookup",
+          "wall_seconds": 0.0143,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "comprehension-with-condition",
+          "wall_seconds": 0.0152,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "raise-on-validation-failure",
+          "wall_seconds": 0.0136,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "dataclass-decorated-declarations",
+          "wall_seconds": 0.01,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "field-default-factory",
+          "wall_seconds": 0.0062,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "wall_seconds": 0.0084,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-invalid-parameters-error",
+          "wall_seconds": 0.0182,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-recommended-source-tag",
+          "wall_seconds": 0.0111,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-context-key",
+          "wall_seconds": 0.0142,
+          "peak_rss_mb": 19.0
+        }
+      ],
+      "total_query_seconds": 0.111,
+      "avg_query_seconds": 0.0124,
+      "max_rss_mb": 19.0
+    },
+    {
+      "fixture": "rust-workflow-discovery-v1",
+      "language": "rust",
+      "queries": [
+        {
+          "query_id": "guarded-shared-state-mutation",
+          "wall_seconds": 0.0124,
+          "peak_rss_mb": 18.5
+        },
+        {
+          "query_id": "context-state-extraction",
+          "wall_seconds": 0.0096,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "error-returning-constructors",
+          "wall_seconds": 0.0253,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "iterator-filter-collect",
+          "wall_seconds": 0.0265,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "slice-recorder-signature",
+          "wall_seconds": 0.0101,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "wall_seconds": 0.0125,
+          "peak_rss_mb": 18.7
+        },
+        {
+          "query_id": "regex-invalid-parameters-error",
+          "wall_seconds": 0.0099,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-recommended-source-tag",
+          "wall_seconds": 0.01,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-context-key",
+          "wall_seconds": 0.0074,
+          "peak_rss_mb": 19.0
+        }
+      ],
+      "total_query_seconds": 0.124,
+      "avg_query_seconds": 0.0137,
+      "max_rss_mb": 19.0
+    },
+    {
+      "fixture": "typescript-workflow-discovery-v1",
+      "language": "typescript",
+      "queries": [
+        {
+          "query_id": "interface-value-declarations",
+          "wall_seconds": 0.0077,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "instanceof-ternary-fallback",
+          "wall_seconds": 0.0091,
+          "peak_rss_mb": 18.7
+        },
+        {
+          "query_id": "throw-on-policy-failure",
+          "wall_seconds": 0.0158,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "array-filter-pipeline",
+          "wall_seconds": 0.0138,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "guarded-set-insertion",
+          "wall_seconds": 0.009,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "wall_seconds": 0.016,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-invalid-parameters-error",
+          "wall_seconds": 0.0143,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-recommended-source-tag",
+          "wall_seconds": 0.0113,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-context-key",
+          "wall_seconds": 0.0134,
+          "peak_rss_mb": 19.0
+        }
+      ],
+      "total_query_seconds": 0.11,
+      "avg_query_seconds": 0.0123,
+      "max_rss_mb": 19.0
+    },
+    {
+      "fixture": "go-inventory-audit-v1",
+      "language": "go",
+      "queries": [
+        {
+          "query_id": "mutex-deferred-unlock-methods",
+          "wall_seconds": 0.0108,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "context-value-plumbing",
+          "wall_seconds": 0.0201,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "error-returning-constructors",
+          "wall_seconds": 0.0323,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "ranged-loop-with-skip",
+          "wall_seconds": 0.0228,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "nil-receiver-guard-methods",
+          "wall_seconds": 0.0223,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "wall_seconds": 0.0127,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-access-denied-error",
+          "wall_seconds": 0.0092,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-audit-write-permission",
+          "wall_seconds": 0.0067,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-context-key-type",
+          "wall_seconds": 0.0104,
+          "peak_rss_mb": 19.0
+        }
+      ],
+      "total_query_seconds": 0.147,
+      "avg_query_seconds": 0.0164,
+      "max_rss_mb": 19.0
+    },
+    {
+      "fixture": "java-inventory-audit-v1",
+      "language": "java",
+      "queries": [
+        {
+          "query_id": "guarded-set-insertion",
+          "wall_seconds": 0.0073,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "state-from-context",
+          "wall_seconds": 0.0092,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "throw-on-enforcement",
+          "wall_seconds": 0.0453,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "stream-filter-skip",
+          "wall_seconds": 0.0242,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "null-guard-early-returns",
+          "wall_seconds": 0.007,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "wall_seconds": 0.0107,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-access-denied-error",
+          "wall_seconds": 0.0141,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-audit-write-permission",
+          "wall_seconds": 0.0116,
+          "peak_rss_mb": 18.8
+        },
+        {
+          "query_id": "regex-context-key",
+          "wall_seconds": 0.0157,
+          "peak_rss_mb": 18.9
+        }
+      ],
+      "total_query_seconds": 0.145,
+      "avg_query_seconds": 0.0161,
+      "max_rss_mb": 19.0
+    },
+    {
+      "fixture": "python-inventory-audit-v1",
+      "language": "python",
+      "queries": [
+        {
+          "query_id": "dataclass-state-declarations",
+          "wall_seconds": 0.0161,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "dict-get-default-lookup",
+          "wall_seconds": 0.0216,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "raise-on-enforcement-failure",
+          "wall_seconds": 0.014,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "comprehension-with-condition",
+          "wall_seconds": 0.0156,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "none-guard-early-returns",
+          "wall_seconds": 0.0157,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "wall_seconds": 0.0095,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-access-denied-error",
+          "wall_seconds": 0.0079,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-audit-write-permission",
+          "wall_seconds": 0.0106,
+          "peak_rss_mb": 18.4
+        },
+        {
+          "query_id": "regex-context-key",
+          "wall_seconds": 0.0189,
+          "peak_rss_mb": 19.0
+        }
+      ],
+      "total_query_seconds": 0.13,
+      "avg_query_seconds": 0.0144,
+      "max_rss_mb": 19.0
+    },
+    {
+      "fixture": "rust-inventory-audit-v1",
+      "language": "rust",
+      "queries": [
+        {
+          "query_id": "guarded-shared-state-mutation",
+          "wall_seconds": 0.0133,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "context-state-extraction",
+          "wall_seconds": 0.0114,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "error-returning-constructors",
+          "wall_seconds": 0.0212,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "iterator-filter-collect",
+          "wall_seconds": 0.0279,
+          "peak_rss_mb": 19.1
+        },
+        {
+          "query_id": "guard-early-returns",
+          "wall_seconds": 0.0122,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "wall_seconds": 0.0107,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-permission-missing-error",
+          "wall_seconds": 0.0111,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-audit-write-permission",
+          "wall_seconds": 0.0091,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-context-key",
+          "wall_seconds": 0.011,
+          "peak_rss_mb": 19.0
+        }
+      ],
+      "total_query_seconds": 0.128,
+      "avg_query_seconds": 0.0142,
+      "max_rss_mb": 19.1
+    },
+    {
+      "fixture": "typescript-inventory-audit-v1",
+      "language": "typescript",
+      "queries": [
+        {
+          "query_id": "guarded-set-insertion",
+          "wall_seconds": 0.0075,
+          "peak_rss_mb": 19.1
+        },
+        {
+          "query_id": "context-map-plumbing",
+          "wall_seconds": 0.0227,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "throw-on-policy-failure",
+          "wall_seconds": 0.0272,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "array-filter-pipeline",
+          "wall_seconds": 0.0081,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "undefined-guard-early-exit",
+          "wall_seconds": 0.0512,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "exact-state-type-name",
+          "wall_seconds": 0.0141,
+          "peak_rss_mb": 18.5
+        },
+        {
+          "query_id": "regex-access-denied-error",
+          "wall_seconds": 0.0177,
+          "peak_rss_mb": 18.7
+        },
+        {
+          "query_id": "exact-audit-write-permission",
+          "wall_seconds": 0.0136,
+          "peak_rss_mb": 19.0
+        },
+        {
+          "query_id": "regex-context-key",
+          "wall_seconds": 0.0157,
+          "peak_rss_mb": 19.0
+        }
+      ],
+      "total_query_seconds": 0.178,
+      "avg_query_seconds": 0.0198,
+      "max_rss_mb": 19.1
+    }
+  ]
+}

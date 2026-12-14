@@ -1,0 +1,245 @@
+{
+  "registry": "ghcr.io/jordigilh/zvec-eval",
+  "artifacts": {
+    "go-workflow-discovery-v1-default": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-go-workflow-discovery-v1-default",
+      "tag": "d38bcea-21c691de093c",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "21c691de093c18ce74cdc0361db29c6740e11ba39093e83dd4e7a7e27eeb9113"
+    },
+    "go-workflow-discovery-v1-model2vec": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-go-workflow-discovery-v1-model2vec",
+      "tag": "d38bcea-0286785c142c",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "0286785c142cb3561d4fdfa9293d9869ef3760e514a5e607b4b89281cdce6a95"
+    },
+    "go-workflow-discovery-v1-best-per-language": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-go-workflow-discovery-v1-best-per-language",
+      "tag": "d38bcea-6e2ce907ea39",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "6e2ce907ea390e4767cab34f1974797cd33d1bf3ed9f0b10d4668c60e6b550e7"
+    },
+    "java-workflow-discovery-v1-default": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-java-workflow-discovery-v1-default",
+      "tag": "d38bcea-b9032eddf2ed",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "b9032eddf2ed63255bb96a42d19c555d8cfeb852d5852d5d2221b12895b9b192"
+    },
+    "java-workflow-discovery-v1-model2vec": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-java-workflow-discovery-v1-model2vec",
+      "tag": "d38bcea-b09e15c4d80e",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "b09e15c4d80e14f09293c4a9281724d5d0be302027288ef5ccd5377c9eb9e335"
+    },
+    "java-workflow-discovery-v1-best-per-language": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-java-workflow-discovery-v1-best-per-language",
+      "tag": "d38bcea-1d67d37abc47",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "1d67d37abc4781bed67ca166d8c78c831da0a009195fb92c48e79f71db493e85"
+    },
+    "python-workflow-discovery-v1-default": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-python-workflow-discovery-v1-default",
+      "tag": "d38bcea-70be8a87d7b4",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "70be8a87d7b4ee425ab081598761bc948c06dcaae4fd8044f2ff96a4c7178f08"
+    },
+    "python-workflow-discovery-v1-model2vec": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-python-workflow-discovery-v1-model2vec",
+      "tag": "d38bcea-ad3dc6a18288",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "ad3dc6a18288130bc9263057fbde4cad6f50d03e2bf0b771a51a92e9e6f29136"
+    },
+    "python-workflow-discovery-v1-best-per-language": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-python-workflow-discovery-v1-best-per-language",
+      "tag": "d38bcea-c66d61a9bc9f",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "c66d61a9bc9fcf9883bc6354381235b02fab9f8341d1ffb99d53bc0531da3606"
+    },
+    "rust-workflow-discovery-v1-default": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-rust-workflow-discovery-v1-default",
+      "tag": "d38bcea-701ba4c5a83c",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "701ba4c5a83c405e80a59160c0c6f789c06d32d072e93144e7c03087c2ff6b86"
+    },
+    "rust-workflow-discovery-v1-model2vec": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-rust-workflow-discovery-v1-model2vec",
+      "tag": "d38bcea-26951973a7eb",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "26951973a7ebfb55597768154b7d8345767986a0fca513cd86a0f82f2cd6ff43"
+    },
+    "rust-workflow-discovery-v1-best-per-language": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-rust-workflow-discovery-v1-best-per-language",
+      "tag": "d38bcea-492c18555ca2",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "492c18555ca2f65c5460128990f860f53517396e744c3e4c29273b3c9b922a2a"
+    },
+    "typescript-workflow-discovery-v1-default": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-typescript-workflow-discovery-v1-default",
+      "tag": "d38bcea-5652c0fac6fe",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "5652c0fac6fe8f874deabe9b0e1443bcf31c1fdfa041ad0a69610c54c4a89059"
+    },
+    "typescript-workflow-discovery-v1-model2vec": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-typescript-workflow-discovery-v1-model2vec",
+      "tag": "d38bcea-1d976f65a9f1",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "1d976f65a9f18dc2021a6592179aa59dea9632628b183169ef71ea40a1111cd5"
+    },
+    "typescript-workflow-discovery-v1-best-per-language": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-typescript-workflow-discovery-v1-best-per-language",
+      "tag": "d38bcea-227d20ec9ae8",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "227d20ec9ae8df7305784a9f757195ebc76a2d78da5f4f0b3cff1d3f385ff7be"
+    },
+    "go-inventory-audit-v1-default": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-go-inventory-audit-v1-default",
+      "tag": "d38bcea-291c4f45dc7e",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "291c4f45dc7eed517dc1eed1ce38dee871c95f3fcc1babf95b4083ee6f4891be"
+    },
+    "go-inventory-audit-v1-model2vec": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-go-inventory-audit-v1-model2vec",
+      "tag": "d38bcea-e8c992478ee2",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "e8c992478ee2590fa9a9ccd2ae8f429c8c0ad6a74dbc463b8da0275c26c282da"
+    },
+    "go-inventory-audit-v1-best-per-language": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-go-inventory-audit-v1-best-per-language",
+      "tag": "d38bcea-acd4ba30c647",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "acd4ba30c6470304de2a094fdc049295f30caa1229cbaa938d3b1eebaa883eb5"
+    },
+    "java-inventory-audit-v1-default": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-java-inventory-audit-v1-default",
+      "tag": "d38bcea-42afe59f16bc",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "42afe59f16bcb7cce11c9b354b7106f0ca59bf9597df9454c48466e0b52a18c2"
+    },
+    "java-inventory-audit-v1-model2vec": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-java-inventory-audit-v1-model2vec",
+      "tag": "d38bcea-0dd7b9450226",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "0dd7b94502264e187012669018b6ee47346b1a39f8fa0ec6d2ff405fbb4cf427"
+    },
+    "java-inventory-audit-v1-best-per-language": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-java-inventory-audit-v1-best-per-language",
+      "tag": "d38bcea-bec5ffb61f70",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "bec5ffb61f70d57e0c47b5c26ec509520a3a28b1ec7d72f1d69f38411f1eadfe"
+    },
+    "python-inventory-audit-v1-default": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-python-inventory-audit-v1-default",
+      "tag": "d38bcea-e7f8393a2192",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "e7f8393a21920cad95324975c1cf4f757b39dcbac8d06df2f03374985ce1cce2"
+    },
+    "python-inventory-audit-v1-model2vec": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-python-inventory-audit-v1-model2vec",
+      "tag": "d38bcea-408d89ef2212",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "408d89ef221206f05293fd3cfc145cdf65438e5aeffefabee8ba68a41fa0607a"
+    },
+    "python-inventory-audit-v1-best-per-language": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-python-inventory-audit-v1-best-per-language",
+      "tag": "d38bcea-5971ecb4cf31",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "5971ecb4cf31819cc609c7a24065556be72dad3d21553b8b97f8468b15ed875d"
+    },
+    "rust-inventory-audit-v1-default": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-rust-inventory-audit-v1-default",
+      "tag": "d38bcea-968fabef68e3",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "968fabef68e3c1c44ba1405437ec5a73cca0750da1629a62461c3d1f99cba65b"
+    },
+    "rust-inventory-audit-v1-model2vec": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-rust-inventory-audit-v1-model2vec",
+      "tag": "d38bcea-433dda5fdcbd",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "433dda5fdcbdbca4fb87e77b38067df97433b78b4282cabe2676ea2cfeee3db9"
+    },
+    "rust-inventory-audit-v1-best-per-language": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-rust-inventory-audit-v1-best-per-language",
+      "tag": "d38bcea-c9b6e08faafc",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "c9b6e08faafcfdb927515f4c01f542406df2985f7ea9b399e92e114c3bd1f2c7"
+    },
+    "typescript-inventory-audit-v1-default": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-typescript-inventory-audit-v1-default",
+      "tag": "d38bcea-32908faefa55",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "32908faefa555784ac508b1022000e5b1832f4c0a2e343016f58485c432dbff9"
+    },
+    "typescript-inventory-audit-v1-model2vec": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-typescript-inventory-audit-v1-model2vec",
+      "tag": "d38bcea-fbbcad82034c",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "fbbcad82034c47aee87d453e2a9740a6dd7bda25d935a725650d8bd209ada286"
+    },
+    "typescript-inventory-audit-v1-best-per-language": {
+      "repo": "ghcr.io/jordigilh/zvec-eval-typescript-inventory-audit-v1-best-per-language",
+      "tag": "d38bcea-2c08a4dba202",
+      "zg_commit": "d38bcea",
+      "pin_mode": "binary-sha",
+      "binary_sha256": "1758ce05ac2b801e6f5a9b794050bdba961bc68dc7cbb1a9cc27624413f0a104",
+      "index_sha256": "2c08a4dba202f62128dcc2fa141f783c03dda54438697a7279845ac82031bea0"
+    }
+  }
+}

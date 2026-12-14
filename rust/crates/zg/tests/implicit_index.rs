@@ -40,7 +40,15 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zg"));
+        self.command_with_executable(env!("CARGO_BIN_EXE_zg"), args)
+    }
+
+    fn command_with_executable(
+        &self,
+        executable: impl AsRef<std::ffi::OsStr>,
+        args: &[&str],
+    ) -> Command {
+        let mut command = Command::new(executable);
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("ZVEC_GREP_") {
                 command.env_remove(key);
@@ -457,18 +465,94 @@ async fn indexed_cli_queries_do_not_wait_for_incremental_writer() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn metal_startup_reexec_depends_on_the_query_and_environment() {
+    fn image_loads(output: &Output) -> usize {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter(|line| line.ends_with("/libzvec_c_api.dylib"))
+            .count()
+    }
+
+    // The separate executable-path pinning step can re-exec a symlinked Cargo target.
+    let executable = fs::canonicalize(env!("CARGO_BIN_EXE_zg")).expect("physical executable");
+    let fixture = Fixture::new();
+    let command = |args: &[&str]| {
+        let mut command = fixture.command_with_executable(&executable, args);
+        command
+            .args(["--mode", "direct"])
+            .env_remove("GGML_METAL_NO_RESIDENCY")
+            .env("DYLD_PRINT_LIBRARIES", "1");
+        command
+    };
+    // This fork builds a missing index implicitly for every non-rg query, so any
+    // non-rg query can still start Metal and must keep the re-exec. A policy-
+    // disabled workspace keeps every probe short of model preparation: each
+    // query fails fast with a missing-index error and never builds, so all
+    // probes share one fixture and the default test run downloads no model.
+    let root = fs::canonicalize(fixture.root.path()).expect("canonical workspace");
+    let manifest = fixture.root.path().join(".zvec-grep");
+    fs::create_dir(&manifest).expect("workspace metadata directory");
+    fs::write(
+        manifest.join("manifest.json"),
+        serde_json::to_vec(&json!({
+            "name": "disabled-workspace",
+            "path": manifest,
+            "root": root,
+            "indexPolicy": "disabled",
+            "indexVersion": null,
+            "createdTime": 0,
+            "updatedTime": 0
+        }))
+        .expect("disabled metadata"),
+    )
+    .expect("save disabled workspace");
+    let query = |args: &[&str], setting: Option<(&str, &str)>| {
+        let mut command = command(args);
+        if let Some((key, value)) = setting {
+            command.env(key, value);
+        }
+        let output = command.output().expect("run direct query");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("index storage is missing"),
+            "{args:?}: {stderr}"
+        );
+        image_loads(&output)
+    };
+    let status = success(command(&["--status"]).output().expect("run direct status"));
+    assert_eq!(image_loads(&status), 1);
+    assert_eq!(query(&["--fts", "needle"], None), 2);
+    assert_eq!(query(&["--hybrid", "needle"], None), 2);
+    let vector = ["--vector", "needle"];
+    assert_eq!(query(&vector, None), 2);
+    assert_eq!(query(&vector, Some(("GGML_METAL_NO_RESIDENCY", "0"))), 1);
+    assert_eq!(
+        query(&vector, Some(("ZVEC_GREP_METAL_KEEP_RESIDENCY", "1"))),
+        1
+    );
+    // Managed rg never inspects or builds an index, so it skips the re-exec.
+    let rg = command(&["--rg", "needle"])
+        .output()
+        .expect("run managed rg");
+    assert_eq!(image_loads(&rg), 1);
+}
+
+#[test]
 fn missing_index_uses_default_local_model_without_polluting_query_stdout() {
     let fixture = Fixture::new();
     // Empty workspaces and FTS-only queries never download or execute a model.
     let output = fixture.success(&["--mode", "direct", "--fts", "needle", "--no-color"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("No index found; creating one with local/potion-code-16m-v2."),
+        stderr.contains(
+            "No index found; creating one with the built-in local model for this repository."
+        ),
         "{stderr}"
     );
     assert!(stderr.contains("Index complete"), "{stderr}");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "No matches.\n");
-    fixture.assert_model("direct", "local/potion-code-16m-v2");
+    fixture.assert_model("direct", "local/gte-modernbert-base");
 }
 
 #[test]
@@ -494,11 +578,13 @@ fn configured_local_models_follow_environment_then_global_default_precedence() {
             Some("  "),
             "local/potion-retrieval-32m",
         ),
-        ("qwen/text-embedding-v4", None, "local/potion-code-16m-v2"),
+        ("qwen/text-embedding-v4", None, "local/gte-modernbert-base"),
         (
+            // A remote environment value must not hide the local configured
+            // default: the index stays local.
             "local/potion-retrieval-32m",
             Some("qwen/text-embedding-v4"),
-            "local/potion-code-16m-v2",
+            "local/potion-retrieval-32m",
         ),
     ] {
         let fixture = Fixture::new();
@@ -510,7 +596,10 @@ fn configured_local_models_follow_environment_then_global_default_precedence() {
         let output = success(command.output().expect("configured query"));
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains(&format!("No index found; creating one with {expected}.")),
+            stderr.contains(&format!("No index found; creating one with {expected}."))
+                || stderr.contains(
+                    "No index found; creating one with the built-in local model for this repository."
+                ),
             "{stderr}"
         );
         fixture.assert_model("direct", expected);
@@ -520,9 +609,9 @@ fn configured_local_models_follow_environment_then_global_default_precedence() {
 #[test]
 fn auto_and_server_build_at_the_query_root_not_the_daemon_working_directory() {
     for (mode, server, expected) in [
-        ("auto", false, "local/potion-code-16m-v2"),
+        ("auto", false, "local/gte-modernbert-base"),
         ("server", true, "local/potion-retrieval-32m"),
-        ("auto", true, "local/potion-code-16m-v2"),
+        ("auto", true, "local/gte-modernbert-base"),
     ] {
         let mut fixture = Fixture::new();
         if server {
@@ -538,7 +627,10 @@ fn auto_and_server_build_at_the_query_root_not_the_daemon_working_directory() {
         let output = success(command.output().expect("query"));
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains(&format!("No index found; creating one with {expected}.")),
+            stderr.contains(&format!("No index found; creating one with {expected}."))
+                || stderr.contains(
+                    "No index found; creating one with the built-in local model for this repository."
+                ),
             "{stderr}"
         );
         assert!(stderr.contains("Index complete"), "{stderr}");
@@ -704,13 +796,13 @@ fn implicit_build_preserves_local_overrides_without_persisting_remote_credential
                 .output()
                 .expect("query with runtime overrides"),
         );
-        fixture.assert_model(mode, "local/potion-code-16m-v2");
+        fixture.assert_model(mode, "local/gte-modernbert-base");
         let manifest: serde_json::Value = serde_json::from_slice(
             &fs::read(fixture.root.path().join(".zvec-grep/manifest.json")).expect("manifest"),
         )
         .expect("manifest JSON");
         // These persisted runtime settings are shared with the Node client.
-        let runtime = &manifest["embeddingRuntimes"]["local/potion-code-16m-v2"];
+        let runtime = &manifest["embeddingRuntimes"]["local/gte-modernbert-base"];
         assert_eq!(runtime["device"], "cpu");
         assert_eq!(runtime["cacheDir"], json!(cache));
         assert!(runtime.get("apiKey").is_none());

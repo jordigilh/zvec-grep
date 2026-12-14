@@ -1,0 +1,348 @@
+{
+  "schema": "quality-lanes-baselines-multilanguage-v1",
+  "policy": "Per language and per metric the measured value must be >= the pinned floor. Improvements pass and are printed; re-pin them in a reviewed change. No cross-language average.",
+  "provenance": {
+    "measured_on": "macOS 27 arm64 (CLT SDK MacOSX27.2, no Xcode.app)",
+    "binary_sha256": "57568fb9e44b6d65facb279e63e33957e2ddc9d3aba7bf1379006e8e617db840",
+    "commit": "53cd9eb75848a1e5c9dfb04b8b43a5132a777c7a",
+    "branch": "feat/native-macos-distribution",
+    "fixture_source": "jordigilh/engram 9032f43 (rust/typescript), 7752ae9 (python), ca6231c (java)",
+    "model": "auto (local model chosen from the repository dominant source language)",
+    "device": "cpu",
+    "result_limit": 10,
+    "binary_identities": [
+      {
+        "label": "macos-native-release-5eb89ad",
+        "binary_sha256": "57568fb9e44b6d65facb279e63e33957e2ddc9d3aba7bf1379006e8e617db840",
+        "commit": "5eb89ade237cdc6a79e8c729d446c0f39ac5a9f8",
+        "model": "auto",
+        "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47363647372",
+        "binary_sha256": "6ead8311ac9706910170982b6005f4b7379bc8ec104e03932debe6dbf8166104",
+        "commit": "c4a35fa909df89b95143b0d437bfe76b96443b29",
+        "model": "auto",
+        "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47440529328",
+        "binary_sha256": "834acb71270c24b3eb85e01ace5e798b90a4131d048ab7b92a5b17ca24c59927",
+        "commit": "be36bcfd2cd78fa80223a24bdad952e7c9139cca",
+        "model": "auto",
+        "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47467789353",
+        "binary_sha256": "8c2834cec1328a4086e76af788a6b3d8406ee185c6d1466ff2989867f91b89ca",
+        "commit": "9ff8a1f35b8270644b5475ecf563e29b53f58a4f",
+        "model": "auto",
+        "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47582620095-pr124",
+        "binary_sha256": "33b6a7b4b3bd5c20f2ac9381c719533a3d76765f41cd6e9d7c69da03376cde71",
+        "commit": "0c96b4b2cd222fb4efe1346111c9f8006fd8cee3",
+        "model": "auto",
+        "device": "cpu"
+      },
+      {
+        "label": "ubuntu-24.04-ci-47887130978-pr131",
+        "binary_sha256": "0477898d9d32670f12828a84499139f54fa4bb51ff186df2697df1ccfb2ff581",
+        "commit": "5ae4c30cf22137c37eba0dd511a7aa5bbd5bfe1a",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #131 (Java syntax codegraph): every fixture measured at or above its pinned floor (within the documented epsilon), so no floor changed. The codegraph-only changes in the PR do not touch the retrieval ranking path."
+      },
+      {
+        "label": "ubuntu-24.04-ci-47930737126-pr131",
+        "binary_sha256": "d4030c7621eff54f67894c07fd2b06205e52ffa1c7d5acef10552f7e386a567d",
+        "commit": "6684472c003c16aaae8cb33bd9e14d02cb7a6325",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #131 after the round-3 late-bound hardening commits (same codegraph-only scope, retrieval path untouched); the identity gate skipped the floor comparison pending this pin. No floor changed."
+      },
+      {
+        "label": "ubuntu-24.04-ci-47944670146-pr131",
+        "binary_sha256": "4d078efddbd6e27603abbcd9250bfa02d358db12d5395c0bccd5e114a82610a3",
+        "commit": "970cea39607c68449fc37fcc5752e949afa1353d",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #131 after the round-4 captured-local field-alias fix (same codegraph-only scope, retrieval path untouched); the identity gate skipped the floor comparison pending this pin. No floor changed."
+      }
+    ],
+    "identity_note": "Issue #127: the floors above are only evidence for runs from a binary whose sha256 is listed in binary_identities. The gate fails with BUILD IDENTITY MISMATCH (exit 3) for any other artifact and skips the metric comparison, so the 2e-3 nDCG tolerance can never absorb an artifact swap. Add a new identity only in a reviewed re-baseline change that also re-measures any drifted floor.",
+    "re_pin_note": "Re-pinned 2026-11-24 from the native macOS release binary for issue #75. The previous floors (binary eca0565e..., commit 8a2cd36) are unreproducible: rebuilding that exact commit with the CLT toolchain and the ort-crate static ONNX Runtime yields different, deterministic metrics. ONNX Runtime build/linkage drifts embeddings across builds at the same magnitude as the previously documented cross-platform drift (rust-inventory-audit-v1 floor exception, PR #67 java exception). Native-vs-container parity probe: 2 of 8 fixture queries reorder, including one #1 flip."
+  },
+  "provenance_checks": {
+    "ubuntu_24_04_ci": {
+      "note": "Pre-relabel floor was identical to the macOS measurement on all four lanes (2 repeats, 0 unmatched).",
+      "result": "identical"
+    },
+    "repeats": "2 per lane, frozen index, identical normalized unit rankings",
+    "ubuntu_24_04_ci_rebaseline": {
+      "run": "47363647372",
+      "binary_sha256": "6ead8311ac9706910170982b6005f4b7379bc8ec104e03932debe6dbf8166104",
+      "commit": "c4a35fa909df89b95143b0d437bfe76b96443b29",
+      "note": "Build-identity re-pin run (issue #127): the ubuntu-24.04 CI binary was added to provenance.binary_identities from this run. Every fixture measures at or above its pinned floor; python/rust/java workflow-discovery measure above (printed as improvements, re-pin optional in a reviewed change). Per-fixture resolved_model pins were recorded from this run.",
+      "go-workflow-discovery-v1": {
+        "ndcg@10": 0.6461172177559741,
+        "mrr@10": 0.84375,
+        "recall@10": 0.7229166666666667,
+        "precision@10": 0.275
+      },
+      "java-inventory-audit-v1": {
+        "ndcg@10": 0.377189237834177,
+        "mrr@10": 0.4583333333333333,
+        "recall@10": 0.5708333333333333,
+        "precision@10": 0.21250000000000002
+      },
+      "java-workflow-discovery-v1": {
+        "ndcg@10": 0.5402721631882025,
+        "mrr@10": 0.65625,
+        "recall@10": 0.7401785714285714,
+        "precision@10": 0.2875
+      },
+      "python-inventory-audit-v1": {
+        "ndcg@10": 0.4291732713553583,
+        "mrr@10": 0.4791666666666667,
+        "recall@10": 0.5958333333333333,
+        "precision@10": 0.225
+      },
+      "python-workflow-discovery-v1": {
+        "ndcg@10": 0.7610554084575266,
+        "mrr@10": 0.90625,
+        "recall@10": 0.7851190476190476,
+        "precision@10": 0.325
+      },
+      "rust-inventory-audit-v1": {
+        "ndcg@10": 0.5019106704367707,
+        "mrr@10": 0.6458333333333334,
+        "recall@10": 0.6645833333333333,
+        "precision@10": 0.25
+      },
+      "rust-workflow-discovery-v1": {
+        "ndcg@10": 0.7307376976590998,
+        "mrr@10": 0.80625,
+        "recall@10": 0.8186011904761905,
+        "precision@10": 0.35
+      },
+      "typescript-inventory-audit-v1": {
+        "ndcg@10": 0.36839953570922057,
+        "mrr@10": 0.5,
+        "recall@10": 0.5854166666666667,
+        "precision@10": 0.225
+      },
+      "typescript-workflow-discovery-v1": {
+        "ndcg@10": 0.6689470327527128,
+        "mrr@10": 0.84375,
+        "recall@10": 0.7516369047619047,
+        "precision@10": 0.3
+      }
+    },
+    "ubuntu_24_04_multilanguage": {
+      "status": "historical",
+      "run": "45060504745",
+      "job": "137402440022",
+      "binary_sha256": "07d02ece8c490a9c38f30eac61a4ed6b96a2e6423be158468adea45b118e5c4a",
+      "note": "HISTORICAL (issue #127 item 4): this block records the PR #67 reviewed-head run on ubuntu-24.04 and its comparison against the PRE-#75-re-pin macOS floors (binary eca0565e..., Java nDCG 0.5348). The +5.4e-3 Java / +4.3e-3 Rust / +8.8e-4 python nDCG differences below were measured against those floors, NOT against the current pin: the #75 re-pin (binary 57568fb9..., commit 5eb89ade) re-measured Java nDCG at 0.4663, so this run no longer corroborates the current floors and is retained only as cross-platform drift evidence. It also predates the build-identity gate, so its binary is not in binary_identities.",
+      "java": {
+        "fixture_snapshot_sha256": "77ac5f8c10eeebeb3097158a166eeb729ddee0d6e5d8e880b59c151363f52c38",
+        "ndcg@10": 0.5402721631882025,
+        "mrr@10": 0.65625,
+        "recall@10": 0.7401785714285714,
+        "precision@10": 0.2875
+      },
+      "ndcg@10_by_lane": {
+        "go": 0.6461172177559741,
+        "python": 0.7604684857140058,
+        "rust": 0.7266872944148519,
+        "typescript": 0.6689470327527128,
+        "java": 0.5402721631882025
+      },
+      "floor_exception": {
+        "criterion": "issue #58 asks that the Java floor be derived from an ubuntu-24.04 run",
+        "decision": "kept the lower macOS measurement as the floor",
+        "reason": "ubuntu-24.04 measures Java nDCG 5.4e-3 higher. Pinning the higher value would fail this same checker on macOS, which is also a supported development platform; the macOS value passes on both. The Ubuntu run is recorded above and passes the floor.",
+        "approved_by": "maintainer jordigilh on PR #67"
+      }
+    }
+  },
+  "fixtures": {
+    "go-workflow-discovery-v1": {
+      "role": "tuning",
+      "resolved_model": "local/gte-modernbert-base",
+      "retrieval": {
+        "ndcg@10": 0.6461172177559741,
+        "mrr@10": 0.84375,
+        "recall@10": 0.7229166666666667,
+        "precision@10": 0.275
+      },
+      "fixture_snapshot_sha256": "94183663d9e5f81b753dde7c460428c2414c46867b936b5cc42f9827dab0827f",
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q4",
+      "model_artifacts_sha256": "dc1987ef464a7833b539b99d4973e526d05d8c5463c58127e578ab1051a83304"
+    },
+    "python-workflow-discovery-v1": {
+      "role": "tuning",
+      "resolved_model": "local/multilingual-e5-small",
+      "retrieval": {
+        "ndcg@10": 0.628224020921027,
+        "mrr@10": 0.6875,
+        "recall@10": 0.7672619047619047,
+        "precision@10": 0.3125
+      },
+      "fixture_snapshot_sha256": "0b77b06131e0a0e8ffbafa258c54e8900b7c32c2ea6f156ea75e8c6a181e076b",
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q8",
+      "model_artifacts_sha256": "3ac7e28384cb6cdda3fc63a50ef94f79a52f01bf0d9f47882809d929a6b61323"
+    },
+    "rust-workflow-discovery-v1": {
+      "role": "tuning",
+      "resolved_model": "local/jina-embeddings-v2-base-code",
+      "retrieval": {
+        "ndcg@10": 0.6499673561837648,
+        "mrr@10": 0.7916666666666666,
+        "recall@10": 0.7851190476190476,
+        "precision@10": 0.325
+      },
+      "fixture_snapshot_sha256": "eb8b41c271aa13160a1ba7ce63af7c8ea35461f3f1bfa8248a3845d19d44c98a",
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q8",
+      "model_artifacts_sha256": "dc2265070374896bf53e767e4970c7acf0d2e1bd1d9d12791d6ec189f03ecde7"
+    },
+    "typescript-workflow-discovery-v1": {
+      "role": "tuning",
+      "resolved_model": "local/gte-modernbert-base",
+      "retrieval": {
+        "ndcg@10": 0.6689470327527128,
+        "mrr@10": 0.84375,
+        "recall@10": 0.7516369047619047,
+        "precision@10": 0.3
+      },
+      "fixture_snapshot_sha256": "152a5562e1fbc0a44f8e7143fa29b9559c6a1ad4a5b85c309a092bb9814b1057",
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q4",
+      "model_artifacts_sha256": "dc1987ef464a7833b539b99d4973e526d05d8c5463c58127e578ab1051a83304"
+    },
+    "java-workflow-discovery-v1": {
+      "role": "tuning",
+      "resolved_model": "local/qwen3-embedding-0.6b",
+      "retrieval": {
+        "ndcg@10": 0.4663275740118354,
+        "mrr@10": 0.5491071428571429,
+        "recall@10": 0.6422619047619047,
+        "precision@10": 0.25
+      },
+      "fixture_snapshot_sha256": "77ac5f8c10eeebeb3097158a166eeb729ddee0d6e5d8e880b59c151363f52c38",
+      "model_backend": "llama-cpp-cpu",
+      "model_dtype": "q8_0",
+      "model_artifacts_sha256": "7e970216f86b7663f918ac20fc50f9a673913fbcddfb982718c843612f0e17ae"
+    },
+    "python-inventory-audit-v1": {
+      "role": "holdout",
+      "resolved_model": "local/multilingual-e5-small",
+      "retrieval": {
+        "ndcg@10": 0.4141852457068991,
+        "mrr@10": 0.4791666666666667,
+        "recall@10": 0.595833,
+        "precision@10": 0.225
+      },
+      "fixture_snapshot_sha256": "0657eec8b6c226b48411c5c3ee3e2268c72b6189648cdfe47f890f28eb24f2bb",
+      "floor_exception": {
+        "criterion": "cross-platform floor: ubuntu-24.04 CI and the macOS release-binary measurement drift in opposite directions per metric on this fixture (e5 inference drift), and ubuntu itself varies run-to-run across runner hardware (mrr@10 measured 0.483333 in run 45443430349 and 0.479167 in run 45447304395 on the same commit)",
+        "decision": "pinned the per-metric minimum of the macOS (release binary, commit 5eb89ad) and ubuntu-24.04 measurements so the floor passes on both platforms; same policy as the rust-inventory-audit-v1 and java-workflow-discovery-v1 floor exceptions",
+        "macos_measurement": {
+          "ndcg@10": 0.4141852457068991,
+          "mrr@10": 0.5491071428571429,
+          "recall@10": 0.6479166666666667,
+          "precision@10": 0.25
+        },
+        "ubuntu_measurement": {
+          "ndcg@10": 0.429173,
+          "mrr@10": 0.4791666666666667,
+          "recall@10": 0.595833,
+          "precision@10": 0.225,
+          "note": "minimum of the observed ubuntu runs; ndcg/precision from run 45443430349 (0.425967/0.225) and 45447304395 (0.429173). The mrr@10 of run 45447304395 was displayed as 0.479167 (6 decimals) but the measured quantum is 23/48 = 0.4791666666666667; the earlier pin stored the rounded-up display value, which sat 3.3e-7 above the quantum and failed any run landing exactly on it."
+        }
+      },
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q8",
+      "model_artifacts_sha256": "3ac7e28384cb6cdda3fc63a50ef94f79a52f01bf0d9f47882809d929a6b61323"
+    },
+    "rust-inventory-audit-v1": {
+      "role": "holdout",
+      "resolved_model": "local/jina-embeddings-v2-base-code",
+      "retrieval": {
+        "ndcg@10": 0.497558,
+        "mrr@10": 0.645833,
+        "recall@10": 0.6479166666666667,
+        "precision@10": 0.25
+      },
+      "fixture_snapshot_sha256": "2a2643f8da8a4d2fc153558755bf73d63ff99707d3fecb6db14aee02986d1630",
+      "floor_exception": {
+        "criterion": "cross-platform floor: ubuntu-24.04 CI (run 45447304395, binary rebuilt on the runner with the crate-static ORT) measures this holdout below macOS on ndcg@10 (0.497558 vs 0.510652) and mrr@10 (0.645833 vs 0.760417) \u2014 jina inference drift, same class as the original floor exception pinned on PR #67",
+        "decision": "floors are the per-metric minimum of the macOS release-binary measurement (commit 5eb89ad) and the ubuntu-24.04 measurement, so the floor passes on both platforms",
+        "macos_measurement": {
+          "ndcg@10": 0.5106519946237842,
+          "mrr@10": 0.7604166666666666,
+          "recall@10": 0.6479166666666667,
+          "precision@10": 0.25
+        },
+        "ubuntu_measurement": {
+          "ndcg@10": 0.497558,
+          "mrr@10": 0.645833,
+          "recall@10": 0.664583,
+          "precision@10": 0.25
+        }
+      },
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q8",
+      "model_artifacts_sha256": "dc2265070374896bf53e767e4970c7acf0d2e1bd1d9d12791d6ec189f03ecde7"
+    },
+    "typescript-inventory-audit-v1": {
+      "role": "holdout",
+      "resolved_model": "local/gte-modernbert-base",
+      "retrieval": {
+        "ndcg@10": 0.36839953570922057,
+        "mrr@10": 0.5,
+        "recall@10": 0.5854166666666667,
+        "precision@10": 0.225
+      },
+      "fixture_snapshot_sha256": "b61cb54625bc1a63ebcc557b9f41c3d895fa020021f562d57a741e1057da8887",
+      "model_backend": "onnx-cpu/ort-1.28.0",
+      "model_dtype": "q4",
+      "model_artifacts_sha256": "dc1987ef464a7833b539b99d4973e526d05d8c5463c58127e578ab1051a83304"
+    },
+    "java-inventory-audit-v1": {
+      "role": "holdout",
+      "resolved_model": "local/qwen3-embedding-0.6b",
+      "retrieval": {
+        "ndcg@10": 0.377189,
+        "mrr@10": 0.458333,
+        "recall@10": 0.570833,
+        "precision@10": 0.2125
+      },
+      "fixture_snapshot_sha256": "ebd6673eecdd648904da6d0b89882a3fd26b70490cc7f2f8d04a0c4d907c56a1",
+      "floor_exception": {
+        "criterion": "cross-platform floor: ubuntu-24.04 CI (run with the run-all lane change, 2026-11-24) measures this fixture below macOS on all four metrics (jina inference drift on the java holdout, same class as rust-inventory-audit-v1)",
+        "decision": "floors are the per-metric minimum of the macOS release-binary measurement (commit 5eb89ad) and the ubuntu-24.04 measurement, so the floor passes on both platforms",
+        "macos_measurement": {
+          "ndcg@10": 0.42381988220364414,
+          "mrr@10": 0.6324404761904762,
+          "recall@10": 0.5854166666666667,
+          "precision@10": 0.225
+        },
+        "ubuntu_measurement": {
+          "ndcg@10": 0.377189,
+          "mrr@10": 0.458333,
+          "recall@10": 0.570833,
+          "precision@10": 0.2125
+        }
+      },
+      "model_backend": "llama-cpp-cpu",
+      "model_dtype": "q8_0",
+      "model_artifacts_sha256": "7e970216f86b7663f918ac20fc50f9a673913fbcddfb982718c843612f0e17ae"
+    }
+  }
+}

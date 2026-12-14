@@ -6,7 +6,10 @@ use std::{
 use thiserror::Error;
 use zg_engine::api::context::{
     ContextResult,
-    result::{ContentRange, ContextItem, ContextItemStatus, EntityMetadata, MarkdownMetadata},
+    result::{
+        CodeMetadata, ContentRange, ContextItem, ContextItemStatus, EntityMetadata,
+        MarkdownMetadata,
+    },
 };
 
 const SHORT_DOCUMENTATION_LIMIT: usize = 320;
@@ -133,18 +136,7 @@ fn write_item_preview(
     if let Some(metadata) = &item.metadata {
         match metadata {
             EntityMetadata::Code(code) => {
-                if let Some(name) = code.symbol_name.as_deref() {
-                    write!(writer, "symbol: ")?;
-                    if let Some(symbol_type) = code.symbol_type {
-                        let kind = serde_json::to_value(symbol_type).map_err(io::Error::other)?;
-                        write!(writer, "{} ", kind.as_str().unwrap_or_default())?;
-                    }
-                    write!(writer, "{name}")?;
-                    if let Some(scope) = code.scope.as_deref() {
-                        write!(writer, " scope: {scope}")?;
-                    }
-                    writeln!(writer)?;
-                }
+                write_code_symbol_line(&mut writer, code)?;
                 if let Some(documentation) = code.documentation.as_deref() {
                     write_code_documentation(&mut writer, documentation, options.preview)?;
                 }
@@ -204,6 +196,22 @@ fn write_item_preview(
     }
     if options.preview == PreviewMode::Short && lines.len() > from + max_lines {
         writeln!(writer, "  …")?;
+    }
+    Ok(())
+}
+
+fn write_code_symbol_line(mut writer: impl Write, code: &CodeMetadata) -> io::Result<()> {
+    if let Some(name) = code.symbol_name.as_deref() {
+        write!(writer, "symbol: ")?;
+        if let Some(symbol_type) = code.symbol_type {
+            let kind = serde_json::to_value(symbol_type).map_err(io::Error::other)?;
+            write!(writer, "{} ", kind.as_str().unwrap_or_default())?;
+        }
+        write!(writer, "{name}")?;
+        if let Some(scope) = code.scope.as_deref() {
+            write!(writer, " scope: {scope}")?;
+        }
+        writeln!(writer)?;
     }
     Ok(())
 }
@@ -515,14 +523,16 @@ Names are case-sensitive and unique within the per-user registry. Naming an
 existing workspace renames it while preserving file IDs and active storage.
 
 This version indexes text only with one embedding model per workspace.
-Explicit zg --index requires --embedding, ZVEC_GREP_EMBEDDING, or a configured
-default when creating a new index.
-Search automatically creates a missing index with a configured local model or
-local/potion-code-16m-v2, never a remote model.
-Model changes require --rebuild. Failed files are recorded; successful files
-remain searchable after a rebuild. Compatible indexes reuse their stored model.
-Rebuilding an incompatible index uses --embedding or the configured default;
-provide desired scan rules again.
+Search automatically creates a missing index with a configured local model, or
+with a built-in local model chosen from the repository's dominant source
+language (falling back to local/gte-modernbert-base), never a remote model.
+Explicit --embedding and a local defaults.embedding win, and an existing index
+keeps its stored model.
+Model changes require --rebuild with --embedding; a rebuild alone keeps the
+stored model. Failed files are recorded; successful files remain searchable after
+a rebuild. Compatible indexes reuse their stored model.
+Rebuilding an incompatible index uses --embedding, the configured default, or
+the built-in language selection; provide desired scan rules again.
 
 Environment:
   ZVEC_GREP_MODE         Default client mode: direct, server, or auto
@@ -688,10 +698,10 @@ Environment:
 See zg --help environment for daemon startup scope.";
 
 const INSTALL_HELP: &str = r"Usage:
-  zg --install [--target codex|claude|qwen|qoder|opencode|cursor|copilot|vscode|grok|all|auto] [--mcp-transport stdio|http] [--mcp-toolset agent|full] [--yes] [--force]
+  zg --install [--target codex|claude|qwen|qoder|opencode|cursor|copilot|vscode|grok|antigravity|all|auto] [--mcp-transport stdio|http] [--mcp-toolset agent|full] [--yes] [--force]
 
 Options:
-  --target <agent>                  codex, claude, qwen, qoder, opencode, cursor, copilot, vscode, grok, auto, or all; repeatable
+  --target <agent>                  codex, claude, qwen, qoder, opencode, cursor, copilot, vscode, grok, antigravity, auto, or all; repeatable
   --mcp-transport <stdio|http>      MCP connection mode (default: stdio)
   --mcp-toolset <agent|full>        Daemon MCP toolset (default: agent)
   --mcp-tool-timeout <seconds>      MCP tool timeout where supported (default: 600)
@@ -704,12 +714,16 @@ The copilot target configures GitHub Copilot CLI and Agent Host. The vscode
 target configures detected VS Code profiles and shared Copilot instructions.
 The grok target configures Grok Build's user-level config.toml, global
 rules file, and tool pre-approval.
+The antigravity target (alias: agy) configures CLI and IDE integrations in
+~/.gemini/config/mcp_config.json. Check the result with agy mcp list.
+For authenticated HTTP, configure the header in Antigravity. Its global MCP
+config does not expand --mcp-token-env from the process environment.
 
 Interactive setup detects supported agents, configures stdio by default, and
 starts the shared daemon. In stdio mode an agent reconnect also starts the
 daemon automatically after a reboot. HTTP users manage later daemon restarts.
-Codex, Claude Code, Qwen Code, Qoder CLI, OpenCode, Copilot, VS Code, and
-Grok Build receive managed guidance. Qoder IDE has no supported global Rules
+Codex, Claude Code, Qwen Code, Qoder CLI, OpenCode, Copilot, VS Code,
+Grok Build, and Antigravity receive managed guidance. Qoder IDE has no supported global Rules
 file, so only its MCP configuration is managed.
 Codex and Claude Code receive local tool pre-approval. Grok Build receives
 pre-approval through its permission rules unless the configuration already
@@ -719,7 +733,9 @@ use. Restart the agent or open a new session after installation. This does not
 install the npm package.";
 
 const UNINSTALL_HELP: &str = r"Usage:
-  zg --uninstall [--target codex|claude|qwen|qoder|opencode|cursor|copilot|vscode|grok|all|auto] [--yes]
+  zg --uninstall [--target codex|claude|qwen|qoder|opencode|cursor|copilot|vscode|grok|antigravity|all|auto] [--yes]
+
+Use --target agy as a shorthand for --target antigravity.
 
 Removes zvec-grep-managed MCP configuration, agent-specific approval, and
 guidance. The qoder target removes the managed Qoder CLI and IDE integration
@@ -752,8 +768,8 @@ Supported text embedding models (one per workspace):
   local/bekko-256-int8                local    text         256   32768  bekko
   local/bge-small-en-v1.5             local    text         384     512  transformers
   local/embeddinggemma-300m           local    text         768    2048  llama-cpp
-  local/gte-modernbert-base           local    text         768    8192  transformers
-  local/jina-embeddings-v2-base-code  local    text         768    8192  transformers
+  local/gte-modernbert-base           local    text         768    1024  transformers
+  local/jina-embeddings-v2-base-code  local    text         768    1024  transformers
   local/multilingual-e5-small         local    text         384     512  transformers
   local/nomic-embed-text-v1.5         local    text         768    8192  transformers
   local/potion-code-16m-v2            local    text         256    1024  model2vec
@@ -918,8 +934,8 @@ mod output_tests {
     use crate::{OutputOptions, PreviewMode};
     use zg_engine::api::context::result::CodeMetadata;
     use zg_engine::api::context::result::{
-        ContextContentRole, ContextCoverage, ContextDiagnostics, ContextItemKind, ContextSource,
-        MatchedBy,
+        ContextContentRole, ContextCoverage, ContextDiagnostics, ContextItemKind,
+        ContextMergedSymbol, ContextSource, MatchedBy,
     };
 
     fn indexed_item() -> ContextItem {
@@ -955,6 +971,7 @@ mod output_tests {
             score: Some(0.75),
             matched_by: MatchedBy::Fts,
             metadata: None,
+            merged_symbols: Vec::new(),
             entity_id: None,
             container: None,
             trace: None,
@@ -1082,6 +1099,70 @@ mod output_tests {
         let rendered = String::from_utf8(buffer).expect("UTF-8");
         assert!(rendered.contains("sample.rs:1-20"));
         assert!(!rendered.contains("sample.rs:1-21"));
+    }
+
+    #[test]
+    fn merged_member_symbols_do_not_render_as_text_sub_hits() {
+        // Merged value members stay in the structured result only: rendering
+        // them as text sub-hits inserts extra unit credits into consumers'
+        // line-ordered mappings (the java-inventory lane regression shape).
+        let mut item = indexed_item();
+        item.metadata = Some(EntityMetadata::Code(CodeMetadata {
+            symbol_type: Some(zg_engine::api::context::options::SymbolType::Class),
+            symbol_name: Some("Ledger".into()),
+            scope: None,
+            signature: None,
+            documentation: None,
+        }));
+        item.merged_symbols = vec![ContextMergedSymbol {
+            metadata: EntityMetadata::Code(CodeMetadata {
+                symbol_type: Some(zg_engine::api::context::options::SymbolType::Value),
+                symbol_name: Some("REVIEW_BUDGET".into()),
+                scope: Some("Ledger".into()),
+                signature: None,
+                documentation: None,
+            }),
+            range: ContentRange::Text {
+                start_line: 12,
+                end_line: 12,
+                start_byte_offset: 300,
+                end_byte_offset: 340,
+                start_byte_column: 2,
+                end_byte_column: 42,
+            },
+        }];
+        let result = ContextResult {
+            query: "needle".into(),
+            freshness: None,
+            background_refresh: None,
+            root: std::env::temp_dir(),
+            source: ContextSource::Index,
+            coverage: ContextCoverage::RankedSample,
+            workspace_index: None,
+            group_results: vec![],
+            diagnostics: ContextDiagnostics::default(),
+            items: vec![item],
+        };
+        let mut buffer = Vec::new();
+        write_context_with_options(&mut buffer, &result, OutputOptions::default(), false)
+            .expect("render merged member");
+        let rendered = String::from_utf8(buffer).expect("render merged member");
+        // Exactly one header and one symbol line: the declaration's own.
+        assert_eq!(
+            rendered
+                .lines()
+                .filter(|line| line.starts_with('#'))
+                .count(),
+            1
+        );
+        assert_eq!(
+            rendered
+                .lines()
+                .filter(|line| line.starts_with("symbol:"))
+                .count(),
+            1
+        );
+        assert!(rendered.contains("symbol: class Ledger"));
     }
 
     #[test]
