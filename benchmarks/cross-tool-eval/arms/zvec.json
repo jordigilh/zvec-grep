@@ -2,8 +2,8 @@
   "schema_version": 1,
   "arm": "zvec-grep",
   "description": "zvec-grep idiom expressions per fixture (combined)",
-  "zg_sha256": "348b044844d1d6061a5fb71a79d95e4e26cc3384075f22d3915cda591809bf8a",
-  "zg_commit": "b410ee44 (sync/upstream-tier1-2026-12; tier-1 upstream sync plus the CodeRabbit round fixes: daemon JSON-RPC error forwarding over stdio, stdio bridge release without waiting for the client's EOF, macOS Metal re-exec gate, Antigravity MCP install with steal-and-publish rollback, JSONC comment-safe scalars, model-free metal-startup probes, private-at-creation restore scratch with hard-failure permission parity and named prepared sibling, salvage of a concurrent same-inode save during guidance rollback, private initial guidance scratch, PR #146)",
+  "zg_sha256": "62f9a04d5199933ce7ac3765c779ead5c2d5aff8bb0cdbd39ca804872c0a1cfc",
+  "zg_commit": "ad4a5aec (feat/go-mlx-route; Go resolves to local/all-minilm-l6-v2-mlx when the mlx feature is built on macOS and stays on gte-modernbert-base elsewhere, TypeScript split off the shared arm, #103 acceptance test amended to \"only the Go route names an MLX entry\")",
   "zg_sha256_platform": "macos-arm64",
   "zg_pin_policy": "zg_sha256 is the reference-platform (macos-arm64) build sha, verified fail-closed when collecting on that platform. On other platforms (CI builds zg from source) the sha check is replaced by the source pin, enforced by collect_zvec.py: the pinned zg_commit must exist in the repository and the repository's rust/ working tree must match that commit (a PR that changes rust/ must regenerate the out/ artifacts and re-pin zg_commit in the same reviewed change). Build shas are not byte-reproducible across environments and are excluded from the drift comparison; the pin checks are the enforcement points.",
   "fixtures": {
