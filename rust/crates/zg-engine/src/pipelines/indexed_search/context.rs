@@ -646,6 +646,7 @@ mod tests {
             ContextSelectionReason, EntityMetadata, MatchedBy,
         },
     };
+    use crate::domain::FtsConfig;
 
     use super::{normalize_context_request, select_and_rank_context_items};
 
@@ -938,20 +939,23 @@ mod tests {
             name: "workspace".to_owned(),
             root: original_root.clone(),
             scan: crate::domain::ScanRules::default(),
-            index: IndexState::Enabled(IndexDescriptor::single(EmbeddingModelInfo {
-                model: crate::domain::model::ModelInfo {
-                    provider: "local".to_owned(),
-                    name: "fixture".to_owned(),
-                    endpoint: None,
+            index: IndexState::Enabled(IndexDescriptor::single(
+                EmbeddingModelInfo {
+                    model: crate::domain::model::ModelInfo {
+                        provider: "local".to_owned(),
+                        name: "fixture".to_owned(),
+                        endpoint: None,
+                    },
+                    dimension: 2,
+                    metric: Metric::Cosine,
+                    max_batch_size: 32,
+                    max_input_tokens: None,
+                    max_image_bytes: None,
+                    backend: None,
+                    dtype: None,
                 },
-                dimension: 2,
-                metric: Metric::Cosine,
-                max_batch_size: 32,
-                max_input_tokens: None,
-                max_image_bytes: None,
-                backend: None,
-                dtype: None,
-            })),
+                FtsConfig::default(),
+            )),
             created_epoch_ms: 0,
             updated_epoch_ms: 0,
         };

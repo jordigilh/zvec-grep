@@ -265,16 +265,16 @@ fn write_embedding(
         }
     }
     if let Some(fts) = &index.fts {
-        write_status_field(
-            writer,
-            theme,
-            "FTS",
-            &[format!(
-                "tokenizer={} filters={}",
-                fts.tokenizer,
-                fts.filters.join(", ")
-            )],
-        )?;
+        let mut description = format!(
+            "tokenizer={} filters={}",
+            fts.tokenizer,
+            fts.filters.join(", ")
+        );
+        if !fts.extra_params.is_empty() {
+            description.push_str(" extra_params=");
+            description.push_str(&serde_json::Value::Object(fts.extra_params.clone()).to_string());
+        }
+        write_status_field(writer, theme, "FTS", &[description])?;
     }
     Ok(())
 }
@@ -419,6 +419,7 @@ mod tests {
                 fts: Some(WorkspaceIndexFts {
                     tokenizer: "jieba".into(),
                     filters: vec!["lowercase".into()],
+                    extra_params: serde_json::Map::new(),
                 }),
                 index_version: Some(2),
                 created_epoch_ms: 0,

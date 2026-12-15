@@ -22,7 +22,7 @@ use crate::{
         },
     },
     domain::{
-        IndexDescriptor, IndexState, Workspace,
+        FtsConfig, IndexDescriptor, IndexState, Workspace,
         model::{Device, ModelConfig},
     },
     models::{
@@ -51,7 +51,7 @@ use crate::{
 
 use super::pipeline::{
     IndexEmbeddingRuntime, IndexingContext, RunIdentityObservation, get_workspace_index_status,
-    index_workspace_observing,
+    index_workspace_observing, workspace_is_code_dominant,
 };
 
 const DEFAULT_LOCAL_EMBEDDING: &str = "local/gte-modernbert-base";
@@ -347,6 +347,47 @@ impl WorkspaceIndexService {
             // A changed selection can admit files outside a watcher's narrow change scope.
             options.changes.clear();
         }
+        // Resolve the effective FTS analysis: an existing index keeps its
+        // saved analysis, a new workspace starts from global defaults.
+        // The code-dominance classifier and native validation are deferred
+        // past seed selection to avoid scan interference (test finding).
+        let (fts, code_warning) = {
+            let previous = existing
+                .as_ref()
+                .and_then(|m| m.workspace.index.descriptor());
+            let base = match previous {
+                Some(prev) => prev.fts.clone(),
+                None => FtsConfig::default(),
+            };
+            let mut fts = options.fts.apply(&base)?;
+            let mut warning = None;
+            // The auto code filter fires on builds only: an explicit
+            // --rebuild or the first index of a brand-new workspace. A
+            // plain refresh keeps the saved analysis and never re-runs
+            // detection.
+            if (rebuilding || existing.is_none())
+                && options.auto_code_filter == Some(true)
+                && !fts.has_code_filter()
+                && workspace_is_code_dominant(
+                    &self.scanner,
+                    &location.root,
+                    &resolve_scan(existing.as_ref(), &options),
+                    options.signal.clone(),
+                )
+                .await?
+            {
+                fts.prepend_code_filter();
+                warning = Some(format!(
+                    "Code-dominant workspace detected. Added the requested identifier-splitting 'code' to workspace FTS filters [{}]. A later explicit --rebuild changes it.",
+                    fts.filters.join(", ")
+                ));
+            }
+            fts.validate()?;
+            if rebuilding || !options.fts.is_empty() {
+                crate::storage::validate_fts(&fts)?;
+            }
+            (fts, warning)
+        };
         // Seed selection precedes model acquisition (issue #105): the closest
         // donor's model may become this workspace's model, and the ranking is
         // measured against the target's current tree. Only a brand-new
@@ -363,6 +404,7 @@ impl WorkspaceIndexService {
             &options,
             &location.root,
             rebuilding && !options.rebuild,
+            fts.clone(),
         ))
         .await?;
         // Test hook (issue #105 failure matrix): mutate the selected donor
@@ -463,9 +505,12 @@ impl WorkspaceIndexService {
             (manifest, None, None)
         };
         let pending = build.clone();
+        // Surface the automatic-code-filter notice on every coalesced progress
+        // snapshot and once in the result.
+        inject_setup_warning(&mut options, code_warning.as_deref());
         // Boxed: run_index's future (pipeline, publication) keeps this
         // function's state machine under the large-future budget.
-        let result = Box::pin(self.run_index(
+        let mut result = Box::pin(self.run_index(
             manifest,
             build,
             acquired,
@@ -474,6 +519,11 @@ impl WorkspaceIndexService {
             seed_report,
         ))
         .await;
+        if let Ok(indexed) = &mut result
+            && let Some(warning) = code_warning
+        {
+            indexed.warnings.push(warning);
+        }
         if result.is_err()
             && let Some(build) = pending
         {
@@ -563,6 +613,7 @@ impl WorkspaceIndexService {
         options: &IndexOptions,
         root: &Path,
         selecting: bool,
+        fts: FtsConfig,
     ) -> Result<(Option<crate::workspace::seed::SeedSelection>, IndexModels), EngineError> {
         let seed_selection = if selecting {
             // Boxed: the selection future (scan, per-dor measurement, git
@@ -585,6 +636,7 @@ impl WorkspaceIndexService {
             existing,
             options,
             language_default.as_deref(),
+            fts.clone(),
         ) {
             Ok(acquired) => acquired,
             Err(error)
@@ -603,7 +655,7 @@ impl WorkspaceIndexService {
                     .index_profile(existing, options, root, None)
                     .await?
                     .filter(|profile| donor_model.as_deref() != Some(profile.as_str()));
-                acquire_index_models(models, existing, options, profile.as_deref())?
+                acquire_index_models(models, existing, options, profile.as_deref(), fts)?
             }
             Err(error) => return Err(error),
         };
@@ -960,6 +1012,10 @@ impl WorkspaceIndexService {
         .await
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the storage-open-to-publication path is one state machine; the fts field adds one line over the limit"
+    )]
     async fn run_index(
         &self,
         manifest: WorkspaceManifest,
@@ -981,6 +1037,11 @@ impl WorkspaceIndexService {
         let storage = IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
             storage_path: manifest.storage_home(),
             embeddings: opened_embeddings.clone(),
+            fts: manifest
+                .workspace
+                .index
+                .descriptor()
+                .map_or_else(FtsConfig::jieba_lowercase, |index| index.fts.clone()),
         })?;
         let writer = self.writers.register(
             crate::pipelines::indexed_search::writer::WriterSession::new(
@@ -1324,7 +1385,12 @@ fn record_runtime_backend_identity(
     }
     let mut updated = info.clone();
     updated.record_backend_identity(identity);
-    manifest.workspace.index = IndexState::Enabled(IndexDescriptor::single(updated));
+    let fts = manifest
+        .workspace
+        .index
+        .descriptor()
+        .map_or_else(FtsConfig::jieba_lowercase, |index| index.fts.clone());
+    manifest.workspace.index = IndexState::Enabled(IndexDescriptor::single(updated, fts));
 }
 
 /// Whether an incremental run's changes advance the recorded provenance
@@ -1388,7 +1454,15 @@ async fn publish_completed_run(
             // the home write lock is still held.
             record_runtime_backend_identity(&mut manifest, runtime_identity.clone());
             if opened_identity != runtime_identity {
-                IndexStore::rewrite_schema(&manifest.storage_home(), manifest.embeddings())?;
+                IndexStore::rewrite_schema(
+                    &manifest.storage_home(),
+                    manifest.embeddings(),
+                    &manifest
+                        .workspace
+                        .index
+                        .descriptor()
+                        .map_or_else(FtsConfig::jieba_lowercase, |index| index.fts.clone()),
+                )?;
             }
         }
         // An adopted seed keeps the identity it was copied with: the
@@ -1679,14 +1753,37 @@ fn acquire_index_models(
     existing: Option<&WorkspaceManifest>,
     options: &IndexOptions,
     language_default: Option<&str>,
+    fts: FtsConfig,
 ) -> Result<IndexModels, EngineError> {
     let model = acquire_model(models, existing, options, language_default)?;
-    let descriptor = IndexDescriptor::single(model.info().clone());
+    let descriptor = IndexDescriptor::single(model.info().clone(), fts);
     descriptor.validate()?;
     Ok(IndexModels {
         runtimes: vec![model],
         descriptor,
     })
+}
+
+/// Resolves the effective FTS analysis for this operation before any storage
+/// is opened, so invalid analyzers fail before downloads or inference.
+///
+/// An existing index keeps its saved analysis: explicit `fts` updates are
+/// validated and require a rebuild (enforced by descriptor compatibility).
+/// A brand-new workspace starts from the global defaults; a known workspace
+/// without an enabled index keeps the historical analysis. Code-dominant
+/// Keeps a workspace setup notice on every coalesced progress snapshot.
+fn inject_setup_warning(options: &mut IndexOptions, warning: Option<&str>) {
+    if let Some(warning) = warning
+        && let Some(reporter) = options.on_progress.take()
+    {
+        let warning: std::sync::Arc<str> = std::sync::Arc::from(warning);
+        options.on_progress = Some(crate::api::index::progress::IndexProgressReporter::new(
+            move |mut progress| {
+                progress.setup_warning = Some(std::sync::Arc::clone(&warning));
+                reporter.report(progress);
+            },
+        ));
+    }
 }
 
 /// Rejects a pinned model revision: the catalog-backed runtime only supports
@@ -3603,8 +3700,10 @@ mod tests {
             ..manifest.embedding().expect("embedding").clone()
         };
         let mut rewritten = manifest.clone();
-        rewritten.workspace.index =
-            IndexState::Enabled(crate::domain::IndexDescriptor::single(embedding));
+        rewritten.workspace.index = IndexState::Enabled(crate::domain::IndexDescriptor::single(
+            embedding,
+            crate::domain::FtsConfig::default(),
+        ));
         let home = &manifest.path;
         let _writer = crate::workspace::lock::acquire_home_lock_eventually(
             home,
@@ -3777,8 +3876,10 @@ mod tests {
         let mut unknown_model = manifest.embedding().expect("embedding").clone();
         unknown_model.model.name = "does-not-exist".into();
         let mut rewritten = manifest.clone();
-        rewritten.workspace.index =
-            IndexState::Enabled(crate::domain::IndexDescriptor::single(unknown_model));
+        rewritten.workspace.index = IndexState::Enabled(crate::domain::IndexDescriptor::single(
+            unknown_model,
+            crate::domain::FtsConfig::default(),
+        ));
         {
             let _writer = crate::workspace::lock::acquire_home_lock_eventually(
                 &home,
@@ -4537,6 +4638,7 @@ mod tests {
         // A writer holds the seed's generation exclusively (a concurrent
         // incremental update); adoption must skip it, not fail or block.
         let held = super::IndexStore::open(super::WorkspaceIndexStorageOptions::ReadWrite {
+            fts: crate::domain::FtsConfig::default(),
             storage_path: main_manifest.storage_home(),
             embeddings: main_manifest.embeddings().to_vec(),
         })
@@ -5983,8 +6085,10 @@ mod tests {
         embedding.model.provider = "dashscope".into();
         embedding.model.name = "text-embedding-v4".into();
         let mut rewritten = donor.clone();
-        rewritten.workspace.index =
-            IndexState::Enabled(crate::domain::IndexDescriptor::single(embedding));
+        rewritten.workspace.index = IndexState::Enabled(crate::domain::IndexDescriptor::single(
+            embedding,
+            crate::domain::FtsConfig::default(),
+        ));
         let _writer = crate::workspace::lock::acquire_home_lock_eventually(
             &donor.path,
             LockMode::Write,

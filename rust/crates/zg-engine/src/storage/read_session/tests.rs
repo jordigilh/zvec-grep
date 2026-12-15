@@ -21,6 +21,7 @@ use crate::{
 };
 
 use super::*;
+use crate::domain::FtsConfig;
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -62,7 +63,7 @@ impl Fixture {
                 name: "cache-fixture".into(),
                 root: root.to_path_buf(),
                 scan: crate::domain::ScanRules::default(),
-                index: IndexState::Enabled(IndexDescriptor::single(schema())),
+                index: IndexState::Enabled(IndexDescriptor::single(schema(), FtsConfig::default())),
                 created_epoch_ms: 1,
                 updated_epoch_ms: 1,
             },
@@ -115,6 +116,7 @@ fn write_text(home: &Path, storage_home: &Path, text: &str) {
     let storage = IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
         storage_path: storage_home.to_path_buf(),
         embeddings: vec![schema()],
+        fts: FtsConfig::default(),
     })
     .expect("writable storage");
     let relative_path = SourcePath::new("source.txt").expect("source path");

@@ -87,6 +87,8 @@ struct CachedIndexStatus {
     /// Running jobs may use these counts after the public status is invalidated.
     completion_baseline: Option<IndexStatusSnapshot>,
     job: Option<(uuid::Uuid, JobState)>,
+    /// Watcher reconciliation can replace the active job before a client polls.
+    last_manual_job: Option<uuid::Uuid>,
 }
 
 impl CachedIndexStatus {
@@ -335,6 +337,9 @@ impl WorkspaceRuntimeManager {
         let target_revision = runtime.dirty_revision.load(Ordering::Acquire);
         let submitted =
             runtime.submit_tracked(&self.inner.scheduler, options, JobReason::Manual)?;
+        // Watcher reconciliation can replace the active job before a client
+        // polls; remember the manual job so its setup notices stay reachable.
+        lock(&runtime.index_status).last_manual_job = Some(submitted.job.id);
         {
             let manager = self.clone();
             let job_id = submitted.job.id;
@@ -1171,11 +1176,14 @@ impl IndexOperationProvider for WorkspaceRuntimeManager {
             .map_err(WorkspaceRuntimeError::into_engine_error)
     }
 
-    /// Reports the persisted status snapshot a preceding `info` call
-    /// recorded for this root. Callers must invoke `info` (a disk scan)
-    /// first: without a fresh observation the cached snapshot — and the
-    /// revisions derived from it for untracked runtimes — may be arbitrarily
-    /// old, because nothing invalidates it while no watcher is active.
+    fn index_warnings(&self, root: &Path) -> Option<(String, Vec<String>)> {
+        let canonical_root = std::fs::canonicalize(root).ok()?;
+        let runtime = lock(&self.inner.runtimes).get(&canonical_root).cloned()?;
+        let id = lock(&runtime.index_status).last_manual_job?;
+        let warnings = self.inner.scheduler.warnings(id);
+        (!warnings.is_empty()).then(|| (id.to_string(), warnings))
+    }
+
     fn runtime_snapshot(&self, root: &Path) -> Option<IndexRuntimeSnapshot> {
         let canonical_root = std::fs::canonicalize(root).ok()?;
         let runtime = lock(&self.inner.runtimes).get(&canonical_root).cloned()?;
@@ -1498,6 +1506,10 @@ fn index_template(options: &IndexOptions) -> IndexOptions {
     template.changes.clear();
     template.scan = ScanRulesUpdate::default();
     template.embedding = None;
+    // Watcher followups never replay one request's analysis change: the
+    // saved workspace analysis is authoritative for background refreshes.
+    template.fts = zg_engine::api::index::FtsConfigUpdate::default();
+    template.auto_code_filter = None;
     template
 }
 
@@ -2247,6 +2259,7 @@ mod tests {
         running.on_progress.expect("scheduler reporter").report(
             zg_engine::api::index::progress::IndexProgress {
                 phase: zg_engine::api::index::progress::IndexProgressPhase::Indexing,
+                setup_warning: None,
                 files_total: Some(7),
                 files_indexed: Some(2),
                 files_failed: Some(0),

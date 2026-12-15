@@ -72,7 +72,7 @@ jobs:
       - name: Check packages independently
         shell: bash
         run: |
-          for package in zg-engine zg-codegraph zg-daemon-protocol zg-cli zg-host-native zg-testkit zg-transport-mcp zg-daemon zg zg-zvec-fp16; do
+          for package in zg-engine zg-codegraph zg-daemon-protocol zg-cli zg-host-native zg-testkit zg-transport-mcp zg-daemon zg; do
             cargo check --locked --package "${package}" --all-targets
           done
       - name: Run Clippy
@@ -83,7 +83,9 @@ jobs:
   test:
     name: rust test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # The merged suite (FTS + seed/donor + MLX tests) exceeds the 2-core
+    # runner's 30-minute budget; measured locally at ~35-40 min.
+    timeout-minutes: 60
     permissions:
       contents: read
     strategy:

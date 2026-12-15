@@ -48,7 +48,6 @@ ARG VERSION=0.0.1
 
 COPY --from=builder --chown=10001:10001 /out/bin/zg /usr/local/bin/zg
 COPY --from=builder --chown=10001:10001 /out/lib/libzvec_c_api.so /usr/local/lib/libzvec_c_api.so
-COPY --from=builder --chown=10001:10001 /out/lib/data/jieba_dict /usr/local/lib/data/jieba_dict
 COPY --from=builder --chown=10001:10001 /out/home /var/lib/zg
 COPY --from=builder --chown=10001:10001 /out/workspace /workspace
 

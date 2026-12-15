@@ -1,6 +1,7 @@
 //! Shared domain types for source content, indexing, and search.
 
 mod entity;
+mod fts;
 mod glob;
 mod metadata;
 pub(crate) mod model;
@@ -30,4 +31,7 @@ pub use source::{ContentKind, FileCategory, FileFormat};
 
 // Workspaces.
 pub use workspace::ScanRules;
-pub(crate) use workspace::{FTS_CONFIG, FtsConfig, IndexDescriptor, IndexState, Workspace};
+pub(crate) use workspace::{IndexDescriptor, IndexState, Workspace};
+
+// Full-text analysis.
+pub use fts::{FtsConfig, FtsConfigUpdate};

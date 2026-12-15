@@ -2,10 +2,10 @@
   "schema": "quality-lanes-baselines-multilanguage-v1",
   "policy": "Per language and per metric the measured value must be >= the pinned floor. Improvements pass and are printed; re-pin them in a reviewed change. No cross-language average.",
   "provenance": {
-    "measured_on": "macOS 27 arm64 (CLT SDK MacOSX27.2, no Xcode.app)",
-    "binary_sha256": "57568fb9e44b6d65facb279e63e33957e2ddc9d3aba7bf1379006e8e617db840",
-    "commit": "53cd9eb75848a1e5c9dfb04b8b43a5132a777c7a",
-    "branch": "feat/native-macos-distribution",
+    "measured_on": "ubuntu-24.04 CI (quality-lanes run 49394979327)",
+    "binary_sha256": "538209ac79ad7da7efe278503f6a2d5fe5c200bc79abb45d57c1389688184b66",
+    "commit": "7aeef8548999586d722ba1eb79e0b93d7bba4c92",
+    "branch": "feat/index-format-fp16-v3 (PR #149)",
     "fixture_source": "jordigilh/engram 9032f43 (rust/typescript), 7752ae9 (python), ca6231c (java)",
     "model": "auto (local model chosen from the repository dominant source language)",
     "device": "cpu",
@@ -69,6 +69,13 @@
         "model": "auto",
         "device": "cpu",
         "note": "Identity added from PR #131 after the round-4 captured-local field-alias fix (same codegraph-only scope, retrieval path untouched); the identity gate skipped the floor comparison pending this pin. No floor changed."
+      },
+      {
+        "label": "ubuntu-24.04-ci-49394979327-pr149",
+        "binary_sha256": "538209ac79ad7da7efe278503f6a2d5fe5c200bc79abb45d57c1389688184b66",
+        "commit": "7aeef8548999586d722ba1eb79e0b93d7bba4c92",
+        "model": "auto",
+        "device": "cpu"
       }
     ],
     "identity_note": "Issue #127: the floors above are only evidence for runs from a binary whose sha256 is listed in binary_identities. The gate fails with BUILD IDENTITY MISMATCH (exit 3) for any other artifact and skips the metric comparison, so the 2e-3 nDCG tolerance can never absorb an artifact swap. Add a new identity only in a reviewed re-baseline change that also re-measures any drifted floor.",
@@ -173,8 +180,8 @@
       "role": "tuning",
       "resolved_model": "local/gte-modernbert-base",
       "retrieval": {
-        "ndcg@10": 0.6461172177559741,
-        "mrr@10": 0.84375,
+        "ndcg@10": 0.6899234810491112,
+        "mrr@10": 0.9375,
         "recall@10": 0.7229166666666667,
         "precision@10": 0.275
       },
@@ -187,9 +194,9 @@
       "role": "tuning",
       "resolved_model": "local/multilingual-e5-small",
       "retrieval": {
-        "ndcg@10": 0.628224020921027,
-        "mrr@10": 0.6875,
-        "recall@10": 0.7672619047619047,
+        "ndcg@10": 0.7259289294904437,
+        "mrr@10": 0.90625,
+        "recall@10": 0.7538690476190476,
         "precision@10": 0.3125
       },
       "fixture_snapshot_sha256": "0b77b06131e0a0e8ffbafa258c54e8900b7c32c2ea6f156ea75e8c6a181e076b",
@@ -201,10 +208,10 @@
       "role": "tuning",
       "resolved_model": "local/jina-embeddings-v2-base-code",
       "retrieval": {
-        "ndcg@10": 0.6499673561837648,
-        "mrr@10": 0.7916666666666666,
-        "recall@10": 0.7851190476190476,
-        "precision@10": 0.325
+        "ndcg@10": 0.734282717216066,
+        "mrr@10": 0.90625,
+        "recall@10": 0.8186011904761905,
+        "precision@10": 0.35
       },
       "fixture_snapshot_sha256": "eb8b41c271aa13160a1ba7ce63af7c8ea35461f3f1bfa8248a3845d19d44c98a",
       "model_backend": "onnx-cpu/ort-1.28.0",
@@ -215,10 +222,10 @@
       "role": "tuning",
       "resolved_model": "local/gte-modernbert-base",
       "retrieval": {
-        "ndcg@10": 0.6689470327527128,
-        "mrr@10": 0.84375,
-        "recall@10": 0.7516369047619047,
-        "precision@10": 0.3
+        "ndcg@10": 0.7003956846182436,
+        "mrr@10": 0.8375,
+        "recall@10": 0.8163690476190476,
+        "precision@10": 0.3375
       },
       "fixture_snapshot_sha256": "152a5562e1fbc0a44f8e7143fa29b9559c6a1ad4a5b85c309a092bb9814b1057",
       "model_backend": "onnx-cpu/ort-1.28.0",
@@ -229,10 +236,10 @@
       "role": "tuning",
       "resolved_model": "local/qwen3-embedding-0.6b",
       "retrieval": {
-        "ndcg@10": 0.4663275740118354,
-        "mrr@10": 0.5491071428571429,
-        "recall@10": 0.6422619047619047,
-        "precision@10": 0.25
+        "ndcg@10": 0.49438882413799856,
+        "mrr@10": 0.4791666666666667,
+        "recall@10": 0.7267857142857143,
+        "precision@10": 0.2875
       },
       "fixture_snapshot_sha256": "77ac5f8c10eeebeb3097158a166eeb729ddee0d6e5d8e880b59c151363f52c38",
       "model_backend": "llama-cpp-cpu",
@@ -243,10 +250,10 @@
       "role": "holdout",
       "resolved_model": "local/multilingual-e5-small",
       "retrieval": {
-        "ndcg@10": 0.4141852457068991,
-        "mrr@10": 0.4791666666666667,
-        "recall@10": 0.595833,
-        "precision@10": 0.225
+        "ndcg@10": 0.4198413500210016,
+        "mrr@10": 0.4895833333333333,
+        "recall@10": 0.5645833333333333,
+        "precision@10": 0.2125
       },
       "fixture_snapshot_sha256": "0657eec8b6c226b48411c5c3ee3e2268c72b6189648cdfe47f890f28eb24f2bb",
       "floor_exception": {
@@ -274,10 +281,10 @@
       "role": "holdout",
       "resolved_model": "local/jina-embeddings-v2-base-code",
       "retrieval": {
-        "ndcg@10": 0.497558,
-        "mrr@10": 0.645833,
-        "recall@10": 0.6479166666666667,
-        "precision@10": 0.25
+        "ndcg@10": 0.5962304783258427,
+        "mrr@10": 0.8333333333333334,
+        "recall@10": 0.7208333333333333,
+        "precision@10": 0.275
       },
       "fixture_snapshot_sha256": "2a2643f8da8a4d2fc153558755bf73d63ff99707d3fecb6db14aee02986d1630",
       "floor_exception": {
@@ -304,10 +311,10 @@
       "role": "holdout",
       "resolved_model": "local/gte-modernbert-base",
       "retrieval": {
-        "ndcg@10": 0.36839953570922057,
-        "mrr@10": 0.5,
-        "recall@10": 0.5854166666666667,
-        "precision@10": 0.225
+        "ndcg@10": 0.5198674502063033,
+        "mrr@10": 0.6916666666666667,
+        "recall@10": 0.7041666666666666,
+        "precision@10": 0.275
       },
       "fixture_snapshot_sha256": "b61cb54625bc1a63ebcc557b9f41c3d895fa020021f562d57a741e1057da8887",
       "model_backend": "onnx-cpu/ort-1.28.0",
@@ -318,10 +325,10 @@
       "role": "holdout",
       "resolved_model": "local/qwen3-embedding-0.6b",
       "retrieval": {
-        "ndcg@10": 0.377189,
-        "mrr@10": 0.458333,
-        "recall@10": 0.570833,
-        "precision@10": 0.2125
+        "ndcg@10": 0.3657211011643683,
+        "mrr@10": 0.44583333333333336,
+        "recall@10": 0.5395833333333333,
+        "precision@10": 0.2
       },
       "fixture_snapshot_sha256": "ebd6673eecdd648904da6d0b89882a3fd26b70490cc7f2f8d04a0c4d907c56a1",
       "floor_exception": {

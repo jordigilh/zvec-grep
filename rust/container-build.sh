@@ -131,13 +131,10 @@ rustup target add "${rust_target}"
 cargo build --locked --release --target "${rust_target}" --package zg
 
 output_dir="${CARGO_TARGET_DIR}/${rust_target}/release"
-install --directory /out/bin /out/lib/data/jieba_dict /out/home /out/workspace
+install --directory /out/bin /out/lib /out/home /out/workspace
 install --mode=0755 "${output_dir}/zg" /out/bin/zg
 install --mode=0755 "${output_dir}/libzvec_c_api.so" /out/lib/libzvec_c_api.so
-install --mode=0644 \
-    "${output_dir}/data/jieba_dict/jieba.dict.utf8" \
-    /out/lib/data/jieba_dict/jieba.dict.utf8
-install --mode=0644 \
-    "${output_dir}/data/jieba_dict/hmm_model.utf8" \
-    /out/lib/data/jieba_dict/hmm_model.utf8
+# No jieba dict staging: zvec-rust 0.9.0 embeds the cppjieba dictionary
+# (LZ4-compressed) inside libzvec_c_api; the data/jieba_dict directory that
+# 0.7.x's zvec-rust-build staged beside the library no longer exists.
 chown 10001:10001 /out/home /out/workspace

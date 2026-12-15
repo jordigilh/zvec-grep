@@ -4,7 +4,8 @@ use crate::domain::model::{Device, Metric};
 use crate::{
     EngineError,
     domain::{
-        ContentKind, IndexDescriptor, IndexState, ScanRules, Workspace, model::EmbeddingModelInfo,
+        ContentKind, FtsConfig, IndexDescriptor, IndexState, ScanRules, Workspace,
+        model::EmbeddingModelInfo,
     },
     utils::{atomic_write, sync_directory},
 };
@@ -66,6 +67,10 @@ struct ManifestData {
     updated_time: u64,
     #[serde(default)]
     embedding_runtimes: BTreeMap<String, ModelConfig>,
+    // Absent for indexes written before FTS settings were persisted: those use
+    // the historical analysis. Absent whenever the index is not enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fts: Option<FtsConfig>,
 }
 
 impl TryFrom<ManifestData> for WorkspaceManifest {
@@ -77,7 +82,7 @@ impl TryFrom<ManifestData> for WorkspaceManifest {
             IndexPolicy::Enabled => IndexState::Enabled(IndexDescriptor {
                 embeddings: input.embeddings,
                 routes: input.embedding_routes,
-                fts: crate::domain::FTS_CONFIG,
+                fts: input.fts.unwrap_or_else(FtsConfig::jieba_lowercase),
             }),
         };
         let manifest = Self {
@@ -130,6 +135,7 @@ impl From<WorkspaceManifest> for ManifestData {
             created_time: workspace.created_epoch_ms,
             updated_time: workspace.updated_epoch_ms,
             embedding_runtimes: manifest.embedding_runtimes,
+            fts: workspace.index.descriptor().map(|index| index.fts.clone()),
         }
     }
 }
@@ -400,20 +406,23 @@ mod tests {
                     globs: vec!["*.rs".into()],
                     ..crate::domain::ScanRules::default()
                 },
-                index: IndexState::Enabled(IndexDescriptor::single(EmbeddingModelInfo {
-                    model: crate::domain::model::ModelInfo {
-                        provider: "local".into(),
-                        name: "minilm".into(),
-                        endpoint: Some("https://models.example.test/embeddings".into()),
+                index: IndexState::Enabled(IndexDescriptor::single(
+                    EmbeddingModelInfo {
+                        model: crate::domain::model::ModelInfo {
+                            provider: "local".into(),
+                            name: "minilm".into(),
+                            endpoint: Some("https://models.example.test/embeddings".into()),
+                        },
+                        dimension: 384,
+                        metric: Metric::Cosine,
+                        max_batch_size: 32,
+                        max_input_tokens: Some(8192),
+                        max_image_bytes: Some(1_048_576),
+                        backend: None,
+                        dtype: None,
                     },
-                    dimension: 384,
-                    metric: Metric::Cosine,
-                    max_batch_size: 32,
-                    max_input_tokens: Some(8192),
-                    max_image_bytes: Some(1_048_576),
-                    backend: None,
-                    dtype: None,
-                })),
+                    FtsConfig::default(),
+                )),
                 created_epoch_ms: 10,
                 updated_epoch_ms: 20,
             },
@@ -582,7 +591,10 @@ mod tests {
             dtype: Some("q8".into()),
             ..manifest.embedding().expect("embedding").clone()
         };
-        manifest.workspace.index = IndexState::Enabled(IndexDescriptor::single(embedding));
+        manifest.workspace.index = IndexState::Enabled(IndexDescriptor::single(
+            embedding,
+            crate::domain::FtsConfig::default(),
+        ));
         write_workspace_manifest(&home, &manifest).expect("write manifest");
         let text = fs::read_to_string(workspace_manifest_path(&home)).expect("manifest text");
         let json: serde_json::Value = serde_json::from_str(&text).expect("manifest json");

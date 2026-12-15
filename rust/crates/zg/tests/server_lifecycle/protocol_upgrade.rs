@@ -19,7 +19,7 @@ fn write_record(home: &Path, record: &serde_json::Value) -> Result<(), Box<dyn E
 
 fn legacy_record(home: &Path) -> Result<serde_json::Value, Box<dyn Error>> {
     let mut record = instance_record(home)?;
-    assert_eq!(record["daemonProtocolVersion"], 1);
+    assert_eq!(record["daemonProtocolVersion"], 2);
     let fields = record.as_object_mut().ok_or("instance record object")?;
     // Keep a real process and shutdown endpoint, but publish the Node.js record
     // shape. This exercises migration without requiring Node.js on the runner.
@@ -95,7 +95,7 @@ fn legacy_checks_fail_without_requests_or_direct_fallback_and_off_still_works()
     assert!(String::from_utf8_lossy(&stopped.stdout).contains("Server: stopped"));
     guard.active = true;
     assert_command_success(&cli(&guard, &["--server", "on", "--listen", &guard.listen]).output()?);
-    assert_eq!(instance_record(home.path())?["daemonProtocolVersion"], 1);
+    assert_eq!(instance_record(home.path())?["daemonProtocolVersion"], 2);
     assert_command_success(&guard.stop()?);
     Ok(())
 }
@@ -143,7 +143,7 @@ fn concurrent_starts_replace_one_legacy_daemon_and_reuse_the_new_protocol()
         .map(Child::wait_with_output)
         .collect::<Result<Vec<_>, _>>()?;
     let current = instance_record(home.path())?;
-    assert_eq!(current["daemonProtocolVersion"], 1);
+    assert_eq!(current["daemonProtocolVersion"], 2);
     assert_eq!(current["mcpToolset"], "agent");
     assert_ne!(current["pid"], legacy["pid"]);
     assert_ne!(current["instanceToken"], legacy["instanceToken"]);
@@ -193,7 +193,7 @@ fn stdio_bootstrap_replaces_a_legacy_daemon_before_mcp_connects() -> Result<(), 
         11
     );
     let current = instance_record(home.path())?;
-    assert_eq!(current["daemonProtocolVersion"], 1);
+    assert_eq!(current["daemonProtocolVersion"], 2);
     assert_ne!(current["pid"], legacy["pid"]);
     assert_ne!(current["instanceToken"], legacy["instanceToken"]);
     bridge.close()?;
@@ -201,13 +201,16 @@ fn stdio_bootstrap_replaces_a_legacy_daemon_before_mcp_connects() -> Result<(), 
     Ok(())
 }
 
+/// A daemon of an older supported epoch is rejected before any index request
+/// is submitted, with or without explicit FTS options: a pre-FTS daemon would
+/// silently drop `IndexOptions.fts` and default new workspaces to Jieba.
 #[test]
 fn unsupported_protocol_is_rejected_without_replacing_the_daemon() -> Result<(), Box<dyn Error>> {
     let _permit = server_test_permit();
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_zg"));
     let home = TempDir::new()?;
     let (mut guard, _) = start_server(&binary, &home, "agent", None, |_| {})?;
-    for version in [0, 2] {
+    for version in [0, 1, 3] {
         let mut record = instance_record(home.path())?;
         record["daemonProtocolVersion"] = json!(version);
         write_record(home.path(), &record)?;
@@ -215,6 +218,8 @@ fn unsupported_protocol_is_rejected_without_replacing_the_daemon() -> Result<(),
             vec!["--server", "status", "--check-ready"],
             vec!["--status", "--mode", "auto"],
             vec!["--status", "--mode", "server"],
+            vec!["--index", "--mode", "server"],
+            vec!["--index", "--mode", "server", "--fts-lang", "en"],
             vec!["--server", "on"],
             vec!["--server", "--stdio"],
         ] {
@@ -262,7 +267,7 @@ fn rejected_legacy_shutdown_preserves_the_daemon_until_credentials_are_provided(
             .arg(&token_file)
             .output()?,
     );
-    assert_eq!(instance_record(home.path())?["daemonProtocolVersion"], 1);
+    assert_eq!(instance_record(home.path())?["daemonProtocolVersion"], 2);
     assert_command_success(&guard.stop()?);
     Ok(())
 }

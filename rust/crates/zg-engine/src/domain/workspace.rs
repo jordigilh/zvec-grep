@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EngineError, EngineResult};
 
-use super::{ContentKind, GlobRule, SourcePath, model::EmbeddingModelInfo};
+use super::{ContentKind, FtsConfig, GlobRule, SourcePath, model::EmbeddingModelInfo};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Workspace {
@@ -57,18 +57,6 @@ impl Workspace {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct FtsConfig {
-    pub tokenizer: &'static str,
-    pub filters: &'static [&'static str],
-}
-
-/// Fixed FTS configuration for the current physical index format.
-pub(crate) const FTS_CONFIG: FtsConfig = FtsConfig {
-    tokenizer: "jieba",
-    filters: &["lowercase"],
-};
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct IndexDescriptor {
     pub embeddings: Vec<EmbeddingModelInfo>,
@@ -79,12 +67,12 @@ pub(crate) struct IndexDescriptor {
 
 impl IndexDescriptor {
     /// Configure the single text embedding model supported by this version.
-    pub(crate) fn single(embedding: EmbeddingModelInfo) -> Self {
+    pub(crate) fn single(embedding: EmbeddingModelInfo, fts: FtsConfig) -> Self {
         let reference = embedding.model.reference();
         Self {
             embeddings: vec![embedding],
             routes: BTreeMap::from([(ContentKind::Text, reference)]),
-            fts: FTS_CONFIG,
+            fts,
         }
     }
 
@@ -95,6 +83,7 @@ impl IndexDescriptor {
             ));
         };
         embedding.validate()?;
+        self.fts.validate()?;
         if self.routes.len() != 1
             || self.routes.get(&ContentKind::Text) != Some(&embedding.model.reference())
         {
@@ -211,7 +200,7 @@ mod tests {
 
     #[test]
     fn single_model_embeds_only_text_even_when_the_model_accepts_images() {
-        let index = IndexDescriptor::single(model("vl", true));
+        let index = IndexDescriptor::single(model("vl", true), FtsConfig::default());
         index.validate().expect("single text model");
         assert_eq!(index.embeddings.len(), 1);
         assert_eq!(
@@ -224,7 +213,7 @@ mod tests {
 
     #[test]
     fn index_descriptor_requires_one_model_and_its_text_route() {
-        let valid = IndexDescriptor::single(model("text", false));
+        let valid = IndexDescriptor::single(model("text", false), FtsConfig::default());
         assert_eq!(
             valid.model_for(ContentKind::Text).expect("text model"),
             &valid.embeddings[0]
@@ -256,7 +245,7 @@ mod tests {
 
     #[test]
     fn routing_and_chunk_limits_require_rebuild_but_runtime_changes_do_not() {
-        let index = IndexDescriptor::single(model("vl", true));
+        let index = IndexDescriptor::single(model("vl", true), FtsConfig::default());
         let mut changed = index.clone();
         changed.embeddings[0].model.endpoint = Some("https://other.example.test".into());
         changed.embeddings[0].max_batch_size = 64;

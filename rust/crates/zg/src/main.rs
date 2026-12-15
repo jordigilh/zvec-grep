@@ -220,8 +220,31 @@ async fn execute_plan(plan: CliPlan) -> Result<(), Box<dyn Error>> {
 }
 
 fn execute_config(args: zg_cli::ConfigArgs) -> Result<(), Box<dyn Error>> {
-    use zg_cli::{ConfigAction, ModelAction, ProviderAction};
+    use zg_cli::{ConfigAction, FtsAction, ModelAction, ProviderAction};
     let (label, reference, path) = match args.action {
+        ConfigAction::Fts {
+            action: FtsAction::Set(args),
+        } => {
+            let path = zg_engine::config::set_fts(&args.into_update()?)?;
+            ("FTS", "defaults for new indexes".to_owned(), path)
+        }
+        ConfigAction::Fts {
+            action: FtsAction::Langs,
+        } => {
+            for preset in zg_engine::config::fts_languages::list()? {
+                let source = preset.source.as_deref().map_or_else(
+                    || "built-in".to_owned(),
+                    |path| path.to_string_lossy().into_owned(),
+                );
+                println!(
+                    "{}  {}  source={}",
+                    preset.name,
+                    serde_json::to_string(&preset.config)?,
+                    source
+                );
+            }
+            return Ok(());
+        }
         ConfigAction::Provider {
             action: ProviderAction::Set { reference, api_key },
         } => {
@@ -605,7 +628,11 @@ async fn ensure_query_index(
         result.map_err(Into::into)
     };
     progress.finish();
-    result?;
+    let mut indexed = result?;
+    progress.remove_reported_warnings(&mut indexed.warnings);
+    for warning in &indexed.warnings {
+        eprintln!("Warning: {warning}");
+    }
     Ok(true)
 }
 
@@ -786,6 +813,14 @@ async fn execute_index(
                 result
             };
             progress.finish();
+            // Result-only notices skip setup warnings already shown during the
+            // run; print any remainder to stderr before the stdout summary.
+            let mut result = result;
+            progress.remove_reported_warnings(&mut result.warnings);
+            let summary_warnings = result.warnings.clone();
+            for warning in &summary_warnings {
+                eprintln!("Warning: {warning}");
+            }
             // Inspect saved metadata so omitted flags and --reset-paths are
             // reflected in the summary without rescanning workspace files.
             let info = read_workspace_info(

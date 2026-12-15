@@ -12,7 +12,7 @@ use zg_engine::api::{
     info::{InfoOptions, InfoResult},
 };
 
-pub const CURRENT_DAEMON_PROTOCOL_VERSION: u32 = 15;
+pub const CURRENT_DAEMON_PROTOCOL_VERSION: u32 = 16;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DaemonRequest {
@@ -304,6 +304,7 @@ mod tests {
                 fts: Some(zg_engine::api::info::result::WorkspaceIndexFts {
                     tokenizer: "jieba".into(),
                     filters: vec!["lowercase".into()],
+                    extra_params: serde_json::Map::new(),
                 }),
                 index_version: Some(2),
 
@@ -353,6 +354,7 @@ mod tests {
                 kind: RequestEventKind::IndexProgress {
                     progress: IndexProgress {
                         phase: IndexProgressPhase::Indexing,
+                        setup_warning: Some("test setup warning".into()),
                         files_total: Some(10),
                         files_indexed: Some(3),
                         files_failed: Some(1),

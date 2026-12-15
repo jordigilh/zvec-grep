@@ -166,6 +166,15 @@ history and prevents old callbacks from restarting its watcher. A later request
 can activate a new runtime without deleting the persisted index. Model runtimes
 remain shared at engine scope and follow their own lease lifetime.
 
+Full-text analysis is resolved per operation before storage opens. Existing
+indexes keep their saved analysis (explicit changes require `--rebuild`);
+brand-new workspaces start from the global `~/.zvec-grep/fts.json` defaults
+(initially standard + lowercase). First builds and rebuilds in code-dominant
+workspaces automatically prepend the identifier-splitting `code` filter, which
+indexes whole identifiers such as `getHTTP_response` alongside their camelCase
+and snake_case subwords; opt out with `--no-auto-code-filter`. Watch refreshes
+never re-run the detection and never change the saved analysis.
+
 The native engine supports indexing, indexed FTS and vector search, `zg --rg`,
 workspace discovery, `info`, and idempotent `drop_index`.
 
@@ -183,11 +192,17 @@ It rotates at 10 MiB and keeps five numbered backups by default. The global
 are written to `<home>/daemon/bootstrap.log`.
 
 The instance record at `<home>/daemon/instance.lock` carries
-`daemonProtocolVersion: 1`. Status checks and daemon-backed CLI requests reject
-live legacy daemons without this field, including Node.js daemons; `auto` mode
-does not silently fall back to direct execution. Run `zg --server on` with the
-same home and any required token file to stop the legacy daemon and start Rust.
-The stdio bootstrap performs the same replacement automatically. Concurrent
+`daemonProtocolVersion: 2`, the current instance-record epoch. Status checks and
+daemon-backed CLI requests reject live legacy daemons without this field,
+including Node.js daemons, and also daemons of a known older epoch: epoch 1
+predates FTS-aware index requests, so its daemons cannot decode `IndexOptions.
+fts` and default new workspaces to the historical Jieba analysis — this client
+refuses them instead of silently changing analysis. `auto` mode does not
+silently fall back to direct execution. Run `zg --server on` with the
+same home and any required token file to stop the legacy daemon and start Rust
+(only records without a version are replaced automatically; a record with an
+older known version must be stopped explicitly first). The stdio bootstrap
+performs the same replacement automatically. Concurrent
 starts serialize shutdown and startup. Automatic migration only requests graceful
 shutdown: an unreachable endpoint, HTTP rejection, or exit timeout preserves the
 process instead of sending termination signals. OS process start times are checked

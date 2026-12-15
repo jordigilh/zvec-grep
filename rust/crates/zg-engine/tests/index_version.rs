@@ -338,8 +338,9 @@ fn vector_context_options(root: &Path, query: &str) -> ContextOptions {
 }
 
 /// Version 2 is the pre-FP16 format: its collections store FP32 vectors.
-/// `zg-zvec-fp16`'s `fp32_storage_rejects_fp16_queries` proves that reading
-/// such a collection through the FP16 schema fails inside zvec. This test
+/// The storage test `fp32_storage_rejects_fp16_queries` (in
+/// `storage::fragments` tests) proves that reading such a collection
+/// through the FP16 schema fails inside zvec. This test
 /// covers the manifest gate that answers first, so the user sees a rebuild
 /// prompt instead of that storage error.
 ///

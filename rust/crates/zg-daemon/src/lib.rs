@@ -126,7 +126,7 @@ pub enum DaemonError {
     )]
     LegacyDaemon { pid: u32 },
     #[error(
-        "zvec-grep daemon (PID {pid}) uses daemonProtocolVersion {actual}, but this client requires {expected}; use a compatible client or explicitly stop the daemon before restarting"
+        "zvec-grep daemon (PID {pid}) uses daemonProtocolVersion {actual}, but this client requires {expected}; run `zg --server off` and then `zg --server on` with the same --home to replace it"
     )]
     ProtocolMismatch {
         pid: u32,

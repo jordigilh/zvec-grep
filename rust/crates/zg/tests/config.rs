@@ -341,7 +341,7 @@ fn config_merges_settings_and_index_consumes_model_defaults() {
     let status = fixture.success(&["--status", "--mode", "direct"]);
     assert!(
         String::from_utf8_lossy(&status.stdout)
-            .contains("  FTS         tokenizer=jieba filters=lowercase")
+            .contains("  FTS         tokenizer=standard filters=lowercase")
     );
 }
 
@@ -449,4 +449,165 @@ fn explicit_remote_credentials_and_consent_reach_index_execution() {
         manifest["embeddingRuntimes"]["qwen/text-embedding-v4"]["endpoint"],
         "https://example.test/updated"
     );
+}
+
+/// End-to-end FTS analysis lifecycle: new workspaces start from the global
+/// defaults (standard + lowercase), explicit presets validate against the
+/// saved analysis, and changing it requires --rebuild.
+#[test]
+fn fts_defaults_and_language_presets_control_workspace_analysis() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.path().join("note.txt"),
+        "Orchard documentation.\n",
+    )
+    .expect("source");
+
+    // A new workspace without global FTS defaults uses standard + lowercase.
+    fixture.success(&["--index", "--mode", "direct", "--model-cache", "cache"]);
+    let status =
+        String::from_utf8_lossy(&fixture.success(&["--status", "--mode", "direct"]).stdout)
+            .to_string();
+    assert!(
+        status.contains("tokenizer=standard filters=lowercase"),
+        "{status}"
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.root.path().join(".zvec-grep/manifest.json")).expect("manifest"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        manifest["fts"],
+        json!({
+            "tokenizer": "standard",
+            "filters": ["lowercase"],
+            "extraParams": {}
+        })
+    );
+
+    // Changing the saved analysis without --rebuild is rejected.
+    let rejected = fixture.run(&["--index", "--mode", "direct", "--fts-lang", "zh"]);
+    assert!(
+        !rejected.status.success(),
+        "an analysis change must require --rebuild"
+    );
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("rebuild"),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+
+    // An explicit preset change rebuilds and persists the new analysis.
+    fixture.success(&[
+        "--index",
+        "--mode",
+        "direct",
+        "--rebuild",
+        "--fts-lang",
+        "zh",
+    ]);
+    let status =
+        String::from_utf8_lossy(&fixture.success(&["--status", "--mode", "direct"]).stdout)
+            .to_string();
+    assert!(
+        status.contains("tokenizer=jieba filters=lowercase"),
+        "{status}"
+    );
+
+    // Global defaults apply to brand-new workspaces only.
+    fixture.success(&["--config", "fts", "set", "--fts-lang", "en"]);
+    let defaults = fs::read_to_string(fixture.user.path().join(".zvec-grep").join("fts.json"))
+        .expect("FTS defaults file");
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&defaults)
+            .expect("FTS defaults JSON")
+            .get("filters")
+            .is_some_and(|filters| filters
+                .as_array()
+                .is_some_and(|filters| filters.iter().any(|filter| filter == "stemmer"))),
+        "{defaults}"
+    );
+    let status =
+        String::from_utf8_lossy(&fixture.success(&["--status", "--mode", "direct"]).stdout)
+            .to_string();
+    assert!(
+        status.contains("tokenizer=jieba filters=lowercase"),
+        "the existing index keeps its saved analysis: {status}"
+    );
+
+    // Preset listing includes built-ins and the override source.
+    let langs =
+        String::from_utf8_lossy(&fixture.success(&["--config", "fts", "langs"]).stdout).to_string();
+    assert!(langs.contains("en  "), "{langs}");
+    assert!(langs.contains("zh  "), "{langs}");
+    assert!(langs.contains("source=built-in"), "{langs}");
+}
+
+/// The automatic code filter is prepended on builds in code-dominant
+/// workspaces, reported once, kept on refreshes, and disabled by opt-out.
+#[test]
+fn fts_auto_code_filter_is_applied_only_on_builds() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.path().join("main.rs"),
+        "fn main() {\n    let getHTTP_response = computeSnake_case();\n    println!(\"{getHTTP_response}\");\n}\n",
+    )
+    .expect("source");
+
+    // A build in a code-dominant workspace prepends the code filter and
+    // reports the change exactly once.
+    let built = fixture.success(&["--index", "--mode", "direct", "--model-cache", "cache"]);
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert!(
+        stderr.contains("Code-dominant workspace detected"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("'code' to workspace FTS filters [code, lowercase]"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.matches("Code-dominant workspace detected").count() == 1,
+        "{stderr}"
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.root.path().join(".zvec-grep/manifest.json")).expect("manifest"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        manifest["fts"]["filters"],
+        json!(["code", "lowercase"]),
+        "{}",
+        serde_json::to_string_pretty(&manifest["fts"]).expect("fts")
+    );
+
+    // A plain refresh keeps the saved analysis and never re-runs detection.
+    let refreshed = fixture.success(&["--index", "--mode", "direct"]);
+    let stderr = String::from_utf8_lossy(&refreshed.stderr);
+    assert!(
+        !stderr.contains("Code-dominant workspace detected"),
+        "refresh keeps saved analysis: {stderr}"
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.root.path().join(".zvec-grep/manifest.json")).expect("manifest"),
+    )
+    .expect("JSON");
+    assert_eq!(manifest["fts"]["filters"], json!(["code", "lowercase"]));
+
+    // The opt-out keeps the requested filters unchanged.
+    let opt_out = Fixture::new();
+    fs::write(opt_out.root.path().join("main.rs"), "fn main() {}\n").expect("source");
+    opt_out.success(&[
+        "--index",
+        "--mode",
+        "direct",
+        "--model-cache",
+        "cache",
+        "--no-auto-code-filter",
+    ]);
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &fs::read(opt_out.root.path().join(".zvec-grep/manifest.json")).expect("manifest"),
+    )
+    .expect("JSON");
+    assert_eq!(manifest["fts"]["filters"], json!(["lowercase"]));
 }

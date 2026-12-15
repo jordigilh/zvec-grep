@@ -132,6 +132,11 @@ pub struct ConfigArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigAction {
+    /// Configure full-text analysis defaults for new workspace indexes.
+    Fts {
+        #[command(subcommand)]
+        action: FtsAction,
+    },
     Provider {
         #[command(subcommand)]
         action: ProviderAction,
@@ -140,6 +145,72 @@ pub enum ConfigAction {
         #[command(subcommand)]
         action: ModelAction,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FtsAction {
+    /// Set global analysis defaults for new workspace indexes.
+    Set(FtsArgs),
+    /// List effective language presets and their sources.
+    Langs,
+}
+
+/// Explicit full-text analysis overrides, shared by `--index` and `--config fts set`.
+#[derive(Debug, Default, Args)]
+pub struct FtsArgs {
+    /// Expand a built-in or user-defined FTS language preset before explicit overrides.
+    #[arg(long = "fts-lang", value_name = "NAME")]
+    pub lang: Option<String>,
+    #[arg(long = "fts-tokenizer", value_name = "NAME")]
+    pub tokenizer: Option<String>,
+    /// Ordered comma-separated filters; an empty string clears the base list.
+    #[arg(long = "fts-filter", value_name = "FILTERS")]
+    pub filters: Option<String>,
+    /// JSON object replacing all extra analysis parameters; {} clears them.
+    /// Jieba dictionary paths must be absolute.
+    #[arg(long = "fts-extra-params", value_name = "JSON", value_parser = parse_fts_extra_params)]
+    pub extra_params: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+impl FtsArgs {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lang.is_none()
+            && self.tokenizer.is_none()
+            && self.filters.is_none()
+            && self.extra_params.is_none()
+    }
+
+    /// Resolves presets on the CLI host before selecting an indexing transport.
+    ///
+    /// # Errors
+    /// Returns preset loading or analysis validation errors.
+    pub fn into_update(
+        self,
+    ) -> Result<zg_engine::api::index::FtsConfigUpdate, zg_engine::EngineError> {
+        let update = zg_engine::api::index::FtsConfigUpdate {
+            tokenizer: self.tokenizer,
+            filters: self.filters.map(|filters| {
+                if filters.is_empty() {
+                    Vec::new()
+                } else {
+                    filters
+                        .split(',')
+                        .map(|value| value.trim().to_owned())
+                        .collect()
+                }
+            }),
+            extra_params: self.extra_params,
+        };
+        zg_engine::config::fts_languages::resolve(self.lang.as_deref(), update)
+    }
+}
+
+fn parse_fts_extra_params(
+    value: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    serde_json::from_str(value)
+        .map_err(|error| format!("--fts-extra-params must be a JSON object: {error}"))
 }
 
 #[derive(Debug, Subcommand)]
@@ -521,6 +592,11 @@ pub struct QueryArgs {
 #[derive(Debug, Args)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct IndexArgs {
+    #[command(flatten)]
+    pub fts: FtsArgs,
+    /// Keep the requested filters unchanged even in code-dominant workspaces.
+    #[arg(long)]
+    pub no_auto_code_filter: bool,
     pub root: Option<PathBuf>,
     /// Set or rename the unique workspace name; new workspaces default to the root directory name.
     #[arg(long, value_name = "NAME")]
@@ -1094,6 +1170,10 @@ fn command_option_takes_value(value: &str) -> bool {
         || matches!(
             value,
             "--name"
+                | "--fts-lang"
+                | "--fts-tokenizer"
+                | "--fts-filter"
+                | "--fts-extra-params"
                 | "--embedding"
                 | "--endpoint"
                 | "--embedding-concurrency"
@@ -1484,8 +1564,10 @@ fn index_plan(mut args: IndexArgs, current_dir: &Path) -> Result<CliPlan, CliErr
     if args.drop {
         if args.name.is_some()
             || args.rebuild
+            || args.no_auto_code_filter
             || args.reset_paths
             || args.embedding.is_some()
+            || !args.fts.is_empty()
             || args.model_cache.is_some()
             || args.device.is_some()
             || args.api_key.is_some()
@@ -1533,6 +1615,10 @@ fn index_plan(mut args: IndexArgs, current_dir: &Path) -> Result<CliPlan, CliErr
             rebuild: args.rebuild,
             reset_paths: args.reset_paths,
             scan,
+            fts: args.fts.into_update()?,
+            // The auto code filter defaults to ON (upstream parity) and is
+            // disabled only by the explicit opt-out flag.
+            auto_code_filter: Some(!args.no_auto_code_filter),
             embedding,
             allow_remote: args.allow_remote,
             api_key: args.api_key,
@@ -1713,6 +1799,77 @@ mod tests {
             .expect("parse")
             .into_plan_with_terminal(std::env::temp_dir(), terminal)
             .expect("plan")
+    }
+
+    #[test]
+    fn fts_index_options_reach_the_request_and_preserve_explicit_empty_values() {
+        // Options positioned before the management action resolve the same way.
+        let cli = Cli::try_parse_from([
+            "zg",
+            "--fts-tokenizer",
+            "native-tokenizer",
+            "--index",
+            "--no-auto-code-filter",
+            "--fts-filter",
+            "",
+            "--fts-extra-params",
+            "{}",
+        ])
+        .expect("FTS arguments before and after index");
+        let CliPlan::Index {
+            operation: IndexOperation::Build(request),
+            ..
+        } = cli.into_plan(std::env::temp_dir()).expect("plan")
+        else {
+            panic!("index");
+        };
+        assert_eq!(request.fts.tokenizer.as_deref(), Some("native-tokenizer"));
+        assert_eq!(request.fts.filters, Some(vec![]));
+        assert_eq!(request.fts.extra_params, Some(serde_json::Map::new()));
+        assert_eq!(request.auto_code_filter, Some(false));
+
+        // Presets resolve before the request leaves the CLI host.
+        let cli = Cli::try_parse_from(["zg", "--index", "--fts-lang", "zh"]).expect("preset");
+        let CliPlan::Index {
+            operation: IndexOperation::Build(request),
+            ..
+        } = cli.into_plan(std::env::temp_dir()).expect("plan")
+        else {
+            panic!("index");
+        };
+        assert_eq!(request.fts.tokenizer.as_deref(), Some("jieba"));
+        assert_eq!(request.fts.filters, Some(vec!["lowercase".into()]));
+        assert!(
+            request
+                .fts
+                .extra_params
+                .is_some_and(|params| params.is_empty())
+        );
+
+        // Drop and FTS settings are mutually exclusive.
+        for flags in [vec!["--fts-filter", ""], vec!["--no-auto-code-filter"]] {
+            let cli = Cli::try_parse_from([vec!["zg", "--index", "--drop"], flags].concat())
+                .expect("drop syntax");
+            assert!(cli.into_plan(std::env::temp_dir()).is_err());
+        }
+        // FTS options exist only on the index and config paths.
+        assert!(Cli::try_parse_from(["zg", "--status", "--fts-lang", "ru"]).is_err());
+        assert!(
+            Cli::try_parse_from(["zg", "--config", "fts", "langs"]).is_ok(),
+            "config fts langs parses"
+        );
+    }
+
+    #[test]
+    fn fts_language_argument_requires_a_known_preset_at_plan_time() {
+        let cli = Cli::try_parse_from(["zg", "--index", "--fts-lang", "unknown"]).expect("parse");
+        let error = cli
+            .into_plan(std::env::temp_dir())
+            .expect_err("unknown preset");
+        assert!(
+            error.to_string().contains("unknown FTS language"),
+            "{error}"
+        );
     }
 
     #[test]

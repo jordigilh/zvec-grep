@@ -37,7 +37,7 @@ fn model() -> EmbeddingModelInfo {
 
 fn metadata_store(path: &Path) -> Fragments {
     super::super::zvec::initialize().expect("initialize zvec");
-    Fragments::open(path, &[model()], false).expect("fragment storage")
+    Fragments::open(path, &[model()], &FtsConfig::default(), false).expect("fragment storage")
 }
 
 const DIRECTORY_LOOKUP: fn(&SourcePath) -> EngineResult<Option<DirectoryId>> =
@@ -471,7 +471,7 @@ fn assert_filter_file_ids(store: &Fragments, path: &StoragePathFilter, expected:
 }
 
 fn reopen_filter_store(path: &Path) -> Fragments {
-    Fragments::open(path, &[model()], true).expect("reopen fragments")
+    Fragments::open(path, &[model()], &FtsConfig::default(), true).expect("reopen fragments")
 }
 
 #[test]
@@ -606,7 +606,8 @@ fn fragment_ownership_is_checked_across_model_collections() {
     let home = tempfile::tempdir().expect("storage");
     let mut other = model();
     other.model.name = "other".into();
-    let store = Fragments::open(home.path(), &[model(), other], false).expect("two models");
+    let store = Fragments::open(home.path(), &[model(), other], &FtsConfig::default(), false)
+        .expect("two models");
     let (source, entities, entries) = metadata_fragments(u32::MAX, "owner");
     write_fixture(&store, &source, &entities, &entries);
     store
@@ -649,17 +650,18 @@ fn embeddings_round_trip_as_fp16_and_remain_searchable() {
         .fetch(&[entries[1].fragment_id.as_str()])
         .expect("fetch fragment");
     assert_eq!(stored.len(), 1);
-    let decoded = zg_zvec_fp16::decode_embedding(&stored[0], "embedding")
+    let decoded = stored[0]
+        .get_vector_f16("embedding")
         .expect("decode embedding")
         .expect("stored vector");
     assert_eq!(decoded.len(), entries[1].vector.len());
     for (decoded, original) in decoded.iter().zip(&entries[1].vector) {
-        assert_eq!(
-            decoded.to_bits(),
-            half::f16::from_f32(*original).to_f32().to_bits()
-        );
+        assert_eq!(decoded.to_bits(), f16::from_f32(*original).to_bits());
     }
-    assert_ne!(decoded[0].to_bits(), entries[1].vector[0].to_bits());
+    assert_ne!(
+        decoded[0].to_f32().to_bits(),
+        entries[1].vector[0].to_bits()
+    );
 
     let hits = store
         .search_vector("fixture/fixture", &entries[1].vector, 1, None)
@@ -667,6 +669,162 @@ fn embeddings_round_trip_as_fp16_and_remain_searchable() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].document_id, entries[1].fragment_id.as_str());
     assert_eq!(hits[0].path, StorageSearchPath::Vector);
+}
+
+/// An empty query vector is rejected before zvec sees it, as the native
+/// `SearchQuery::new_f16` would otherwise surface an opaque error later.
+#[test]
+fn an_empty_vector_query_is_rejected_as_invalid_argument() {
+    let Err(error) = embedding_query(&[], 3) else {
+        panic!("an empty query vector must be rejected");
+    };
+    assert_eq!(error.code, zvec_rust::ErrorCode::InvalidArgument);
+    assert!(error.message.contains("empty"), "{error:?}");
+}
+
+/// The hazard the index version gate exists for: a pre-FP16 (version 2)
+/// collection stores FP32 vectors and cannot answer an FP16 query. The
+/// failure comes from zvec storage itself, not from the manifest gate.
+#[test]
+fn fp32_storage_rejects_fp16_queries() {
+    super::super::zvec::initialize().expect("initialize zvec");
+    let directory = tempfile::tempdir().expect("collection directory");
+    let path = directory.path().join("legacy");
+    let schema = zvec_rust::CollectionSchema::builder("legacy")
+        .add_vector_field(
+            "embedding",
+            zvec_rust::DataType::VectorFp32,
+            4,
+            zvec_rust::IndexParams::flat(zvec_rust::MetricType::Cosine).expect("flat index"),
+        )
+        .build()
+        .expect("schema");
+    let collection =
+        zvec_rust::Collection::create_and_open(path.to_str().expect("utf-8 path"), &schema, None)
+            .expect("create collection");
+
+    let vector = [0.1_f32, -0.2, 1.25, 0.0];
+    let mut doc = zvec_rust::Doc::new().expect("document");
+    doc.set_pk("legacy");
+    doc.add_vector_f32("embedding", &vector)
+        .expect("fp32 embedding");
+    collection.insert(&[&doc]).expect("insert");
+
+    let query = embedding_query(&vector, 3).expect("fp16 query");
+    let Err(error) = collection.query(&query) else {
+        panic!("binary16 bytes must not match an fp32 field");
+    };
+    assert!(!error.message.is_empty(), "zvec reports a reason");
+}
+
+#[test]
+fn fts_language_presets_work_with_the_native_analyzer_and_stem_english_by_default() {
+    super::super::zvec::initialize().expect("initialize zvec");
+    for preset in crate::config::fts_languages::builtins().into_values() {
+        let root = tempfile::tempdir().expect("storage");
+        let store = Fragments::open(root.path(), &[model()], &preset.config, false)
+            .unwrap_or_else(|error| panic!("{}: {error}", preset.name));
+        let (file, entities, mut entries) = metadata_fragments(1, "fixture");
+        entries.truncate(1);
+        entries[0].fts_text = "running".into();
+        write_fixture(&store, &file, &entities, &entries);
+        store.flush().expect("flush");
+        drop(store);
+        let reopened = Fragments::open(root.path(), &[model()], &preset.config, true)
+            .unwrap_or_else(|error| panic!("reopen {}: {error}", preset.name));
+        let query = if preset.name == "en" {
+            "runs"
+        } else {
+            "running"
+        };
+        assert_eq!(
+            reopened.search_fts(query, 10, None).expect("query").len(),
+            1,
+            "{}",
+            preset.name
+        );
+    }
+}
+
+#[test]
+fn configured_fts_analysis_controls_real_queries_and_survives_reopening() {
+    super::super::zvec::initialize().expect("initialize zvec");
+    let cases = [
+        (
+            "standard",
+            vec!["lowercase"],
+            serde_json::json!({}),
+            vec!["De ideeën van het team", "De patiënt wacht", "Gewone tekst"],
+            vec![("ideeën", 1), ("patiënt", 1), ("xyzzy plugh", 0)],
+        ),
+        (
+            "standard",
+            vec!["lowercase", "stemmer"],
+            serde_json::json!({"stemmer_lang": "russian"}),
+            vec![
+                "архитектурное требование",
+                "архитектурных требований",
+                "unrelated text",
+            ],
+            vec![("требование", 2), ("требований", 2), ("xyzzy plugh", 0)],
+        ),
+        (
+            "whitespace",
+            vec![],
+            serde_json::json!({}),
+            vec!["UpperCase", "lowercase"],
+            vec![("UpperCase", 1), ("uppercase", 0)],
+        ),
+    ];
+    for (tokenizer, filters, parameters, texts, queries) in cases {
+        let root = tempfile::tempdir().expect("storage");
+        let config = FtsConfig {
+            tokenizer: tokenizer.into(),
+            filters: filters.into_iter().map(str::to_owned).collect(),
+            extra_params: parameters.as_object().expect("parameters").clone(),
+        };
+        let store =
+            Fragments::open(root.path(), &[model()], &config, false).expect("custom analyzer");
+        for (index, text) in texts.into_iter().enumerate() {
+            let (file, entities, mut entries) =
+                metadata_fragments(u32::try_from(index + 1).expect("file id"), "fixture");
+            entries.truncate(1);
+            entries[0].fts_text = text.into();
+            write_fixture(&store, &file, &entities, &entries);
+        }
+        store.flush().expect("flush");
+        drop(store);
+        let reopened = Fragments::open(root.path(), &[model()], &config, true).expect("reopen");
+        for (query, expected) in queries {
+            assert_eq!(
+                reopened
+                    .search_fts(query, 10, None)
+                    .expect("FTS query")
+                    .len(),
+                expected,
+                "{tokenizer}: {query}"
+            );
+        }
+    }
+}
+
+/// The safest rebuild for a legacy Jieba index in a code-dominant workspace:
+/// the automatic code filter prepend keeps the saved tokenizer, so zvec must
+/// accept jieba combined with the identifier-splitting filter.
+#[test]
+fn jieba_tokenizer_accepts_the_automatic_code_filter() {
+    super::super::zvec::initialize().expect("initialize zvec");
+    let mut fts = FtsConfig::jieba_lowercase();
+    assert!(!fts.has_code_filter());
+    fts.prepend_code_filter();
+    super::super::zvec::validate_fts(&fts).expect("jieba accepts the code filter");
+    let root = tempfile::tempdir().expect("storage");
+    let (file, entities, entries) = metadata_fragments(1, "fixture");
+    let store = Fragments::open(root.path(), &[model()], &fts, false).expect("open storage");
+    write_fixture(&store, &file, &entities, &entries);
+    store.flush().expect("flush");
+    let hits = store.search_fts("orchard", 10, None).expect("query");
+    assert_eq!(hits.len(), 1);
 }
 
 #[test]

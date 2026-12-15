@@ -8,7 +8,7 @@ use std::{
 
 use zvec_rust::{
     Collection, CollectionSchema, DataType, Doc, FieldSchema, Fts, IndexParams, MetricType,
-    SearchQuery,
+    SearchQuery, f16,
 };
 
 use super::{
@@ -25,8 +25,8 @@ use super::{
 use crate::{
     EngineError, EngineResult,
     domain::{
-        CodeMetadata, DirectoryId, Entity, EntityFragment, EntityId, EntityMetadata, FTS_CONFIG,
-        FileId, FileRecord, FragmentId, IndexField, SourcePath,
+        CodeMetadata, DirectoryId, Entity, EntityFragment, EntityId, EntityMetadata, FileId,
+        FileRecord, FragmentId, FtsConfig, IndexField, SourcePath,
         model::{EmbeddingModelInfo, Metric},
     },
     utils::sha256_hex_parts,
@@ -42,6 +42,7 @@ impl Fragments {
     pub(super) fn open(
         root: &Path,
         embeddings: &[EmbeddingModelInfo],
+        fts: &FtsConfig,
         read_only: bool,
     ) -> EngineResult<Self> {
         let mut indexes = BTreeMap::new();
@@ -62,7 +63,7 @@ impl Fragments {
             let name = fragment_collection_name(embedding);
             let collection = open_collection(
                 &root.join(&name),
-                &fragments_schema(dimension, metric)?,
+                &fragments_schema(dimension, metric, fts)?,
                 read_only,
             )?;
             if indexes
@@ -117,7 +118,7 @@ impl Fragments {
                 "encode searchable text",
             )?;
             native(
-                zg_zvec_fp16::add_embedding(&mut doc, "embedding", &entry.vector),
+                doc.add_vector_f16("embedding", &encode_embedding(&entry.vector)),
                 "encode embedding vector",
             )?;
             projections
@@ -225,7 +226,7 @@ impl Fragments {
             return Ok(Vec::new());
         }
         let mut request = native(
-            zg_zvec_fp16::embedding_query("embedding", vector, top_k(limit)?),
+            embedding_query(vector, top_k(limit)?),
             "create vector query",
         )?;
         configure_query(
@@ -292,17 +293,18 @@ fn retrieval_schema(name: &str) -> EngineResult<CollectionSchema> {
     Ok(schema)
 }
 
-fn fragments_schema(dimension: u32, metric: MetricType) -> EngineResult<CollectionSchema> {
+fn fragments_schema(
+    dimension: u32,
+    metric: MetricType,
+    fts: &FtsConfig,
+) -> EngineResult<CollectionSchema> {
     let mut schema = retrieval_schema("fragments")?;
     let mut text = native(
         FieldSchema::new("text", DataType::String, false, 0),
         "define full-text field",
     )?;
     native(
-        text.set_index_params(&native(
-            IndexParams::fts(Some(FTS_CONFIG.tokenizer), Some(FTS_CONFIG.filters), None),
-            "define full-text index",
-        )?),
+        text.set_index_params(&super::zvec::fts_params(fts)?),
         "attach full-text index",
     )?;
     native(schema.add_field(&text), "add full-text field")?;
@@ -580,6 +582,21 @@ pub(super) fn empty_filter(filter: Option<&StorageSearchFilter>) -> bool {
 
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "\\'"))
+}
+
+// The engine uses f32 embeddings. Stored and query vectors use IEEE binary16.
+fn encode_embedding(vector: &[f32]) -> Vec<f16> {
+    vector.iter().copied().map(f16::from_f32).collect()
+}
+
+fn embedding_query(vector: &[f32], topk: i32) -> zvec_rust::Result<SearchQuery> {
+    if vector.is_empty() {
+        return Err(zvec_rust::Error {
+            code: zvec_rust::ErrorCode::InvalidArgument,
+            message: "embedding query vector is empty".into(),
+        });
+    }
+    SearchQuery::new_f16("embedding", &encode_embedding(vector), topk)
 }
 
 fn top_k(limit: usize) -> EngineResult<i32> {

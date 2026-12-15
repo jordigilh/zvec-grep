@@ -1608,7 +1608,10 @@ mod tests {
                 name: format!("donor-{index}"),
                 root: root.to_path_buf(),
                 scan: ScanRules::default(),
-                index: IndexState::Enabled(IndexDescriptor::single(embedding)),
+                index: IndexState::Enabled(IndexDescriptor::single(
+                    embedding,
+                    crate::domain::FtsConfig::default(),
+                )),
                 created_epoch_ms: 1,
                 updated_epoch_ms: updated,
             },
