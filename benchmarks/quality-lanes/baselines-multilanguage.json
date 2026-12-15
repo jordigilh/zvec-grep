@@ -12,6 +12,14 @@
     "result_limit": 10,
     "binary_identities": [
       {
+        "label": "ubuntu-24.04-ci-49646451246-pr152",
+        "binary_sha256": "e418b841dc34369c58c3d191c6fc10291b10f72810e935aee6009e42beee6188",
+        "commit": "d55d86fe70daba4083d359178a31f546d69a389f",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #152 (Go follows the MLX route on macOS). CI is ubuntu-24.04, so preferred_model still resolves Go to gte-modernbert-base there and the four-language lane is unchanged. The identity gate skipped the floor comparison pending this pin; measured go 0.64517 (floor 0.64612, delta -9.5e-4 inside the 2e-3 tolerance), python 0.76047, rust 0.73181, typescript 0.69234, all at or above their floors. No floor changed."
+      },
+      {
         "label": "macos-native-release-5eb89ad",
         "binary_sha256": "57568fb9e44b6d65facb279e63e33957e2ddc9d3aba7bf1379006e8e617db840",
         "commit": "5eb89ade237cdc6a79e8c729d446c0f39ac5a9f8",

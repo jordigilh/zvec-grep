@@ -4,6 +4,14 @@
   "provenance": {
     "binary_identities": [
       {
+        "label": "ubuntu-24.04-ci-49646451246-pr152",
+        "binary_sha256": "e418b841dc34369c58c3d191c6fc10291b10f72810e935aee6009e42beee6188",
+        "commit": "d55d86fe70daba4083d359178a31f546d69a389f",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #152 (Go follows the MLX route on macOS). CI is ubuntu-24.04, so preferred_model still resolves Go to gte-modernbert-base there and the retrieval path is unchanged. The identity gate skipped the floor comparison pending this pin; measured go-workflow-discovery-v1 nDCG@10 0.64517 against the 0.64612 floor (delta -9.5e-4, inside the 2e-3 cross-platform tolerance), python/rust/typescript measured above their floors, inventory-audit fixtures at their pins. No floor changed."
+      },
+      {
         "label": "ubuntu-24.04-ci-47363647372",
         "binary_sha256": "6ead8311ac9706910170982b6005f4b7379bc8ec104e03932debe6dbf8166104",
         "commit": "c4a35fa909dfa1e5c9dfb04b8b43a5132a777c7a",
