@@ -12851,9 +12851,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "internal/audit/ledger.go::AuditLedger.Record"
-                ]
+                "ranked_units": ["internal/audit/ledger.go::AuditLedger.Record"]
               },
               "model2vec": {
                 "p@10": null,
@@ -12865,9 +12863,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "internal/audit/ledger.go::AuditLedger.Record"
-                ]
+                "ranked_units": ["internal/audit/ledger.go::AuditLedger.Record"]
               },
               "best-per-language": {
                 "p@10": null,
@@ -12879,9 +12875,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "internal/audit/ledger.go::AuditLedger.Record"
-                ]
+                "ranked_units": ["internal/audit/ledger.go::AuditLedger.Record"]
               }
             }
           },
@@ -15711,9 +15705,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "audit/AuditLedger.java::AuditLedger.append"
-                ]
+                "ranked_units": ["audit/AuditLedger.java::AuditLedger.append"]
               },
               "model2vec": {
                 "p@10": null,
@@ -15725,9 +15717,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "audit/AuditLedger.java::AuditLedger.append"
-                ]
+                "ranked_units": ["audit/AuditLedger.java::AuditLedger.append"]
               },
               "best-per-language": {
                 "p@10": null,
@@ -15739,9 +15729,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "audit/AuditLedger.java::AuditLedger.append"
-                ]
+                "ranked_units": ["audit/AuditLedger.java::AuditLedger.append"]
               }
             }
           },
@@ -18526,9 +18514,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "audit/ledger.py::AuditLedger.record"
-                ]
+                "ranked_units": ["audit/ledger.py::AuditLedger.record"]
               },
               "model2vec": {
                 "p@10": null,
@@ -18540,9 +18526,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "audit/ledger.py::AuditLedger.record"
-                ]
+                "ranked_units": ["audit/ledger.py::AuditLedger.record"]
               },
               "best-per-language": {
                 "p@10": null,
@@ -18554,9 +18538,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "audit/ledger.py::AuditLedger.record"
-                ]
+                "ranked_units": ["audit/ledger.py::AuditLedger.record"]
               }
             }
           },
@@ -21350,9 +21332,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "src/audit/ledger.rs::AuditLedger.record"
-                ]
+                "ranked_units": ["src/audit/ledger.rs::AuditLedger.record"]
               },
               "model2vec": {
                 "p@10": null,
@@ -21364,9 +21344,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "src/audit/ledger.rs::AuditLedger.record"
-                ]
+                "ranked_units": ["src/audit/ledger.rs::AuditLedger.record"]
               },
               "best-per-language": {
                 "p@10": null,
@@ -21378,9 +21356,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "src/audit/ledger.rs::AuditLedger.record"
-                ]
+                "ranked_units": ["src/audit/ledger.rs::AuditLedger.record"]
               }
             }
           },
@@ -23951,9 +23927,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "audit/ledger.ts::AuditLedger.record"
-                ]
+                "ranked_units": ["audit/ledger.ts::AuditLedger.record"]
               },
               "model2vec": {
                 "p@10": null,
@@ -23965,9 +23939,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "audit/ledger.ts::AuditLedger.record"
-                ]
+                "ranked_units": ["audit/ledger.ts::AuditLedger.record"]
               },
               "best-per-language": {
                 "p@10": null,
@@ -23979,9 +23951,7 @@
                 "match_count": 1,
                 "unmatched_count": 0,
                 "raw_match_count": 1,
-                "ranked_units": [
-                  "audit/ledger.ts::AuditLedger.record"
-                ]
+                "ranked_units": ["audit/ledger.ts::AuditLedger.record"]
               }
             }
           },
