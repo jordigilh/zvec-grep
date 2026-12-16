@@ -44,8 +44,11 @@ repository, and Java-dominant repositories accept the largest download
 
 `--embedding` and `ZVEC_GREP_EMBEDDING` always take precedence, then a
 per-language route configured under `defaults.embeddingsByLanguage`, then
-`defaults.embedding`, and only then the table above. An existing index keeps its
-stored model, so all of this runs on a fresh workspace.
+`defaults.embedding`, and only then the table above. This order also holds on
+implicit builds (a first search without an index): a route outranks a local
+`defaults.embedding`, while a remote `defaults.embedding` still never decides an
+implicit build. An existing index keeps its stored model, so all of this runs on
+a fresh workspace.
 
 ## Per-language routes
 
@@ -178,7 +181,8 @@ adopted by an explicit build that already carries remote authorization
 (`--allow-remote` or a grant at the target root); implicit first-search builds
 and unauthorized builds fall back to the built-in language selection, and a
 donor model that cannot be acquired degrades the same way instead of failing
-the index.
+the index. A configured per-language route for the dominant language outranks
+the donor, and the donor outranks the measured table.
 
 ## Local runtime and device
 
