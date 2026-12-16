@@ -142,14 +142,62 @@ fn parse_global_config(value: &Value) -> Result<Value, EngineError> {
 }
 
 fn parse_defaults(fields: &Map<String, Value>) -> Result<Option<Value>, EngineError> {
-    check_known_fields(fields, &["embedding", "modelCacheDir"], "defaults")?;
+    check_known_fields(
+        fields,
+        &["embedding", "embeddingsByLanguage", "modelCacheDir"],
+        "defaults",
+    )?;
     let mut parsed = Map::new();
     for name in ["embedding", "modelCacheDir"] {
         if let Some(value) = non_empty_string(fields, name, &format!("defaults.{name}"))? {
             parsed.insert(name.to_owned(), json!(value));
         }
     }
+    if let Some(routes) = fields.get("embeddingsByLanguage") {
+        let path = "defaults.embeddingsByLanguage";
+        let routes = routes.as_object().ok_or_else(|| invalid_field(path))?;
+        let mut parsed_routes = Map::new();
+        for (language, value) in routes {
+            let route_path = format!("{path}.{language}");
+            let language =
+                crate::pipelines::indexing::language_profile::CodeLanguage::from_config_key(
+                    language,
+                )
+                .ok_or_else(|| invalid_field(&route_path))?;
+            let reference = value
+                .as_str()
+                .filter(|reference| !reference.trim().is_empty())
+                .ok_or_else(|| invalid_field(&route_path))?;
+            // Local catalog references only: a remote model needs per-command
+            // authorization, which a default cannot carry.
+            if !valid_model_reference(reference) || !reference.starts_with("local/") {
+                return Err(invalid_field(&route_path));
+            }
+            parsed_routes.insert(language.config_key().to_owned(), json!(reference));
+        }
+        if !parsed_routes.is_empty() {
+            parsed.insert(
+                "embeddingsByLanguage".to_owned(),
+                Value::Object(parsed_routes),
+            );
+        }
+    }
     Ok(non_empty_object(parsed))
+}
+
+/// Model configured for one language, if any (`defaults.embeddingsByLanguage`).
+pub(crate) fn language_route(config: &Value, language: &str) -> Option<String> {
+    string(config, &["defaults", "embeddingsByLanguage", language])
+}
+
+/// Whether any per-language route is configured, so callers know a profile
+/// pass could change the outcome even when a global default exists.
+pub(crate) fn has_language_routes(config: &Value) -> bool {
+    config
+        .get("defaults")
+        .and_then(|defaults| defaults.get("embeddingsByLanguage"))
+        .and_then(Value::as_object)
+        .is_some_and(|routes| !routes.is_empty())
 }
 
 fn parse_providers(fields: &Map<String, Value>) -> Result<Option<Value>, EngineError> {
@@ -646,6 +694,53 @@ fn merge(target: &mut Value, patch: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_routes_accept_local_catalog_references() {
+        let directory = tempfile::tempdir().expect("config directory");
+        let path = directory.path().join("config.json");
+        fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "defaults": {
+                    "embeddingsByLanguage": {"go": "local/all-minilm-l6-v2-mlx"}
+                }
+            }))
+            .expect("json"),
+        )
+        .expect("configuration");
+        let config = read_at(&path).expect("language routes");
+        assert_eq!(
+            language_route(&config, "go").as_deref(),
+            Some("local/all-minilm-l6-v2-mlx")
+        );
+        assert_eq!(language_route(&config, "python"), None);
+        assert!(has_language_routes(&config));
+    }
+
+    #[test]
+    fn language_routes_reject_unknown_keys_and_non_local_references() {
+        let directory = tempfile::tempdir().expect("config directory");
+        let path = directory.path().join("config.json");
+        for routes in [
+            json!({"golang": "local/all-minilm-l6-v2-mlx"}),
+            json!({"Go": "local/all-minilm-l6-v2-mlx"}),
+            json!({"go": "remote/text-embedding-v4"}),
+            json!({"go": ""}),
+            json!({"go": ["local/all-minilm-l6-v2-mlx"]}),
+        ] {
+            fs::write(
+                &path,
+                serde_json::to_vec(
+                    &json!({"version": 1, "defaults": {"embeddingsByLanguage": routes}}),
+                )
+                .expect("json"),
+            )
+            .expect("configuration");
+            assert!(read_at(&path).is_err(), "must reject {routes}");
+        }
+    }
 
     #[test]
     fn defaults_accept_only_current_single_model_settings() {

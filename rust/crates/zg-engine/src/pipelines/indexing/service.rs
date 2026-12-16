@@ -233,7 +233,7 @@ impl WorkspaceIndexService {
         options: &IndexOptions,
         root: &Path,
         donor_model: Option<String>,
-    ) -> Result<Option<String>, EngineError> {
+    ) -> Result<Option<ModelSignal>, EngineError> {
         let scan = resolve_scan(existing, options);
         let selection = crate::file_selection::GlobMatcher::new(root, &scan.globs)?;
         dominant_language_model(
@@ -584,12 +584,13 @@ impl WorkspaceIndexService {
             models,
             existing,
             options,
-            language_default.as_deref(),
+            language_default.as_ref(),
         ) {
             Ok(acquired) => acquired,
             Err(error)
                 if donor_model.is_some()
-                    && language_default.as_deref() == donor_model.as_deref() =>
+                    && language_default.as_ref().map(ModelSignal::reference)
+                        == donor_model.as_deref() =>
             {
                 tracing::warn!(
                     code = error.code(),
@@ -602,8 +603,8 @@ impl WorkspaceIndexService {
                 let profile = self
                     .index_profile(existing, options, root, None)
                     .await?
-                    .filter(|profile| donor_model.as_deref() != Some(profile.as_str()));
-                acquire_index_models(models, existing, options, profile.as_deref())?
+                    .filter(|profile| donor_model.as_deref() != Some(profile.reference()));
+                acquire_index_models(models, existing, options, profile.as_ref())?
             }
             Err(error) => return Err(error),
         };
@@ -1545,13 +1546,35 @@ impl fmt::Debug for WorkspaceIndexService {
     }
 }
 
+/// Where a language-profile model came from: a per-language route the user
+/// configured (`defaults.embeddingsByLanguage`), or the compiled measured
+/// table. The distinction matters for precedence: a configured route is a user
+/// setting and outranks the global default, while the compiled table stays a
+/// fallback below it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ModelSignal {
+    Configured(String),
+    Measured(&'static str),
+}
+
+impl ModelSignal {
+    fn reference(&self) -> &str {
+        match self {
+            Self::Configured(reference) => reference,
+            Self::Measured(reference) => reference,
+        }
+    }
+}
+
 /// Chooses the model for a workspace that has no model of its own yet.
 ///
 /// A workspace embeds text with one model, so a polyglot repository has to be
-/// served by a single choice. The dominant source language picks its measured
-/// best model and the other languages stay indexed under it. Explicit
-/// requests, a stored model, and a configured global default all win over
-/// this inference; only a fresh workspace with no other signal is profiled.
+/// served by a single choice. A configured per-language route wins, then the
+/// dominant source language picks its measured best model, and the other
+/// languages stay indexed under it. Explicit requests, a stored model, and a
+/// configured global default all win over the compiled inference; only a fresh
+/// workspace with no other signal is profiled. A configured route is itself a
+/// user signal, so the profile runs even when a global default exists.
 async fn dominant_language_model(
     scanner: &dyn WorkspaceScannerPort,
     existing: Option<&WorkspaceManifest>,
@@ -1560,13 +1583,16 @@ async fn dominant_language_model(
     scan: &crate::domain::ScanRules,
     selection: &crate::file_selection::GlobMatcher,
     donor_model: Option<String>,
-) -> Result<Option<String>, EngineError> {
+) -> Result<Option<ModelSignal>, EngineError> {
     if options.embedding.is_some() || existing.and_then(|manifest| manifest.embedding()).is_some() {
         return Ok(None);
     }
     let config = crate::config::read()?;
     let configured = crate::config::string(&config, &["defaults", "embedding"]);
-    if configured_default_wins(configured.as_deref(), options.implicit) {
+    let configured_default = configured_default_wins(configured.as_deref(), options.implicit);
+    // A configured route can only be evaluated after profiling, so it keeps the
+    // profile pass alive even when a global default would otherwise decide.
+    if configured_default && !crate::config::has_language_routes(&config) {
         return Ok(None);
     }
     // Donor-model adoption (issue #105): a workspace with no model signal of
@@ -1580,23 +1606,30 @@ async fn dominant_language_model(
             || (!options.implicit
                 && (options.allow_remote || !options.authorized_remote.is_empty())))
     {
-        return Ok(Some(donor));
+        return Ok(Some(ModelSignal::Configured(donor)));
     }
 
-    language_model_from_scan(scanner, options, root, scan, selection)
-        .await
-        .map(|model| model.map(str::to_owned))
+    let Some(language) = language_from_scan(scanner, options, root, scan, selection).await? else {
+        return Ok(None);
+    };
+    if let Some(route) = crate::config::language_route(&config, language.config_key()) {
+        return Ok(Some(ModelSignal::Configured(route)));
+    }
+    if configured_default {
+        return Ok(None);
+    }
+    Ok(Some(ModelSignal::Measured(language.preferred_model())))
 }
 
 /// Scans the workspace and maps its file profile to a model. Split from the
 /// configuration gate so the scanner-to-profile path is testable.
-async fn language_model_from_scan(
+async fn language_from_scan(
     scanner: &dyn WorkspaceScannerPort,
     options: &IndexOptions,
     root: &Path,
     scan: &crate::domain::ScanRules,
     selection: &crate::file_selection::GlobMatcher,
-) -> Result<Option<&'static str>, EngineError> {
+) -> Result<Option<super::language_profile::CodeLanguage>, EngineError> {
     let root_spec = crate::file_selection::ScanPolicy::root_spec(root, scan)?;
     let snapshot = scanner
         .discover(
@@ -1609,7 +1642,7 @@ async fn language_model_from_scan(
         .await
         .map_err(super::pipeline::map_host_error)?;
 
-    Ok(profile_model(
+    Ok(profile_language(
         snapshot
             .files
             .into_iter()
@@ -1627,10 +1660,21 @@ fn configured_default_wins(configured: Option<&str>, implicit: bool) -> bool {
 
 /// Selects a model from a file listing. Split out from the scanner call so the
 /// weighting and glob filtering are testable without a workspace.
+#[cfg(test)]
 fn profile_model(
     files: impl IntoIterator<Item = (PathBuf, u64)>,
     selection: &crate::file_selection::GlobMatcher,
 ) -> Option<&'static str> {
+    profile_language(files, selection).map(super::language_profile::CodeLanguage::preferred_model)
+}
+
+/// Selects the dominant mapped language from a file listing, so the caller can
+/// apply a configured per-language route before falling back to the measured
+/// table.
+fn profile_language(
+    files: impl IntoIterator<Item = (PathBuf, u64)>,
+    selection: &crate::file_selection::GlobMatcher,
+) -> Option<super::language_profile::CodeLanguage> {
     let mut weights = HashMap::new();
     let mut unmapped_bytes = 0_u64;
     for (path, size) in files {
@@ -1650,7 +1694,7 @@ fn profile_model(
         super::language_profile::dominant_language(weights.iter().map(|(k, v)| (*k, *v)));
     match dominant {
         Some(language) if weights.get(&language).copied().unwrap_or_default() > unmapped_bytes => {
-            Some(language.preferred_model())
+            Some(language)
         }
         _ => None,
     }
@@ -1678,7 +1722,7 @@ fn acquire_index_models(
     models: &ModelRuntimeManager,
     existing: Option<&WorkspaceManifest>,
     options: &IndexOptions,
-    language_default: Option<&str>,
+    language_default: Option<&ModelSignal>,
 ) -> Result<IndexModels, EngineError> {
     let model = acquire_model(models, existing, options, language_default)?;
     let descriptor = IndexDescriptor::single(model.info().clone());
@@ -1709,7 +1753,7 @@ fn acquire_model(
     models: &ModelRuntimeManager,
     existing: Option<&WorkspaceManifest>,
     options: &IndexOptions,
-    language_default: Option<&str>,
+    language_default: Option<&ModelSignal>,
 ) -> Result<ModelRuntimeLease, EngineError> {
     reject_revision_override(options)?;
     let reference = embedding_reference(
@@ -1814,7 +1858,7 @@ fn needs_implicit_fallback(implicit: bool, has_requested: bool, has_stored: bool
 pub(crate) fn embedding_reference(
     existing: Option<&WorkspaceManifest>,
     requested: Option<&EmbeddingModelSpec>,
-    language_default: Option<&str>,
+    language_default: Option<&ModelSignal>,
     implicit: bool,
     suppress_environment: bool,
 ) -> Result<String, EngineError> {
@@ -1834,25 +1878,69 @@ pub(crate) fn embedding_reference(
     } else {
         None
     };
+    // A configured per-language route is a user setting, like the global
+    // default, so it outranks that default; the measured table is compiled
+    // inference and stays a fallback below both. Implicit builds take the route
+    // through `fallback` (after the environment override, which is user
+    // configuration too) because a remote global default must never decide an
+    // implicit build.
+    let (global_default, language_fallback) = language_precedence(
+        language_default,
+        crate::config::string(&config, &["defaults", "embedding"]).as_deref(),
+        implicit,
+    );
     resolve_embedding_reference(ResolveEmbeddingReferenceOptions {
         explicit: requested.map(|embedding| embedding.reference.clone()),
         existing: existing
             .and_then(|manifest| manifest.embedding())
             .map(|embedding| embedding.model.reference()),
-        global_default: (!implicit)
-            .then(|| crate::config::string(&config, &["defaults", "embedding"]))
-            .flatten(),
+        global_default,
         // An empty map suppresses ZVEC_GREP_EMBEDDING for implicit builds,
         // which must never select a remote model on their own.
         environment: implicit.then(std::collections::HashMap::new),
         fallback: Some(
             implicit_local
-                .or_else(|| language_default.map(str::to_owned))
+                .or(language_fallback)
                 .unwrap_or_else(|| DEFAULT_LOCAL_EMBEDDING.to_owned()),
         ),
     })
     .map_err(ModelError::into_engine_error)?
     .ok_or_else(|| EngineError::internal("default embedding model is not configured"))
+}
+
+/// Splits a language signal into the two resolver slots it can occupy.
+///
+/// Returns `(global_default, fallback)`. An explicit build gets the configured
+/// route in the `global_default` slot so it outranks `defaults.embedding`; a
+/// measured table model never takes that slot, so it stays below the configured
+/// default and above the compiled default. An implicit build never accepts a
+/// configured `global_default` (it may be remote), so its route goes to the
+/// fallback slot instead.
+fn language_precedence(
+    signal: Option<&ModelSignal>,
+    configured_default: Option<&str>,
+    implicit: bool,
+) -> (Option<String>, Option<String>) {
+    let route = signal.and_then(|signal| match signal {
+        ModelSignal::Configured(reference) => Some(reference.clone()),
+        ModelSignal::Measured(_) => None,
+    });
+    let measured = signal.and_then(|signal| match signal {
+        ModelSignal::Measured(reference) => Some(*reference),
+        ModelSignal::Configured(_) => None,
+    });
+    let global_default = (!implicit)
+        .then(|| {
+            route
+                .clone()
+                .or_else(|| configured_default.map(str::to_owned))
+        })
+        .flatten();
+    let fallback = implicit
+        .then_some(route)
+        .flatten()
+        .or_else(|| measured.map(str::to_owned));
+    (global_default, fallback)
 }
 
 pub(in crate::pipelines) fn environment_api_key() -> Option<String> {
@@ -2675,7 +2763,7 @@ mod tests {
         };
         let scan = crate::domain::ScanRules::default();
         assert_eq!(
-            super::language_model_from_scan(
+            super::language_from_scan(
                 &PythonWorkspace,
                 &options,
                 directory.path(),
@@ -2683,7 +2771,8 @@ mod tests {
                 &selection,
             )
             .await
-            .expect("language model"),
+            .expect("language model")
+            .map(super::super::language_profile::CodeLanguage::preferred_model),
             Some("local/multilingual-e5-small")
         );
     }
@@ -2725,6 +2814,57 @@ mod tests {
             super::profile_model(python_majority, &selection),
             Some("local/multilingual-e5-small")
         );
+    }
+
+    #[test]
+    fn a_configured_route_outranks_the_global_default() {
+        let route = super::ModelSignal::Configured("local/all-minilm-l6-v2-mlx".to_owned());
+        let (global_default, fallback) =
+            super::language_precedence(Some(&route), Some("local/gte-modernbert-base"), false);
+        assert_eq!(
+            global_default.as_deref(),
+            Some("local/all-minilm-l6-v2-mlx"),
+            "a user route is more specific than the user default"
+        );
+        assert_eq!(fallback, None);
+    }
+
+    #[test]
+    fn the_measured_table_stays_below_the_global_default() {
+        let measured = super::ModelSignal::Measured("local/gte-modernbert-base");
+        let (global_default, fallback) =
+            super::language_precedence(Some(&measured), Some("local/multilingual-e5-small"), false);
+        assert_eq!(
+            global_default.as_deref(),
+            Some("local/multilingual-e5-small"),
+            "compiled inference must not outrank a configured default"
+        );
+        assert_eq!(
+            fallback.as_deref(),
+            Some("local/gte-modernbert-base"),
+            "the table remains the last resort"
+        );
+    }
+
+    #[test]
+    fn an_implicit_build_takes_the_route_without_a_global_default() {
+        let route = super::ModelSignal::Configured("local/all-minilm-l6-v2-mlx".to_owned());
+        let (global_default, fallback) =
+            super::language_precedence(Some(&route), Some("remote/some-model"), true);
+        assert_eq!(
+            global_default, None,
+            "an implicit build must not accept a configured default"
+        );
+        assert_eq!(
+            fallback.as_deref(),
+            Some("local/all-minilm-l6-v2-mlx"),
+            "the local route still applies through the fallback slot"
+        );
+    }
+
+    #[test]
+    fn no_signal_and_no_default_resolves_nothing() {
+        assert_eq!(super::language_precedence(None, None, false), (None, None));
     }
 
     #[test]

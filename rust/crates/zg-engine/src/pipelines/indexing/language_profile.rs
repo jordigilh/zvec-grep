@@ -33,6 +33,30 @@ const GO_MLX_MODEL: &str = "local/all-minilm-l6-v2-mlx";
 const GO_CPU_MODEL: &str = "local/gte-modernbert-base";
 
 impl CodeLanguage {
+    /// Stable configuration key for this language (`defaults.embeddingsByLanguage`).
+    pub(crate) const fn config_key(self) -> &'static str {
+        match self {
+            Self::Go => "go",
+            Self::Python => "python",
+            Self::Rust => "rust",
+            Self::TypeScript => "typescript",
+            Self::Java => "java",
+        }
+    }
+
+    /// Parses a configuration key. Unknown keys are a configuration error, so a
+    /// typo can never silently fall back to the generalist.
+    pub(crate) fn from_config_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "go" => Self::Go,
+            "python" => Self::Python,
+            "rust" => Self::Rust,
+            "typescript" => Self::TypeScript,
+            "java" => Self::Java,
+            _ => return None,
+        })
+    }
+
     /// Model measured best for this language on the quality lanes.
     pub(crate) fn preferred_model(self) -> &'static str {
         match self {
