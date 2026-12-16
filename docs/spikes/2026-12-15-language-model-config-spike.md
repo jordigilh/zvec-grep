@@ -9,6 +9,15 @@ probe, the narrowed design, and why the wider scope stays out.
 
 Stacked on `feat/go-mlx-route` (PR #152).
 
+Implementation status: Option A below is implemented in PR #154
+(`feat/language-routes`) — the config field, the guarded profiling gate, and a
+resolver precedence split (`ModelSignal::{Configured, Measured}` +
+`language_precedence` in `service.rs`) that gives a matching route its own slot
+above `defaults.embedding`. Two divergences this spike identified were declared
+out of scope there and remain open: CLI first-search routing and the
+authorization preflight (both recorded under "Option A"). This document is the
+design record; where #154 made a claim below obsolete, the text says so.
+
 ## Questions this spike had to answer
 
 1. Should the compiled per-language model table be overridable from
@@ -79,16 +88,22 @@ Semantics, and what each buys:
 | Rule | Reason |
 | --- | --- |
 | consulted only when the workspace has **no stored model** | that is the only point where routing runs (`service.rs:1564-1567`); existing indexes are untouched, so no reindex and no un-pin |
-| ranks **above** `defaults.embedding` | both are user settings; this keeps the documented "user wins over compiled" contract while letting a route be more specific than the global pin |
+| ranks **above** `defaults.embedding` where the global default is consulted (explicit builds) | both are user settings; this keeps the documented "user wins over compiled" contract while letting a route be more specific than the global pin. On implicit builds the global default is not consulted at all, so the route reaches the resolver through the fallback slot instead — and a *local* default or environment override still outranks it there, a known gap tracked with #154 |
 | model reference only — no device, no runtime, no dtype | device is runtime state (`embedding.rs:34-38`); runtime/dtype are identity and live in the catalog entry |
 | profiling runs before the early-return gate **only when the map is non-empty** | otherwise the scan cost the current gate avoids would be paid on every host |
 | structural validation at parse, reference resolution at use | matches `config.rs:144-152`; a bad row must not silently skip |
 
-Prerequisites, all small: the extra config field and its parser branch, the gate
-reorder guarded by "map non-empty", a test per rank for a **new** workspace, and
-the docs update. Explicitly out of scope: re-routing existing workspaces,
-un-pin, table-over-default as a default, per-language device, and remote
-references in the map.
+Prerequisites: the extra config field and its parser branch, the gate reorder
+guarded by "map non-empty", **resolver precedence** — the language result must
+not enter `embedding_reference` as a plain fallback, because the resolver picks
+`defaults.embedding` before that slot (`service.rs:1837-1851`,
+`resolution.rs:60-62`); a matching map entry needs its own slot above the
+global default, with explicit and stored models unchanged — a test per rank for
+a **new** workspace, and the docs update. #154 implements the precedence split
+by tagging the profile result `Configured` (a user route) or `Measured` (the
+compiled table) and mapping each to the right resolver slot. Explicitly out of
+scope: re-routing existing workspaces, un-pin, table-over-default as a default,
+per-language device, and remote references in the map.
 
 Worth stating plainly: a map entry can only name a model that already has a
 catalog entry (artifact pin, dtype/backend, identity). Adding a genuinely new
@@ -126,6 +141,18 @@ first-search resolves the model itself and hands it over as **explicit**
 (`main.rs:568-587`), which short-circuits engine routing entirely. A "behaviour-
 preserving extraction" would leave that divergence in place; closing it requires
 deciding who profiles the repo and who owns config for implicit builds.
+
+**The first-search divergence also affects the narrowed scope.** A CLI first
+search on a new workspace passes the configured local model
+(`ZVEC_GREP_EMBEDDING` or a local `defaults.embedding`) as an *explicit*
+request with `implicit: true` (`main.rs:564-587`), so the engine skips
+profiling and the map can never apply on that path — a route for the dominant
+language loses to the global local default on the very first search, and that
+search *stores* its model, so the stored-model rule then keeps the route out of
+the workspace permanently. #154 declared folding the CLI's explicit
+first-search resolution into the engine out of scope; until it is folded in,
+first-search keeps the client environment precedence and simply does not honor
+routes.
 
 **A flat precedence table is wrong for implicit builds.** The global default is
 supplied only when `!implicit` (`service.rs:1842-1844`), environment is emptied
@@ -173,15 +200,35 @@ nothing re-routes a healthy index by itself.
   best-per-language 19.8 s.
 
 What this supports: MiniLM's *quality* is within noise across MLX and ONNX
-(issue #103), so that backend choice is speed-driven. It does **not** support a
-claim that the two Go candidates are equal in speed; gte on CPU is much slower.
+(issue #103), so that backend choice is speed-driven — that is the only
+same-workload comparison in this document. The gte figures come from a
+different host and corpus, so they establish nothing about gte's speed relative
+to MLX MiniLM; a same-host, same-corpus measurement would be needed before
+making that claim.
 
-## Option A — narrowed map (recommended)
+## Option A — narrowed map (recommended, implemented in #154)
 
 Ship the map with the "new workspaces only" semantics above. Small: one config
-field, one guarded gate reorder, tests per rank, docs. It makes a route
+field, one guarded gate reorder, a resolver precedence split so a route is not
+buried in the fallback slot, tests per rank, docs. It makes a route
 changeable without a rebuild, which is the stated requirement, and it changes
 nothing for indexes that already exist.
+
+Two prerequisites the original draft of this section omitted:
+
+1. **The authorization preflight must resolve the same model as indexing for a
+   mapped language.** Preflight does not follow the indexing route: it
+   synthesizes default `IndexOptions` (`authorization.rs:190-199`), so with a
+   remote `defaults.embedding` and a local Go route it asks for consent to the
+   *remote* model — the one indexing will not use — and a declined prompt stops
+   `zg --index` before indexing starts. Closing this requires deciding who
+   profiles the repository before preflight runs, which is prerequisite 1 of
+   Option B. #154 shipped without this change, so the divergence stands as a
+   follow-up; a mapped-language workspace with a remote global default still
+   prompts for the wrong model on first index.
+2. **First-search routing** (see the previous section): the CLI passes a local
+   global default as explicit, so the map does not apply on the first search of
+   a new workspace. Also declared out of scope in #154.
 
 ## Option B — full-scope routing
 
@@ -206,19 +253,22 @@ ever sees — the worst of both worlds.
 
 ## Recommendation
 
-Build Option A. The immediate host problem is already gone (probe above: new Go
-repos land on `mlx-gpu` with the pin removed), so the map is no longer urgent —
-but it is the right way to keep experiments and host differences out of compiled
-code, and at "new workspaces only" it costs one field, one guarded reorder and a
-handful of tests.
+Build Option A — done, in #154. The immediate host problem was already gone
+(probe above: new Go repos land on `mlx-gpu` with the pin removed), so the map
+was never urgent — but it is the right way to keep experiments and host
+differences out of compiled code, and at "new workspaces only" it cost one
+field, one guarded reorder, a precedence split and a handful of tests.
 
 Leave Option B out until re-routing existing workspaces is an actual
 requirement; when it is, start at prerequisite 1 (the resolver's input contract)
-and 2 (an un-pin state), not at the config schema.
+and 2 (an un-pin state), not at the config schema. The preflight and
+first-search divergences recorded under Option A are the first two entries of
+that prerequisite 1.
 
-Separately, and worth fixing regardless: `docs/07-embedding.md:27` still routes
-Go to gte (stale against `language_profile.rs:29-46`), and `render.rs:458`
-describes a precedence order that `resolution.rs:25-62` does not implement.
+Separately, and worth fixing regardless: `docs/07-embedding.md` routed Go to
+gte (stale against `language_profile.rs:29-46`) and `render.rs:458` described a
+precedence order that `resolution.rs:25-62` does not implement. The first is
+fixed in #154; `render.rs:458` is still open.
 
 
 ## Evidence index
