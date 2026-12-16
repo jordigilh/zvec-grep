@@ -88,7 +88,7 @@ Semantics, and what each buys:
 | Rule | Reason |
 | --- | --- |
 | consulted only when the workspace has **no stored model** | that is the only point where routing runs (`service.rs:1564-1567`); existing indexes are untouched, so no reindex and no un-pin |
-| ranks **above** `defaults.embedding` where the global default is consulted (explicit builds) | both are user settings; this keeps the documented "user wins over compiled" contract while letting a route be more specific than the global pin. On implicit builds the global default is not consulted at all, so the route reaches the resolver through the fallback slot instead — and a *local* default or environment override still outranks it there, a known gap tracked with #154 |
+| ranks **above** `defaults.embedding` where the global default is consulted (explicit builds) | both are user settings; this keeps the documented "user wins over compiled" contract while letting a route be more specific than the global pin. On implicit builds the global default never occupies the remote-capable slot; the route enters the fallback slot and ranks first there — ahead of the local global default and the environment override. The original #154 draft had the local default winning that slot; the reorder to route → local default → donor → measured landed in #154 (`language_precedence`, test `an_implicit_build_takes_the_route_over_a_local_global_default`) |
 | model reference only — no device, no runtime, no dtype | device is runtime state (`embedding.rs:34-38`); runtime/dtype are identity and live in the catalog entry |
 | profiling runs before the early-return gate **only when the map is non-empty** | otherwise the scan cost the current gate avoids would be paid on every host |
 | structural validation at parse, reference resolution at use | matches `config.rs:144-152`; a bad row must not silently skip |
@@ -159,7 +159,9 @@ supplied only when `!implicit` (`service.rs:1842-1844`), environment is emptied
 for implicit builds (`:1845-1847`), and a *remote* default is ignored while
 profiling applies (test `service.rs:2625-2628`, `config.rs:466-489`). So a remote
 `defaults.embedding` sits *below* a local route and a local one *above* it —
-one table cannot express both.
+one table cannot express both. (#154's implementation splits the slots rather
+than flattening them, and its reorder makes a route outrank even a *local*
+default on implicit builds, so the table's implicit row now reads route first.)
 
 **Ranking the map above `defaults.embedding` adds a scan to a path that avoids
 it.** The current gate returns before profiling when a configured default wins
