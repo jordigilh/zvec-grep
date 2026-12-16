@@ -1,11 +1,11 @@
 # Spike: configurable per-language embedding routing
 
-Status: assessment complete — **do not build the config map as originally
-scoped**. Two independent adversarial reviews of the first two drafts found that
-the design's central mechanism is not representable in the manifest today and
-that its "first step" misdiagnoses where resolution actually diverges. This
-document records what is true, what is already possible, and the two shapes that
-remain viable.
+Status: assessment complete. Two adversarial reviews rejected the **full-scope**
+map (which would also re-route existing workspaces) because un-pin is not
+representable in the manifest today. The stated need turned out to be narrower —
+*new* repositories should pick the right model for this host without hardcoding
+it — and at that scope the map is small and safe. This document records the
+probe, the narrowed design, and why the wider scope stays out.
 
 Stacked on `feat/go-mlx-route` (PR #152).
 
@@ -41,10 +41,65 @@ it falls through as a remote reference and fails
 (`authorization.rs:356-365`). That gap is a convenience, not a blocker — no
 correctness problem follows from naming the model explicitly.
 
-## Answer to question 1: not as scoped
+## Probe result (2026-12-15, this host)
 
-### Why the map cannot simply be added
+The compiled table already does the right thing on a new workspace — the only
+thing defeating it was the single `defaults.embedding` pin.
 
+1. `~/.zvec-grep/config.json` had `"defaults": { "embedding":
+   "local/gte-modernbert-base" }`.
+2. A fresh Go repository indexed with **no flags** produced
+   `gte-modernbert-base`, backend `onnx-cpu/ort-1.28.0`, 768 dimensions.
+3. With the pin removed (`{ "version": 1 }`) and the same fresh repository
+   indexed with no flags: `all-minilm-l6-v2-mlx`, backend **`mlx-gpu`**, 384
+   dimensions, 6 s including model load.
+
+So on this host, new Go repos reach the GPU with no per-repo flags and no config
+entry at all. The compiled table is already host-aware (`language_profile.rs`
+gates the MLX row on `feature = "mlx"` + `target_os = "macos"`), which is
+exactly the "correct embedding for this host, not hardcoded" requirement.
+
+Two consequences:
+
+- the immediate fix for this host is a one-line config change, already applied;
+- a per-language map only adds value when the *compiled* row is wrong for a
+  host — an experiment, or a model the table has not been re-measured for.
+
+## Narrowed scope: map for new workspaces only
+
+```json
+"defaults": {
+  "embeddingsByLanguage": { "go": "local/all-minilm-l6-v2-mlx" },
+  "embedding": "local/gte-modernbert-base"
+}
+```
+
+Semantics, and what each buys:
+
+| Rule | Reason |
+| --- | --- |
+| consulted only when the workspace has **no stored model** | that is the only point where routing runs (`service.rs:1564-1567`); existing indexes are untouched, so no reindex and no un-pin |
+| ranks **above** `defaults.embedding` | both are user settings; this keeps the documented "user wins over compiled" contract while letting a route be more specific than the global pin |
+| model reference only — no device, no runtime, no dtype | device is runtime state (`embedding.rs:34-38`); runtime/dtype are identity and live in the catalog entry |
+| profiling runs before the early-return gate **only when the map is non-empty** | otherwise the scan cost the current gate avoids would be paid on every host |
+| structural validation at parse, reference resolution at use | matches `config.rs:144-152`; a bad row must not silently skip |
+
+Prerequisites, all small: the extra config field and its parser branch, the gate
+reorder guarded by "map non-empty", a test per rank for a **new** workspace, and
+the docs update. Explicitly out of scope: re-routing existing workspaces,
+un-pin, table-over-default as a default, per-language device, and remote
+references in the map.
+
+Worth stating plainly: a map entry can only name a model that already has a
+catalog entry (artifact pin, dtype/backend, identity). Adding a genuinely new
+model is still a code change with a lane measurement — config selects among
+measured models, it does not create them.
+
+### Why the full-scope map cannot be added
+
+These findings apply to a map that would also re-route **existing** workspaces or
+replace the compiled table as the default. The narrowed scope above avoids all
+of them; they are recorded so the boundary is not lost.
 **The stored model wins, so the map is inert on every existing workspace**
 (`service.rs:1564-1567`, `:1839-1841`). That is what a *default* means, but it
 is fatal to the stated use case: changing a route would do nothing to the repos
@@ -121,28 +176,17 @@ What this supports: MiniLM's *quality* is within noise across MLX and ONNX
 (issue #103), so that backend choice is speed-driven. It does **not** support a
 claim that the two Go candidates are equal in speed; gte on CPU is much slower.
 
-## The two shapes that remain viable
+## Option A — narrowed map (recommended)
 
-### Option A — no new routing config (recommended)
+Ship the map with the "new workspaces only" semantics above. Small: one config
+field, one guarded gate reorder, tests per rank, docs. It makes a route
+changeable without a rebuild, which is the stated requirement, and it changes
+nothing for indexes that already exist.
 
-Ship nothing but documentation and one small ergonomic fix:
+## Option B — full-scope routing
 
-- document the per-repo workflow above in `docs/07-embedding.md` (that file's Go
-  row is also stale: it still says gte, while `language_profile.rs:29-46`
-  selects the MLX entry on macOS with the feature built);
-- optionally add un-pin as `--embedding auto`, accepting that it needs the
-  two-phase manifest transaction described above — schedule it as its own issue,
-  not as a prerequisite for the map;
-- fix the help/docs precedence inconsistency (`render.rs:458` versus
-  `resolution.rs:25-62`).
-
-Answers the per-repo need completely, adds no config surface, no scan cost, no
-version/downgrade question.
-
-### Option B — configurable routing, with its prerequisites
-
-Only worth it if host-wide per-language defaults are a real requirement. Needs,
-in order:
+Only if re-routing **existing** workspaces becomes a requirement. Needs, in
+order:
 
 1. **A route resolver with a stated input contract.** Who computes the dominant
    language, who owns `implicit`/`suppress_environment`, whether query preflight
@@ -162,14 +206,20 @@ ever sees — the worst of both worlds.
 
 ## Recommendation
 
-Take Option A now. The question that started this ("a slow Go repo on
-model2vec") is already answered by `--embedding --rebuild`, and the question
-that made the map attractive ("Go on the GPU") is answered by #152 plus a
-one-line config choice on a host that wants no global pin.
+Build Option A. The immediate host problem is already gone (probe above: new Go
+repos land on `mlx-gpu` with the pin removed), so the map is no longer urgent —
+but it is the right way to keep experiments and host differences out of compiled
+code, and at "new workspaces only" it costs one field, one guarded reorder and a
+handful of tests.
 
-Revisit Option B only with a concrete host-wide requirement, and start at
-prerequisite 1 — the resolver's input contract — before writing any config
-schema.
+Leave Option B out until re-routing existing workspaces is an actual
+requirement; when it is, start at prerequisite 1 (the resolver's input contract)
+and 2 (an un-pin state), not at the config schema.
+
+Separately, and worth fixing regardless: `docs/07-embedding.md:27` still routes
+Go to gte (stale against `language_profile.rs:29-46`), and `render.rs:458`
+describes a precedence order that `resolution.rs:25-62` does not implement.
+
 
 ## Evidence index
 
