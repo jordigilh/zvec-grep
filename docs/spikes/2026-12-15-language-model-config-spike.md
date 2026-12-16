@@ -1,257 +1,188 @@
 # Spike: configurable per-language embedding routing
 
-Status: proposal, revised after an adversarial code review of the first draft.
+Status: assessment complete — **do not build the config map as originally
+scoped**. Two independent adversarial reviews of the first two drafts found that
+the design's central mechanism is not representable in the manifest today and
+that its "first step" misdiagnoses where resolution actually diverges. This
+document records what is true, what is already possible, and the two shapes that
+remain viable.
+
 Stacked on `feat/go-mlx-route` (PR #152).
 
-## Question
+## Questions this spike had to answer
 
-The language table in
-`rust/crates/zg-engine/src/pipelines/indexing/language_profile.rs` names one
-model per dominant language. Should it be configurable, so a language can be
-repointed for an experiment or for host availability without a rebuild and a
-PR?
+1. Should the compiled per-language model table be overridable from
+   `~/.zvec-grep/config.json`, for experiments and host availability?
+2. Can a single repository be overridden from the CLI — e.g. a slow Go repo
+   forced onto model2vec — and later returned to its default?
 
-Secondary question from the same discussion: can one repository be overridden
-from the CLI (for example a Go repo that is slow to index, forced onto
-model2vec) and later returned to the default?
+## Answer to question 2: yes, today, with no code
 
-## What exists today, and what the first draft got wrong
+Both directions are already plain commands:
 
-| Lever | Behaviour | Sticky? |
-| --- | --- | --- |
-| `--embedding <ref>` | model choice for this workspace | **requires `--rebuild` on an existing index** (`render.rs:469-470`, `docs/07-embedding.md:121-122`, `embedding.rs:108-121`) |
-| `--device <auto\|cpu\|metal\|vulkan\|cuda>` | runtime device | yes, without a rebuild (`service.rs:1911-1939`, test at `service.rs:2401-2449`) |
-| `ZVEC_GREP_EMBEDDING` | environment | no |
-| `models.<ref>.device` | config, per model | yes |
-| `defaults.embedding` | config, one global pin | yes |
-| language table | compiled fallback | not configurable |
+```bash
+# this workspace only
+zg --index --rebuild --embedding local/potion-code-16m-v2
 
-The first draft claimed `--embedding` was a one-command, no-rebuild override.
-That is wrong: it needs `--rebuild`. `--device` is the option that persists
-without one.
-
-**Precedence is not a defect.** `defaults.embedding` outranking the compiled
-table is documented in `docs/02-cli.md:352-357`,
-`docs/07-embedding.md:39-40`, `render.rs:500`, and enforced by tests in
-`implicit_index.rs:559-608`. The user's global pin is a user choice; the table
-is compiled inference. The real code order is explicit > stored > environment >
-global default > fallback (`resolution.rs:29-66`), which differs from the help
-text (`render.rs:458`) — that inconsistency is its own documentation bug, not a
-reason to invert the contract.
-
-Two things the first draft missed entirely:
-
-1. **The map would be inert on existing workspaces.** `dominant_language_model`
-   returns early when a stored model exists (`service.rs:1564-1567`), and
-   `embedding_reference` returns the stored model first (`service.rs:1839-1841`).
-   A rebuild alone keeps the stored model. Without an un-pin operation, a
-   configured route changes nothing on a repo that already has an index — which
-   is the main use case.
-2. **Routing is a first-build decision, frozen in the manifest.** A dominant
-   language can flip later, or a route can be edited, and nothing re-resolves.
-
-## Findings that constrain the design
-
-### F1. Authorization preflight and indexing must share one resolver
-
-`authorization.rs:82-94` resolves the embedding with
-`embedding_reference(existing, options.embedding, None, false, false)` — no
-language default, never implicit — and then calls `remote_endpoint`
-(`authorization.rs:109-123`). That preflight is used by the CLI
-(`zg/src/main.rs:891`), the daemon (`zg-daemon/src/runtime.rs:381`) and MCP
-consent (`zg-transport-mcp/src/consent.rs:29`).
-
-Add a route layer in only one of those places and the preflight can demand
-remote authorization for a model the build will not use, or the reverse: a
-remote `defaults.embedding` with a local route fails a non-interactive index on
-authorization it never needed. Any change here needs a single resolver used by
-both paths, plus a regression test for "remote default + local route + no
-`--allow-remote`".
-
-### F2. Device is a runtime setting, not part of the index identity
-
-`BackendIdentity` is backend + dtype (`embedding.rs:35-38`, `:89-96`), and
-compatibility checks ignore the device (`embedding.rs:126-145`). Device lives in
-`ModelConfig` / `embedding_runtimes` (`domain/model/mod.rs:19-28`,
-`manifest.rs:30`). MLX folds the device into the backend string
-(`mlx/model.rs:52-72`), while ONNX maps Metal/Auto to CPU on macOS
-(`transformers/model.rs:985-1002`), so a device change can keep the same
-`onnx-cpu` identity and need no reindex.
-
-Therefore: **per-language device is the wrong axis.** Availability is a host
-property, not a language property, and a dotfile-synced `device: metal` per
-language breaks on a Linux host. Precise rules:
-
-- device stays where it is: `--device` (CLI), then workspace, then
-  `models.<ref>.device`, then `ZVEC_GREP_DEVICE` (`config.rs:495-511`);
-- the route map names a **model reference only**;
-- the catalog has no device field (`catalog/types.rs`, `catalog/entries.rs`), so
-  the first draft's "the entry's own preference" does not exist.
-
-### F3. Seed adoption has two separate gates
-
-- **Donor model adoption** happens only when the target has no model signal,
-  before profiling (`service.rs:1564-1590`, `seed.rs:289-297`). A configured
-  route *is* a signal and belongs in that gate.
-- **Vector seeding** filters donors by model capsule
-  (`service.rs:658-672`, `:763-772`) and backend identity
-  (`seed.rs:615-630`).
-
-So a route that matches the donor's model still seeds; a different model does
-not. "Each worktree pays a full build" is wrong — only mismatched workspaces do.
-The engine already reports the refusal (`SeedReport.refusal`,
-`service.rs:665-680`); surface that instead of inventing a preflight lookup.
-Seed selection also requires a Git repo identity (`seed.rs:55`, `:73-79`,
-`:399-401`), so the warning does not apply to non-Git or aggregate roots.
-
-### F4. Config validation failure is global, not per workspace
-
-`parse_global_config` requires version 1 and rejects unknown fields
-(`config.rs:96-118`, `:144-145`, `:301-313`) with `INVALID_ARGUMENT` carrying the
-field path (`config.rs:355-357`). `config::read()` is called unconditionally in
-`embedding_reference` (`service.rs:1821`) and `acquire_model`
-(`service.rs:1721`), so one bad row fails **every** index and refresh, not only
-the affected language. An older binary reading a config that contains the new
-field rejects the whole file.
-
-Open: version bump versus a forward-compatible reader; whether validation is
-eager (fails everything) or lazy (fails the mapped language only); and whether
-the daemon's config or the client's applies for implicit builds, given the
-daemon deliberately ignores client environment
-(`config.rs:466-472`).
-
-### F5. Language keys are new vocabulary
-
-`CodeLanguage` has no serde/`FromStr`/`Display` (`language_profile.rs:12-18`).
-`go`, `python`, `rust`, `typescript`, `java` become config strings for the first
-time. C++, JavaScript, Ruby and the rest are deliberately unmapped
-(`language_profile.rs:55-82`) but count as source-like; they can never be
-configured and always fall to the generalist. Define one canonical mapping
-shared with `language_for_path`, decide case sensitivity, and reject unknown
-keys inside a row.
-
-### F6. `--embedding auto` is an operation, not a model reference
-
-`authorization.rs:86-94` resolves `options.embedding` before indexing and
-`authorization.rs:356-365` raises the remote-model error, so passing a sentinel
-through `EmbeddingModelSpec.reference` is unsafe (with `--device` the error even
-differs, `service.rs:1719-1726`). Un-pin must be a distinct operation: set
-`embedding = None`, record that the stored route is cleared, require
-`--rebuild`, and perform the manifest mutation before resolution. It must
-preserve workspace name, scan rules and grants, and state what happens to
-`embedding_runtimes` entries.
-
-## Proposed design
-
-### Config
-
-```json
-"defaults": {
-  "embeddingsByLanguage": {
-    "go":   "local/all-minilm-l6-v2-mlx",
-    "java": "local/qwen3-embedding-0.6b"
-  },
-  "embedding": "local/gte-modernbert-base"
-}
+# back to any specific model
+zg --index --rebuild --embedding local/gte-modernbert-base
 ```
 
-Model reference only; no device, no runtime, no dtype. Unknown language key, or
-an unresolvable/remote reference, is a config error. A remote reference in the
-map is rejected in this slice: remote models need `--allow-remote` per command.
+Facts behind that: a model *change* on an existing index requires `--rebuild`
+(`service.rs:1875-1885`), and the chosen model is then the workspace's stored
+model, which outranks every config layer (`service.rs:1564-1567`,
+`:1839-1841`). `--device` alone persists with no rebuild, but only for
+`--index`; a `--device` on a search does not persist (test
+`search_device_override_does_not_persist_in_manifest`, `service.rs:2401-2452`).
 
-### Precedence
+The only ergonomic gap is that returning to "whatever routing would pick"
+requires naming the target model, because `--embedding auto` is not a thing:
+it falls through as a remote reference and fails
+(`authorization.rs:356-365`). That gap is a convenience, not a blocker — no
+correctness problem follows from naming the model explicitly.
 
-```
-CLI --embedding (needs --rebuild on an existing index)
-  > stored workspace model
-  > ZVEC_GREP_EMBEDDING
-  > defaults.embeddingsByLanguage[dominant language]   ← new, user layer
-  > defaults.embedding                                 ← user, unchanged
-  > built-in language table                            ← compiled fallback
-  > compiled default
-```
+## Answer to question 1: not as scoped
 
-The map is a user layer above the existing user default, not a replacement for
-it. **Table-over-default is not part of this proposal.** If it is ever wanted,
-it is an explicit opt-in key (`defaults.routing: "table-first"`), because
-flipping it by default changes what a host that pinned a model produces, and
-that behaviour is documented and tested.
+### Why the map cannot simply be added
 
-### Un-pin
+**The stored model wins, so the map is inert on every existing workspace**
+(`service.rs:1564-1567`, `:1839-1841`). That is what a *default* means, but it
+is fatal to the stated use case: changing a route would do nothing to the repos
+that already have indexes.
 
-`zg --index --rebuild --embedding auto` clears the stored model and re-resolves
-through the chain above. Without this, the map only affects new workspaces.
+**Un-pin is not a field write.** `manifest.embedding()` derives from an enabled
+`IndexDescriptor`, which must contain exactly one embedding
+(`manifest.rs:164-169`, `domain/workspace.rs:91-96`), and an enabled index
+requires `storage_generation` (`manifest.rs:182-199`). "Set the embedding to
+`None`" therefore either disables the index — losing search and storage — or
+needs a manifest state that does not exist. Doing the mutation before the
+rebuild also means a failed build (offline, model missing, auth) leaves the
+workspace un-pinned with a dead index. Un-pin has to be a two-phase rebuild
+transaction through the existing publisher (`service.rs:487`, `:1256`), and that
+design work is bigger than the feature it unblocks.
 
-### Status
+**One shared resolver is not the fix it looked like.** Authorization already
+calls `service::embedding_reference` (`authorization.rs:87-93`) — the same
+function indexing uses. The divergence is in the *arguments*: authorization
+passes `None, false, false`, indexing passes the profiled language and the real
+`implicit`/`suppress_environment` (`service.rs:1715-1721`); query preflight
+synthesizes default `IndexOptions` (`authorization.rs:190-199`); and CLI
+first-search resolves the model itself and hands it over as **explicit**
+(`main.rs:568-587`), which short-circuits engine routing entirely. A "behaviour-
+preserving extraction" would leave that divergence in place; closing it requires
+deciding who profiles the repo and who owns config for implicit builds.
 
-The useful surface is the workspace's effective route and its **source**
-(`stored`, `environment`, `config`, `built-in`), not a table dump:
-`zg --status` per workspace, since the map itself is only a default.
+**A flat precedence table is wrong for implicit builds.** The global default is
+supplied only when `!implicit` (`service.rs:1842-1844`), environment is emptied
+for implicit builds (`:1845-1847`), and a *remote* default is ignored while
+profiling applies (test `service.rs:2625-2628`, `config.rs:466-489`). So a remote
+`defaults.embedding` sits *below* a local route and a local one *above* it —
+one table cannot express both.
 
-## Cost of a switch
+**Ranking the map above `defaults.embedding` adds a scan to a path that avoids
+it.** The current gate returns before profiling when a configured default wins
+(`service.rs:1567-1571`, scan at `:1586`). Any per-language route needs the
+dominant language first, so every new workspace with a global default would pay
+a full discovery pass.
 
-Measured on different corpora, so they are not a comparable pair:
+**Donor adoption currently runs before profiling** (`service.rs:1578-1588`), so
+"a configured route is a model signal" cannot be evaluated at that point.
+Treating "any map entry exists" as the signal would suppress donor adoption in a
+Rust repo because someone mapped Java.
 
-- model2vec `local/potion-code-16m-v2`: ~0.9 s to embed a 120-file corpus
+**Config validation has no free lunch.** `parse_defaults` copies only known keys
+(`config.rs:144-152`) and rejects unknown fields eagerly (`:301-311`);
+`config::read()` is reached from query preflight via `embedding_reference`
+(`service.rs:1821`), so one malformed row fails every command, including
+searches. Bumping the schema version fails old binaries exactly like an unknown
+field (`config.rs:102-106`); tolerating unknown fields is downgrade-safe but
+gives up typo detection. Catalog-level validation of a model reference is not
+available to the config parser at all.
+
+**Two smaller corrections to earlier drafts.** A device change is *not* always a
+new identity: `BackendIdentity` is backend + dtype (`embedding.rs:34-38`,
+`:126-144`), and ONNX maps Metal/Auto to CPU on macOS, keeping `onnx-cpu`
+(`transformers/model.rs:958-1002`). And routing is not strictly frozen forever —
+an incompatible manifest is dropped on rebuild (`manifest.rs:233-242`) — though
+nothing re-routes a healthy index by itself.
+
+### Cost, stated correctly
+
+- `local/potion-code-16m-v2` (model2vec): ~0.9 s to embed a 120-file corpus
   (`seed.rs:309-315`, seed break-even calibration).
-- `all-minilm-l6-v2-mlx` fp16 GPU: 1.0 s for 175 files / 41,415 tokens in the
-  Python spike (`benchmarks/mlx-gpu/README.md:15-20`), against ORT CPU q4 at
-  74.4 s for the same corpus.
-- Whole-index wall times, cross-tool report
-  (`benchmarks/cross-tool-eval/REPORT.md:138-149`): model2vec 1.7 s, gte 15.8 s,
-  best-per-language 19.8 s; that report also states embedding dominates
-  transformer indexing (`:194-195`).
+- `all-minilm-l6-v2-mlx` vs `all-minilm-l6-v2` ONNX q4: **the same model** on
+  two backends, 1.0 s vs 74.4 s for 175 files / 41,415 tokens
+  (`benchmarks/mlx-gpu/README.md:15-20`).
+- Whole-index wall times on a different host and corpus
+  (`benchmarks/cross-tool-eval/REPORT.md:130-146`): model2vec 1.7 s, gte 15.8 s,
+  best-per-language 19.8 s.
 
-What this supports: on an MLX-capable macOS host the two Go candidates are close
-enough that the choice is quality-driven, not speed-driven. It does **not**
-support a general "model2vec is as fast as a transformer" claim — the non-MLX Go
-route is gte on CPU, which is much slower.
+What this supports: MiniLM's *quality* is within noise across MLX and ONNX
+(issue #103), so that backend choice is speed-driven. It does **not** support a
+claim that the two Go candidates are equal in speed; gte on CPU is much slower.
 
-Every model or device change is a new identity for matching purposes: full
-reindex, and no vector seeding from differently-identified siblings.
+## The two shapes that remain viable
 
-## Revised recommendation
+### Option A — no new routing config (recommended)
 
-1. **One shared route resolver** used by both `authorization_for_manifest` and
-   indexing, with no behaviour change (map absent). This is the prerequisite;
-   it closes the F1 divergence before it can bite.
-2. **Un-pin** (`--embedding auto` as an operation, F6). Without it the map is
-   inert on the real use case.
-3. **`defaults.embeddingsByLanguage`** (model reference only) with fail-closed
-   validation, eager-vs-lazy decided (F4), and the seed-signal gate updated
-   (F3).
-4. **Docs**: correct the stale Go row in `docs/07-embedding.md:27`, reconcile the
-   help text precedence (`render.rs:458`) with `resolution.rs:29-66`, and add the
-   seed-adoption note.
+Ship nothing but documentation and one small ergonomic fix:
 
-Explicitly out of scope: table-over-default as the shipped default, per-language
-device, runtime/dtype knobs, remote references in the map, and re-routing
-existing workspaces without an explicit un-pin + rebuild.
+- document the per-repo workflow above in `docs/07-embedding.md` (that file's Go
+  row is also stale: it still says gte, while `language_profile.rs:29-46`
+  selects the MLX entry on macOS with the feature built);
+- optionally add un-pin as `--embedding auto`, accepting that it needs the
+  two-phase manifest transaction described above — schedule it as its own issue,
+  not as a prerequisite for the map;
+- fix the help/docs precedence inconsistency (`render.rs:458` versus
+  `resolution.rs:25-62`).
 
-## Open questions
+Answers the per-repo need completely, adds no config surface, no scan cost, no
+version/downgrade question.
 
-1. Config versioning: bump to 2, or keep 1 with a forward-compatible reader?
-2. Validation radius: fail every command on a malformed row, or lazily fail the
-   mapped language only?
-3. Server-mode ownership: does the daemon's config decide implicit builds, or
-   the client's?
-4. Should the map be limited to the five mapped languages, or should C++/JS/Ruby
-   become configurable by introducing keys the dominance check can attribute?
-5. Does `--embedding auto` also clear `embedding_runtimes`, or only the model
-   reference?
+### Option B — configurable routing, with its prerequisites
+
+Only worth it if host-wide per-language defaults are a real requirement. Needs,
+in order:
+
+1. **A route resolver with a stated input contract.** Who computes the dominant
+   language, who owns `implicit`/`suppress_environment`, whether query preflight
+   may scan, and whether `main.rs`'s explicit resolution is folded in or
+   declared out of scope.
+2. **An un-pin state** (two-phase rebuild, explicit recovery path) so the map can
+   reach existing workspaces.
+3. **A precedence split**, not a flat table: explicit vs implicit, local vs
+   remote, and map-vs-default decided per case.
+4. **Semantic validation at use**, structural validation at parse, and a
+   documented downgrade story.
+5. **The scan cost** stated and tested: a per-language route means profiling
+   before the current early-return gate.
+
+Until 1 and 2 exist, a map is a host-wide default that no existing workspace
+ever sees — the worst of both worlds.
+
+## Recommendation
+
+Take Option A now. The question that started this ("a slow Go repo on
+model2vec") is already answered by `--embedding --rebuild`, and the question
+that made the map attractive ("Go on the GPU") is answered by #152 plus a
+one-line config choice on a host that wants no global pin.
+
+Revisit Option B only with a concrete host-wide requirement, and start at
+prerequisite 1 — the resolver's input contract — before writing any config
+schema.
 
 ## Evidence index
 
-- `service.rs:1564-1590` signal gate and donor model adoption
-- `service.rs:1624-1626` `configured_default_wins`
-- `service.rs:1630-1657` `profile_model` returning `Option<&'static str>`
-- `service.rs:1814-1856` `embedding_reference` fallback chain
-- `service.rs:1911-1939` device persistence; `:2401-2449` its test
-- `authorization.rs:82-94`, `:109-123`, `:356-365`
-- `embedding.rs:35-38`, `:89-96`, `:108-121`, `:126-145`
-- `config.rs:96-118`, `:144-145`, `:301-313`, `:355-357`, `:466-511`
-- `seed.rs:55`, `:73-79`, `:289-297`, `:309-315`, `:399-401`, `:615-630`
-- `docs/07-embedding.md:27`, `:39-40`, `:121-122`, `:129-139`
-- `docs/02-cli.md:352-357`, `render.rs:458`, `:469-470`, `:500`
-- `implicit_index.rs:559-608`
-- `benchmarks/mlx-gpu/README.md:15-20`, `benchmarks/cross-tool-eval/REPORT.md:138-149`, `:194-195`
+`resolution.rs:25-62` fallback order; `service.rs:1564-1600` signal gate and
+profiling; `:1624-1626` `configured_default_wins`; `:1715-1728` implicit model
+acquisition; `:1814-1856` `embedding_reference`; `:1875-1885` model change needs
+rebuild; `:1940-1951` device persistence, test `:2401-2452`; `:2614-2633`
+implicit remote-default test; `authorization.rs:87-93`, `:97-113`, `:190-199`,
+`:356-365`; `main.rs:568-587` CLI first-search; `manifest.rs:164-199`, `:233-242`;
+`domain/workspace.rs:91-96`; `embedding.rs:34-38`, `:126-144`;
+`transformers/model.rs:958-1002`; `mlx/model.rs:85-87`; `config.rs:96-119`,
+`:144-152`, `:301-311`, `:355-357`, `:466-511`; `seed.rs:55`, `:73-79`,
+`:289-297`, `:309-315`, `:399-401`, `:615-630`; `language_profile.rs:15-21`,
+`:29-46`, `:55-112`; `docs/07-embedding.md:27`, `:39-40`, `:121-122`, `:129-139`;
+`docs/02-cli.md:352-357`; `render.rs:458`, `:469-470`, `:500`;
+`benchmarks/mlx-gpu/README.md:15-20`; `benchmarks/cross-tool-eval/REPORT.md:130-146`.
