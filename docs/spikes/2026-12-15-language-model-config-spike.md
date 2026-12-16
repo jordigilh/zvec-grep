@@ -217,18 +217,21 @@ nothing for indexes that already exist.
 Two prerequisites the original draft of this section omitted:
 
 1. **The authorization preflight must resolve the same model as indexing for a
-   mapped language.** Preflight does not follow the indexing route: it
-   synthesizes default `IndexOptions` (`authorization.rs:190-199`), so with a
-   remote `defaults.embedding` and a local Go route it asks for consent to the
-   *remote* model — the one indexing will not use — and a declined prompt stops
-   `zg --index` before indexing starts. Closing this requires deciding who
-   profiles the repository before preflight runs, which is prerequisite 1 of
-   Option B. #154 shipped without this change, so the divergence stands as a
-   follow-up; a mapped-language workspace with a remote global default still
-   prompts for the wrong model on first index.
+   mapped language.** Index preflight receives the caller's `IndexOptions` but
+   calls `embedding_reference` with `None, false, false` instead of the
+   profiled language and the real indexing flags (`authorization.rs:87-93`), so
+   with a remote `defaults.embedding` and a local Go route it asks for consent
+   to the *remote* model — the one indexing will not use — and a declined
+   prompt stops `zg --index` before indexing starts. (Query preflight diverges
+   further: it synthesizes default `IndexOptions`, `authorization.rs:190-199`.)
+   Closing this requires deciding who profiles the repository before preflight
+   runs, which is prerequisite 1 of Option B. #154 implements Option A without
+   this change, so the divergence stands as a follow-up; a mapped-language
+   workspace with a remote global default still prompts for the wrong model on
+   first index. Both divergences in this list are tracked in #155.
 2. **First-search routing** (see the previous section): the CLI passes a local
    global default as explicit, so the map does not apply on the first search of
-   a new workspace. Also declared out of scope in #154.
+   a new workspace. Also declared out of scope in #154 and tracked in #155.
 
 ## Option B — full-scope routing
 
