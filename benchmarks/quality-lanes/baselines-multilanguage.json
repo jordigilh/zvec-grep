@@ -12,6 +12,22 @@
     "result_limit": 10,
     "binary_identities": [
       {
+        "label": "ubuntu-24.04-ci-49812406749-pr154",
+        "binary_sha256": "522c0d9276cc18495d4ed397500b1109cd557df85d2fb6dadfae3ed2c9001d07",
+        "commit": "7e79993429ed0f5a223977be831d65a5e14f0849",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #154 after the precedence-fix commits (run 49812406749; supersedes the 49690609913 pin, whose binary was built from the pre-fix head). No lane sets defaults.embeddingsByLanguage, so the model resolved per fixture is unchanged and no floor moved. The identity gate skipped the floor comparison pending this pin; measured go 0.64612 (exactly at its floor), python 0.76047, rust 0.73181, typescript 0.69234, java 0.53786, and the four inventory-audit fixtures all above their floors. No floor changed."
+      },
+      {
+        "label": "ubuntu-24.04-ci-49690609913-pr154",
+        "binary_sha256": "f2fe7993863b9f13a053f5af0abc67533f51855b24883a763856f74168e4ecf7",
+        "commit": "df4d77f3c108a333b167acfe42cfa241b567e2f7",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #154 (configurable per-language embedding routes), built from the pre-fix head; superseded by 49812406749 after the precedence fixes. No lane sets defaults.embeddingsByLanguage, so the model resolved per fixture is unchanged and no floor moved. Measured go 0.64517 (floor 0.64612, delta -9.46e-4 inside the 2e-3 tolerance), every other fixture at or above its floor. No floor changed."
+      },
+      {
         "label": "ubuntu-24.04-ci-49646451246-pr152",
         "binary_sha256": "e418b841dc34369c58c3d191c6fc10291b10f72810e935aee6009e42beee6188",
         "commit": "d55d86fe70daba4083d359178a31f546d69a389f",

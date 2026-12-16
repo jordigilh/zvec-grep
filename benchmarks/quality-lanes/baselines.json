@@ -4,6 +4,22 @@
   "provenance": {
     "binary_identities": [
       {
+        "label": "ubuntu-24.04-ci-49812406749-pr154",
+        "binary_sha256": "522c0d9276cc18495d4ed397500b1109cd557df85d2fb6dadfae3ed2c9001d07",
+        "commit": "7e79993429ed0f5a223977be831d65a5e14f0849",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #154 after the precedence-fix commits (run 49812406749; supersedes the 49690609913 pin, whose binary was built from the pre-fix head). No lane sets defaults.embeddingsByLanguage, so the model resolved per fixture is unchanged and no floor moved. The identity gate skipped the floor comparison pending this pin; measured go-workflow-discovery-v1 nDCG@10 0.6461172178 exactly at its floor. go-inventory-audit-v1 was not compared in this run (the gate exits at the first mismatching fixture); it is compared on the next run of the pinned binary. No floor changed."
+      },
+      {
+        "label": "ubuntu-24.04-ci-49690609913-pr154",
+        "binary_sha256": "f2fe7993863b9f13a053f5af0abc67533f51855b24883a763856f74168e4ecf7",
+        "commit": "df4d77f3c108a333b167acfe42cfa241b567e2f7",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #154 (configurable per-language embedding routes), built from the pre-fix head; superseded by 49812406749 after the precedence fixes. No lane sets defaults.embeddingsByLanguage, so the model resolved per fixture is unchanged and no floor moved. Measured go-workflow-discovery-v1 nDCG@10 0.64517 against the 0.64612 floor (delta -9.46e-4, inside the 2e-3 cross-platform tolerance), every other fixture at or above its floor. No floor changed."
+      },
+      {
         "label": "ubuntu-24.04-ci-49646451246-pr152",
         "binary_sha256": "e418b841dc34369c58c3d191c6fc10291b10f72810e935aee6009e42beee6188",
         "commit": "d55d86fe70daba4083d359178a31f546d69a389f",
@@ -416,7 +432,7 @@
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "0885cf5cf7faa6626a8f579b1ea7f0bf2eedec319a61634bca61deb8738fc29c",
+    "baselines-multilanguage.json": "545245bb7a4872214c47883ca16bcc7caf9572c36dea9fb519b78fb85b89fd51",
     "build_identity.py": "ee0e7ec6ff4de1b1b13e6571dde4be336536bcc54f36e2854f6c913c125498c9",
     "check_baselines.py": "8de0f88f23f06bdd9f8206e61d9dd39dc92dd83daf2a3fb63608455582365916",
     "check_baselines_multilanguage.py": "1d0e407bca3baced31303a107ae4740b5fb9657193e55466d320999f5a852f03",

@@ -24,11 +24,17 @@ the dominant one:
 
 | Dominant source language | Built-in model |
 | --- | --- |
-| Go, TypeScript | `local/gte-modernbert-base` |
+| Go | `local/all-minilm-l6-v2-mlx` where the `mlx` feature is built on macOS, otherwise `local/gte-modernbert-base` |
+| TypeScript | `local/gte-modernbert-base` |
 | Python | `local/multilingual-e5-small` |
 | Rust | `local/jina-embeddings-v2-base-code` |
 | Java | `local/qwen3-embedding-0.6b` |
 | Even split, unknown, or unmapped languages | `local/gte-modernbert-base` |
+
+The GPU row trades a little measured quality for indexing throughput: on the Go
+lane the MLX entry measures nDCG@10 0.6299 against 0.6359 for the same model on
+ONNX and 0.6461 for gte (issue #103). It is a different embedding identity, so it
+never shares an index with the gte row.
 
 The other languages in a polyglot repository are still indexed and searchable
 under that model, below their own best but far above no index. An even split
@@ -36,9 +42,48 @@ falls back to the generalist rather than letting one language speak for the
 repository, and Java-dominant repositories accept the largest download
 (`local/qwen3-embedding-0.6b`).
 
-`--embedding`, `ZVEC_GREP_EMBEDDING` and `defaults.embedding` always take
-precedence, and an existing index keeps its stored model, so this inference only
-runs on a fresh workspace. The table comes from the five-lane measurements in
+`--embedding` and `ZVEC_GREP_EMBEDDING` always take precedence, then a
+per-language route configured under `defaults.embeddingsByLanguage`, then
+`defaults.embedding`, and only then the table above. This order also holds on
+implicit builds (a first search without an index): a route outranks a local
+`defaults.embedding`, while a remote `defaults.embedding` still never decides an
+implicit build. An existing index keeps its stored model, so all of this runs on
+a fresh workspace.
+
+## Per-language routes
+
+Point one language at a specific catalog model without touching the compiled
+table:
+
+```json
+{
+  "version": 1,
+  "defaults": {
+    "embeddingsByLanguage": {
+      "go": "local/all-minilm-l6-v2-mlx"
+    },
+    "embedding": "local/gte-modernbert-base"
+  }
+}
+```
+
+Rules:
+
+- keys are the language identifiers `go`, `python`, `rust`, `typescript`,
+  `java`; any other key (including `Go`) is a configuration error, so a typo
+  cannot silently fall back;
+- values are **local** catalog references only; a remote model needs
+  `--allow-remote` per command, which a default cannot carry;
+- the route applies to workspaces that have no stored model — an existing index
+  keeps its model until it is rebuilt with `--embedding`; to return a workspace
+  to routing, rebuild it with the model you want;
+- the map carries a model reference only. Device is runtime state
+  (`--device`, `models.<ref>.device`), and runtime/dtype belong to the catalog
+  entry, not to configuration.
+
+A route can only name a model that already has a catalog entry; selecting among
+measured models is configuration, adding a new one is a code change.
+ The table comes from the five-lane measurements in
 [`benchmarks/quality-lanes/SHAPE_AWARE_FUSION_2026-11-22.md`](../benchmarks/quality-lanes/SHAPE_AWARE_FUSION_2026-11-22.md).
 
 Local models keep workspace content and query text on the machine. Their files
@@ -136,7 +181,8 @@ adopted by an explicit build that already carries remote authorization
 (`--allow-remote` or a grant at the target root); implicit first-search builds
 and unauthorized builds fall back to the built-in language selection, and a
 donor model that cannot be acquired degrades the same way instead of failing
-the index.
+the index. A configured per-language route for the dominant language outranks
+the donor, and the donor outranks the measured table.
 
 ## Local runtime and device
 
