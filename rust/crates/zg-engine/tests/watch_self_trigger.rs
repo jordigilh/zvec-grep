@@ -20,7 +20,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// never manufacture dirty batches from the workspace's own index storage, and
 /// genuine source changes must keep flowing.
 ///
-/// Evidence note: the FSEvents initial-state artifact reproduced
+/// Evidence note: the `FSEvents` initial-state artifact reproduced
 /// deterministically in a standalone notify harness (fresh directories,
 /// stream created microseconds after churn), but does NOT reach a real
 /// `watch_workspace` session started after a completed index on this machine —
@@ -63,9 +63,10 @@ mod macos {
         session.flush_pending().await?;
         let outcome =
             tokio::time::timeout(window, session.next_changes(&bounded_control(window))).await;
+        let leaked = outcome.ok().and_then(std::result::Result::ok);
         assert!(
-            outcome.is_err() || outcome.unwrap().is_err(),
-            "{context} must not deliver a watcher batch"
+            leaked.is_none(),
+            "{context} must not deliver a watcher batch: {leaked:?}"
         );
         Ok(())
     }
@@ -97,7 +98,9 @@ mod macos {
         let info = engine.info(info_options(root)).await?;
         assert!(info.indexed, "workspace must be indexed before watching");
 
-        let session = engine.watch_workspace(root, &TaskControl::default()).await?;
+        let session = engine
+            .watch_workspace(root, &TaskControl::default())
+            .await?;
 
         // (i) The stream-start artifact burst must not manufacture a batch.
         assert_no_batch(&session, Duration::from_secs(6), "stream-start artifact").await?;
@@ -128,8 +131,7 @@ mod macos {
         assert!(
             matches!(
                 &change,
-                &WorkspaceChange::Delete(_)
-                    | &WorkspaceChange::DeletePrefix(_)
+                &WorkspaceChange::Delete(_) | &WorkspaceChange::DeletePrefix(_)
             ),
             "genuine deletion must be delivered: {change:?}"
         );

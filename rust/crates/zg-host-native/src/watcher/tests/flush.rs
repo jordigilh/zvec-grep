@@ -38,6 +38,7 @@ impl Fixture {
                 artifact_window: Duration::ZERO,
                 artifact_deadline: None,
                 artifact_snapshot: BTreeSet::new(),
+                backend_touched: false,
             };
             watcher.refresh(&spec, false).expect("registrations");
             watcher

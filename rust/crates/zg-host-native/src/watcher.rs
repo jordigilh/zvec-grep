@@ -142,6 +142,7 @@ impl WorkspaceWatcherFactoryPort for NativeWatcherFactory {
                 &watcher_overflow,
                 &watcher_notify,
                 poll_interval,
+                config.artifact_window,
             )
         });
         let watcher = tokio::select! {
@@ -289,6 +290,22 @@ struct WatchLoop {
     close: CancellationToken,
 }
 
+/// The post-recovery stabilization deadline must not expire while the
+/// initial-state artifact window is still open: resetting `consecutive_errors`
+/// inside the window would keep a replay-deterministic failure spinning at the
+/// base retry cadence instead of backing off (jordigilh/zvec-grep#157).
+fn stable_after_artifact_window(state: &WatchLoop, now: Instant) -> Instant {
+    let plain = now + Duration::from_secs(1);
+    match state
+        .watcher
+        .as_ref()
+        .and_then(|watcher| watcher.artifact_deadline)
+    {
+        Some(window_end) => plain.max(window_end + Duration::from_secs(1)),
+        None => plain,
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 async fn watch_loop(mut state: WatchLoop) {
     let mut changes = ChangeSet::new(state.config.max_changed_paths);
@@ -331,7 +348,8 @@ async fn watch_loop(mut state: WatchLoop) {
                 match refresh_watcher(&mut state).await {
                     Ok(()) if state.watcher.is_some() && consecutive_errors > 0 => {
                         retry_deadline = None;
-                        stable_deadline = Some(Instant::now() + Duration::from_secs(1));
+                        stable_deadline =
+                            Some(stable_after_artifact_window(&state, Instant::now()));
                     }
                     Ok(()) => {}
                     Err(error) => {
@@ -401,9 +419,20 @@ async fn watch_loop(mut state: WatchLoop) {
                 resume_deadline = state.config.resume_check_interval.map(|interval| now + interval);
             }
             () = sleep_until_option(stable_deadline) => {
-                consecutive_errors = 0;
-                recovery_reconcile_pending = false;
-                stable_deadline = None;
+                // A registration refresh can have re-armed the artifact window
+                // after this deadline was scheduled; never reset the error
+                // budget inside a window (jordigilh/zvec-grep#157).
+                if state
+                    .watcher
+                    .as_ref()
+                    .is_some_and(NativeWatcher::artifact_window_open)
+                {
+                    stable_deadline = Some(stable_after_artifact_window(&state, Instant::now()));
+                } else {
+                    consecutive_errors = 0;
+                    recovery_reconcile_pending = false;
+                    stable_deadline = None;
+                }
             }
             () = sleep_until_option(retry_deadline) => {
                 let root = state.root.clone();
@@ -412,14 +441,15 @@ async fn watch_loop(mut state: WatchLoop) {
                 let overflowed = Arc::clone(&state.overflowed);
                 let notify = Arc::clone(&state.overflow_notify);
                 let interval = state.config.poll_interval;
+                let artifact_window = state.config.artifact_window;
                 let recovered = tokio::task::spawn_blocking(move || create_watcher(
-                    &root, root_is_file, &sender, &overflowed, &notify, interval,
+                    &root, root_is_file, &sender, &overflowed, &notify, interval, artifact_window,
                 )).await.map_err(watcher_error).and_then(|result| result);
                 match recovered {
                     Ok(watcher) => {
                         state.watcher = Some(watcher);
                         retry_deadline = None;
-                        stable_deadline = Some(Instant::now() + Duration::from_secs(1));
+                        stable_deadline = Some(stable_after_artifact_window(&state, Instant::now()));
                         // Reconcile changes missed between backend failure and recovery.
                         changes.require_full_rescan();
                         schedule_flush(&state.config, &mut debounce_deadline, &mut max_wait_deadline);
@@ -447,6 +477,21 @@ async fn watch_loop(mut state: WatchLoop) {
                         let watcher = state.watcher.take();
                         let result = tokio::task::spawn_blocking(move || {
                             let mut watcher = watcher;
+                            // Evaluate the initial-state artifact suppression on the
+                            // raw event, before alias translation can expand it into
+                            // paths outside the frozen snapshot, and skip the
+                            // registration refresh for suppressed events.
+                            let suppressed = watcher.as_ref().is_some_and(|watcher| {
+                                watcher.artifact_window_open()
+                                    && suppresses_stream_start_artifact(
+                                        &event,
+                                        &watcher.artifact_snapshot,
+                                        true,
+                                    )
+                            });
+                            if suppressed {
+                                return (watcher, Ok(Vec::new()));
+                            }
                             let events = watcher.as_ref().map_or_else(|| vec![event.clone()], |watcher| watcher.aliases.translated_events(&event));
                             let result = events.iter().try_fold(NormalizedEvent { changes: Vec::new(), refresh_registration: false }, |mut combined, translated| {
                                 let normalized = normalize_event(&root, root_is_file, translated)?;
@@ -517,7 +562,7 @@ async fn watch_loop(mut state: WatchLoop) {
             match refresh_watcher(&mut state).await {
                 Ok(()) if state.watcher.is_some() && consecutive_errors > 0 => {
                     retry_deadline = None;
-                    stable_deadline = Some(Instant::now() + Duration::from_secs(1));
+                    stable_deadline = Some(stable_after_artifact_window(&state, Instant::now()));
                 }
                 Ok(()) => {}
                 Err(error) => {
@@ -567,6 +612,7 @@ fn create_watcher(
     overflowed: &Arc<AtomicBool>,
     overflow_notify: &Arc<Notify>,
     poll_interval: Option<Duration>,
+    artifact_window: Duration,
 ) -> Result<NativeWatcher, HostError> {
     root.policy.invalidate()?;
     let sender = raw_sender.clone();
@@ -599,11 +645,18 @@ fn create_watcher(
         backend,
         registrations: BTreeMap::new(),
         aliases: WatchAliases::default(),
-        artifact_window: Duration::ZERO,
+        artifact_window,
         artifact_deadline: None,
         artifact_snapshot: BTreeSet::new(),
+        backend_touched: false,
     };
     watcher.refresh(root, root_is_file)?;
+    if !watcher.backend_touched {
+        // Registration discovered nothing to watch (for example a file root);
+        // the window is still armed so the stream's own announcement of the
+        // root cannot manufacture a rescan.
+        watcher.arm_artifact_window(&root.path);
+    }
     Ok(watcher)
 }
 
@@ -614,12 +667,17 @@ fn create_watcher(
 /// and must not manufacture a rescan. Everything else — removals, renames,
 /// content writes, unknown paths, and pathless events — always passes.
 fn suppresses_stream_start_artifact(
-    _event: &Event,
-    _snapshot: &BTreeSet<PathBuf>,
-    _window_open: bool,
+    event: &Event,
+    snapshot: &BTreeSet<PathBuf>,
+    window_open: bool,
 ) -> bool {
-    // Introduced as an inert stub; the GREEN commit implements the predicate.
-    false
+    window_open
+        && !event.paths.is_empty()
+        && event.paths.iter().all(|path| snapshot.contains(path))
+        && matches!(
+            event.kind,
+            EventKind::Create(_) | EventKind::Modify(ModifyKind::Metadata(_))
+        )
 }
 
 fn enqueue_event(
@@ -654,6 +712,9 @@ struct NativeWatcher {
     artifact_deadline: Option<Instant>,
     /// Directories known at the last window arming (registered + canonical forms).
     artifact_snapshot: BTreeSet<PathBuf>,
+    /// Whether the current registration pass touched the OS backend; only a
+    /// real backend call recreates the stream and rearms the window.
+    backend_touched: bool,
 }
 
 #[derive(Default)]
@@ -761,6 +822,46 @@ enum WatchBackend {
 }
 
 impl NativeWatcher {
+    /// Opens the initial-state artifact window: freezes the set of directories
+    /// known right now (registered + canonical forms) and suppresses their
+    /// creation/metadata-modification events until the deadline expires. Called
+    /// at every real stream (re)creation, which is exactly when both the
+    /// registrations and the backend state change together.
+    ///
+    /// The initial-state artifact is an `FSEvents` behavior: the macOS native
+    /// backend announces pre-existing directories once per stream (re)creation.
+    /// Polling and inotify backends never produce it, and suppressing their
+    /// genuine recreation events would lose changes
+    /// (jordigilh/zvec-grep#157).
+    fn arm_artifact_window(&mut self, root: &Path) {
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (root, &self.artifact_window);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if matches!(self.backend, WatchBackend::Poll(_)) {
+                return;
+            }
+            let mut snapshot = BTreeSet::new();
+            for path in
+                std::iter::once(root.to_path_buf()).chain(self.registrations.keys().cloned())
+            {
+                snapshot.insert(path.clone());
+                if let Ok(canonical) = fs::canonicalize(&path) {
+                    snapshot.insert(canonical);
+                }
+            }
+            self.artifact_snapshot = snapshot;
+            self.artifact_deadline = Some(Instant::now() + self.artifact_window);
+        }
+    }
+
+    fn artifact_window_open(&self) -> bool {
+        self.artifact_deadline
+            .is_some_and(|deadline| Instant::now() < deadline)
+    }
+
     fn registered_path_changed(&self, event: &Event) -> bool {
         is_topology_event(event.kind)
             && event.paths.iter().any(|path| {
@@ -779,6 +880,7 @@ impl NativeWatcher {
     }
 
     fn refresh(&mut self, root: &RootSpec, root_is_file: bool) -> Result<(), HostError> {
+        self.backend_touched = false;
         let desired = watch_directories(root, root_is_file, &mut |path| self.register(path))?;
         let stale: Vec<_> = self
             .registrations
@@ -790,6 +892,9 @@ impl NativeWatcher {
             self.unregister(&path);
         }
         self.aliases = desired.aliases;
+        if self.backend_touched {
+            self.arm_artifact_window(&root.path);
+        }
         Ok(())
     }
 
@@ -799,6 +904,7 @@ impl NativeWatcher {
             WatchBackend::Recommended(watcher) => watcher.unwatch(path),
             WatchBackend::Poll(watcher) => watcher.unwatch(path),
         };
+        self.backend_touched = true;
         self.registrations.remove(path);
     }
 
@@ -820,6 +926,7 @@ impl NativeWatcher {
         };
         match result {
             Ok(()) => {
+                self.backend_touched = true;
                 self.registrations.insert(path.to_path_buf(), identity);
                 Ok(())
             }
@@ -981,6 +1088,10 @@ fn resolve_missing_path(path: &Path) -> Option<PathBuf> {
     None
 }
 
+fn is_owned_path(root: &RootSpec, path: &Path) -> bool {
+    root.owned_paths.iter().any(|owned| path.starts_with(owned))
+}
+
 fn is_topology_event(kind: EventKind) -> bool {
     matches!(
         kind,
@@ -999,6 +1110,13 @@ fn normalize_event(
     root_is_file: bool,
     event: &Event,
 ) -> Result<NormalizedEvent, HostError> {
+    // The workspace's own index storage must never mark the workspace dirty,
+    // including for shapes that bypass the policy gates below (kernel-coalesced
+    // rescans, removals, rename sources). Events that carry only owned paths
+    // are the watcher observing its own writes.
+    if !event.paths.is_empty() && event.paths.iter().all(|path| is_owned_path(root, path)) {
+        return Ok(NormalizedEvent::default());
+    }
     let mut normalized = NormalizedEvent::default();
     if event.need_rescan() || matches!(event.kind, EventKind::Any | EventKind::Other) {
         root.policy.invalidate()?;
@@ -1012,6 +1130,9 @@ fn normalize_event(
     let topology_event = is_topology_event(event.kind);
     let control_paths = root.policy.control_paths();
     for (index, path) in event.paths.iter().enumerate() {
+        if is_owned_path(root, path) {
+            continue;
+        }
         if let Some(change) = normalize_policy_change(root, path, topology_event, &control_paths)? {
             normalized.changes.push(change);
             normalized.refresh_registration = true;
@@ -1470,8 +1591,8 @@ mod tests {
         );
 
         // (b) Removal of the index directory itself.
-        let removed = Event::new(EventKind::Remove(RemoveKind::Folder))
-            .add_path(root.join(".zvec-grep"));
+        let removed =
+            Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(root.join(".zvec-grep"));
         assert_eq!(
             normalize_event(&spec, false, &removed)
                 .expect("owned removal")
@@ -1535,7 +1656,7 @@ mod tests {
             EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
             EventKind::Modify(ModifyKind::Metadata(MetadataKind::Extended)),
         ] {
-            let event = Event::new(kind.clone()).add_path(root.clone());
+            let event = Event::new(kind).add_path(root.clone());
             assert!(
                 suppresses_stream_start_artifact(&event, &snapshot, true),
                 "artifact shape {kind:?} must be suppressed inside the window"
@@ -1562,8 +1683,8 @@ mod tests {
         );
 
         // Unknown and mixed paths pass.
-        let unknown = Event::new(EventKind::Create(CreateKind::Folder))
-            .add_path(root.join("elsewhere"));
+        let unknown =
+            Event::new(EventKind::Create(CreateKind::Folder)).add_path(root.join("elsewhere"));
         assert!(!suppresses_stream_start_artifact(&unknown, &snapshot, true));
         let mixed = Event::new(EventKind::Create(CreateKind::Folder))
             .add_path(root.clone())
@@ -1571,6 +1692,9 @@ mod tests {
         assert!(!suppresses_stream_start_artifact(&mixed, &snapshot, true));
     }
 
+    // Uses the real backend through create_watcher, so the artifact window only
+    // arms on macOS FSEvents; inotify and polling never deliver the shapes.
+    #[cfg(target_os = "macos")]
     #[tokio::test(flavor = "multi_thread")]
     async fn stream_start_artifacts_do_not_dirty_the_batch_channel() {
         let temporary = tempfile::tempdir().expect("fixture");
@@ -1584,9 +1708,16 @@ mod tests {
             artifact_window: Duration::from_millis(80),
             ..NativeWatcherConfig::default()
         };
-        let watcher =
-            create_watcher(&spec, false, &raw_sender, &overflowed, &overflow_notify, None)
-                .expect("watcher");
+        let watcher = create_watcher(
+            &spec,
+            false,
+            &raw_sender,
+            &overflowed,
+            &overflow_notify,
+            None,
+            config.artifact_window,
+        )
+        .expect("watcher");
         let (batch_sender, mut batch_receiver) = mpsc::channel(DEFAULT_BATCH_CAPACITY);
         let close = CancellationToken::new();
         let (flush_sender, flush_receiver) = mpsc::channel(1);
@@ -1744,6 +1875,7 @@ mod tests {
             &Arc::new(AtomicBool::new(false)),
             &Arc::new(Notify::new()),
             Some(Duration::from_secs(60)),
+            Duration::ZERO,
         )
         .expect("watcher");
         assert!(

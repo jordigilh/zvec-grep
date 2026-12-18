@@ -111,7 +111,18 @@ impl ZvecGrep {
         let workspace = info
             .workspace_index
             .ok_or_else(|| EngineError::invalid_argument("workspace configuration is missing"))?;
-        let root = file_selection::ScanPolicy::root_spec(&workspace.root, &workspace.scan)?;
+        let mut root = file_selection::ScanPolicy::root_spec(&workspace.root, &workspace.scan)?;
+        // The workspace's own index storage must never feed the watcher: its
+        // writes are self-observations, not user changes. Set the owned paths
+        // here (not in root_spec) so scan-only specs stay unfiltered.
+        let mut owned_paths = Vec::new();
+        for path in [&info.home, &info.index_path] {
+            owned_paths.push(path.clone());
+            if let Ok(canonical) = std::fs::canonicalize(path) {
+                owned_paths.push(canonical);
+            }
+        }
+        root.owned_paths = owned_paths;
         zg_host_native::NativeWatcherFactory::default()
             .watch(&zg_host_native::WatchRequest { root }, control)
             .await
