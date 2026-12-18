@@ -47,6 +47,10 @@ pub struct NativeWatcherConfig {
     pub batch_capacity: usize,
     /// Uses notify's polling backend when set; `None` selects the native backend.
     pub poll_interval: Option<Duration>,
+    /// Suppression window after each stream (re)creation during which the
+    /// backend's initial-state artifact events for already-registered
+    /// directories are dropped instead of manufacturing a dirty rescan.
+    pub artifact_window: Duration,
 }
 
 impl Default for NativeWatcherConfig {
@@ -61,6 +65,7 @@ impl Default for NativeWatcherConfig {
             raw_event_capacity: DEFAULT_RAW_EVENT_CAPACITY,
             batch_capacity: DEFAULT_BATCH_CAPACITY,
             poll_interval: None,
+            artifact_window: Duration::from_secs(5),
         }
     }
 }
@@ -594,9 +599,27 @@ fn create_watcher(
         backend,
         registrations: BTreeMap::new(),
         aliases: WatchAliases::default(),
+        artifact_window: Duration::ZERO,
+        artifact_deadline: None,
+        artifact_snapshot: BTreeSet::new(),
     };
     watcher.refresh(root, root_is_file)?;
     Ok(watcher)
+}
+
+/// Whether an event is part of the backend's initial-state artifact burst that
+/// follows every stream (re)creation: creation or metadata-modification kinds
+/// for directories that already existed at the last window arming. Such events
+/// are the watcher's own announcement of pre-existing state, not user changes,
+/// and must not manufacture a rescan. Everything else — removals, renames,
+/// content writes, unknown paths, and pathless events — always passes.
+fn suppresses_stream_start_artifact(
+    _event: &Event,
+    _snapshot: &BTreeSet<PathBuf>,
+    _window_open: bool,
+) -> bool {
+    // Introduced as an inert stub; the GREEN commit implements the predicate.
+    false
 }
 
 fn enqueue_event(
@@ -625,6 +648,12 @@ struct NativeWatcher {
     backend: WatchBackend,
     registrations: BTreeMap<PathBuf, DirectoryIdentity>,
     aliases: WatchAliases,
+    /// Suppression-window duration applied at each stream (re)creation.
+    artifact_window: Duration,
+    /// Deadline of the open initial-state artifact window, if any.
+    artifact_deadline: Option<Instant>,
+    /// Directories known at the last window arming (registered + canonical forms).
+    artifact_snapshot: BTreeSet<PathBuf>,
 }
 
 #[derive(Default)]
@@ -1147,6 +1176,7 @@ fn normalize_config(mut config: NativeWatcherConfig) -> NativeWatcherConfig {
     config.max_changed_paths = config.max_changed_paths.max(1);
     config.raw_event_capacity = config.raw_event_capacity.max(1);
     config.batch_capacity = config.batch_capacity.max(1);
+    config.artifact_window = config.artifact_window.max(Duration::from_millis(1));
     config
 }
 
@@ -1180,8 +1210,8 @@ fn lock_task(
 mod tests {
     use super::*;
     use crate::PathPolicy;
-    use notify::event::{AccessKind, AccessMode, CreateKind, Flag};
-    use std::sync::atomic::AtomicUsize;
+    use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, Flag, MetadataKind};
+    use std::{collections::BTreeSet, sync::atomic::AtomicUsize};
 
     #[test]
     fn access_events_do_not_displace_changes_or_report_overflow() {
@@ -1419,6 +1449,205 @@ mod tests {
         assert!(result.refresh_registration);
         assert_eq!(result.changes, vec![WorkspaceChange::Rescan]);
     }
+    #[test]
+    fn owned_paths_never_produce_changes() {
+        let temporary = tempfile::tempdir().expect("fixture");
+        let root = temporary.path().join("workspace");
+        fs::create_dir_all(root.join(".zvec-grep/generations")).expect("index home");
+        let mut spec = test_root(&root, temporary.path().join(".rules"));
+        spec.owned_paths = vec![root.join(".zvec-grep")];
+
+        // (a) A kernel-coalesced rescan attributed to the index directory.
+        let rescan = Event::new(EventKind::Other)
+            .set_flag(Flag::Rescan)
+            .add_path(root.join(".zvec-grep"));
+        assert_eq!(
+            normalize_event(&spec, false, &rescan)
+                .expect("owned rescan")
+                .changes,
+            Vec::new(),
+            "owned-path rescan flags must not produce changes"
+        );
+
+        // (b) Removal of the index directory itself.
+        let removed = Event::new(EventKind::Remove(RemoveKind::Folder))
+            .add_path(root.join(".zvec-grep"));
+        assert_eq!(
+            normalize_event(&spec, false, &removed)
+                .expect("owned removal")
+                .changes,
+            Vec::new(),
+            "owned-path removals must not produce changes"
+        );
+
+        // (c) A rename source inside the index storage.
+        let renamed = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::From)))
+            .add_path(root.join(".zvec-grep/generations/g"));
+        assert_eq!(
+            normalize_event(&spec, false, &renamed)
+                .expect("owned rename")
+                .changes,
+            Vec::new(),
+            "owned-path rename sources must not produce changes"
+        );
+
+        // Controls: genuine shapes keep their current behavior.
+        let root_rescan = Event::new(EventKind::Other)
+            .set_flag(Flag::Rescan)
+            .add_path(root.clone());
+        assert_eq!(
+            normalize_event(&spec, false, &root_rescan)
+                .expect("root rescan")
+                .changes,
+            vec![WorkspaceChange::Rescan]
+        );
+        let pathless = Event::new(EventKind::Any);
+        assert_eq!(
+            normalize_event(&spec, false, &pathless)
+                .expect("pathless rescan")
+                .changes,
+            vec![WorkspaceChange::Rescan]
+        );
+        fs::write(root.join("new.rs"), "destination").expect("destination");
+        let mixed = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+            .add_path(root.join(".zvec-grep/generations/g"))
+            .add_path(root.join("new.rs"));
+        assert_eq!(
+            normalize_event(&spec, false, &mixed)
+                .expect("mixed rename")
+                .changes,
+            vec![WorkspaceChange::Upsert(PathBuf::from("new.rs"))],
+            "the non-owned half of a mixed event must survive"
+        );
+    }
+
+    #[test]
+    fn stream_start_artifact_shapes_are_suppressed() {
+        let temporary = tempfile::tempdir().expect("fixture");
+        let root = temporary.path().join("workspace");
+        fs::create_dir_all(root.join("src")).expect("tree");
+        let mut snapshot = BTreeSet::new();
+        snapshot.insert(root.clone());
+        snapshot.insert(root.join("src"));
+
+        for kind in [
+            EventKind::Create(CreateKind::Folder),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Extended)),
+        ] {
+            let event = Event::new(kind.clone()).add_path(root.clone());
+            assert!(
+                suppresses_stream_start_artifact(&event, &snapshot, true),
+                "artifact shape {kind:?} must be suppressed inside the window"
+            );
+        }
+
+        // Window closed: never suppressed.
+        let closed = Event::new(EventKind::Create(CreateKind::Folder)).add_path(root.clone());
+        assert!(!suppresses_stream_start_artifact(&closed, &snapshot, false));
+
+        // Genuine shapes always pass, even in-window.
+        let removed = Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(root.clone());
+        assert!(!suppresses_stream_start_artifact(&removed, &snapshot, true));
+        let renamed =
+            Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Any))).add_path(root.clone());
+        assert!(!suppresses_stream_start_artifact(&renamed, &snapshot, true));
+        let content = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
+            .add_path(root.join("src/lib.rs"));
+        assert!(!suppresses_stream_start_artifact(&content, &snapshot, true));
+        let rescan = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        assert!(
+            !suppresses_stream_start_artifact(&rescan, &snapshot, true),
+            "pathless events must never be suppressed"
+        );
+
+        // Unknown and mixed paths pass.
+        let unknown = Event::new(EventKind::Create(CreateKind::Folder))
+            .add_path(root.join("elsewhere"));
+        assert!(!suppresses_stream_start_artifact(&unknown, &snapshot, true));
+        let mixed = Event::new(EventKind::Create(CreateKind::Folder))
+            .add_path(root.clone())
+            .add_path(root.join("elsewhere"));
+        assert!(!suppresses_stream_start_artifact(&mixed, &snapshot, true));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stream_start_artifacts_do_not_dirty_the_batch_channel() {
+        let temporary = tempfile::tempdir().expect("fixture");
+        let root = temporary.path().join("workspace");
+        fs::create_dir_all(root.join("src")).expect("tree");
+        let spec = test_root(&root, temporary.path().join(".rules"));
+        let (raw_sender, raw_receiver) = mpsc::channel(DEFAULT_RAW_EVENT_CAPACITY);
+        let overflowed = Arc::new(AtomicBool::new(false));
+        let overflow_notify = Arc::new(Notify::new());
+        let config = NativeWatcherConfig {
+            artifact_window: Duration::from_millis(80),
+            ..NativeWatcherConfig::default()
+        };
+        let watcher =
+            create_watcher(&spec, false, &raw_sender, &overflowed, &overflow_notify, None)
+                .expect("watcher");
+        let (batch_sender, mut batch_receiver) = mpsc::channel(DEFAULT_BATCH_CAPACITY);
+        let close = CancellationToken::new();
+        let (flush_sender, flush_receiver) = mpsc::channel(1);
+        let state = WatchLoop {
+            flush_receiver,
+            root: spec,
+            root_is_file: false,
+            config,
+            watcher: Some(watcher),
+            raw_sender: raw_sender.clone(),
+            raw_receiver,
+            overflowed,
+            overflow_notify,
+            batch_sender,
+            close: close.clone(),
+        };
+        let task = tokio::spawn(watch_loop(state));
+
+        // In-window artifact events must be consumed without producing a batch.
+        for kind in [
+            EventKind::Create(CreateKind::Folder),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Extended)),
+        ] {
+            let event = Event::new(kind).add_path(root.clone());
+            raw_sender
+                .send(Ok(event))
+                .await
+                .expect("artifact event queued");
+        }
+        let (acknowledge, acknowledged) = oneshot::channel();
+        flush_sender
+            .send(FlushRequest {
+                reconcile: false,
+                acknowledge,
+            })
+            .await
+            .expect("flush requested");
+        acknowledged.await.expect("flush acknowledged");
+        let leaked = tokio::time::timeout(Duration::from_millis(200), batch_receiver.recv()).await;
+        assert!(
+            leaked.is_err(),
+            "in-window artifact events must not produce a batch: {leaked:?}"
+        );
+
+        // After the window expires, the same shape is delivered again.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let event = Event::new(EventKind::Create(CreateKind::Folder)).add_path(root.clone());
+        raw_sender
+            .send(Ok(event))
+            .await
+            .expect("post-window event queued");
+        let batch = tokio::time::timeout(Duration::from_secs(2), batch_receiver.recv())
+            .await
+            .expect("post-window batch")
+            .expect("batch channel open");
+        assert_eq!(batch.changes, vec![WorkspaceChange::Rescan]);
+
+        close.cancel();
+        let _ = task.await;
+    }
+
     #[cfg(unix)]
     #[test]
     fn canonical_directory_events_and_rename_sources_use_the_discovered_alias() {
