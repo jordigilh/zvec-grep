@@ -912,6 +912,18 @@ impl NativeWatcher {
                 prefixes.push(canonical_parent.join(name));
             }
         }
+        // A registered symlink resolves to its target at seed time, so the
+        // snapshot can hold the target under a path unrelated to the alias —
+        // canonicalizing the now-dangling alias cannot recover it. Prune the
+        // recorded canonical targets of this registration as well.
+        let targets: Vec<PathBuf> = self
+            .aliases
+            .directories
+            .iter()
+            .filter(|(_, alias)| alias.as_path() == path)
+            .map(|(target, _)| target.clone())
+            .collect();
+        prefixes.extend(targets);
         self.artifact_snapshot
             .retain(|entry| !prefixes.iter().any(|prefix| entry.starts_with(prefix)));
     }
@@ -2108,6 +2120,52 @@ mod tests {
             !watcher.artifact_snapshot.contains(&raw_a),
             "a recreated directory must not be re-frozen: its creation event must pass"
         );
+    }
+
+    // A registered symlink seeds its resolved target into the snapshot; when
+    // the registration goes away, the target must be pruned too, or a
+    // recreated target announced on its canonical path would be stale-frozen.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pruning_a_symlink_registration_removes_its_resolved_target() {
+        let temporary = tempfile::tempdir().expect("fixture");
+        let root = temporary.path().join("workspace");
+        let real = root.join("z-real");
+        fs::create_dir_all(&real).expect("target directory");
+        std::os::unix::fs::symlink(&real, root.join("a-alias")).expect("directory alias");
+        let mut spec = test_root(&root, temporary.path().join(".rules"));
+        spec.follow = true;
+        let (sender, _receiver) = mpsc::channel(DEFAULT_RAW_EVENT_CAPACITY);
+        let mut watcher = create_watcher(
+            &spec,
+            false,
+            &sender,
+            &Arc::new(AtomicBool::new(false)),
+            &Arc::new(Notify::new()),
+            None,
+            Duration::from_secs(5),
+        )
+        .expect("watcher");
+        let alias = root.join("a-alias");
+        let canonical_real = fs::canonicalize(&alias).expect("alias resolves to the target");
+        assert_eq!(canonical_real, real.canonicalize().expect("real"));
+        assert!(watcher.artifact_snapshot.contains(&alias));
+        assert!(
+            watcher.artifact_snapshot.contains(&canonical_real),
+            "the seed holds the symlink's resolved target"
+        );
+
+        // The target disappears, so the dangling alias is unregistered; the
+        // resolved target must leave the snapshot with it.
+        fs::remove_dir_all(&real).expect("delete target");
+        watcher
+            .refresh(&spec, false, false)
+            .expect("pruning refresh");
+        assert!(
+            !watcher.artifact_snapshot.contains(&canonical_real),
+            "the resolved target must not survive the alias registration"
+        );
+        assert!(!watcher.artifact_snapshot.contains(&alias));
     }
 
     #[cfg(unix)]
