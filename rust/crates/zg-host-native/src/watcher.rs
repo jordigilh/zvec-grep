@@ -866,8 +866,9 @@ impl NativeWatcher {
     /// through the daemon's reconciliation probe — the daemon marks the
     /// runtime un-reconciled when installing the watcher, so the probe
     /// rescans; eventual reads serve without it until a later event or the
-    /// one-hour reconcile interval. For a file root, the root file itself is
-    /// the single frozen path. A mid-watch-registered directory is re-announced
+    /// one-hour reconcile interval. File roots are never frozen: their
+    /// recreation `Upsert` must pass, and a spurious root-file announcement
+    /// is a bounded no-op refresh. A mid-watch-registered directory is re-announced
     /// by every later stream recreation — one coalesced `RescanDirectory`
     /// each, bounded, since arming only follows a real backend touch.
     /// Pre-fix, the artifact burst masked the seed residual by forcing a
@@ -884,9 +885,17 @@ impl NativeWatcher {
             }
             if seed_snapshot {
                 let mut snapshot = BTreeSet::new();
-                for path in
-                    std::iter::once(root.to_path_buf()).chain(self.registrations.keys().cloned())
-                {
+                // Only directory roots are frozen: a file root has no
+                // unregister to clear its entry, so freezing it would drop
+                // the recreation Upsert when the file is recreated inside the
+                // window. A spurious root-file announcement passing through is
+                // a bounded no-op refresh instead (jordigilh/zvec-grep#158).
+                let mut paths: Vec<PathBuf> = Vec::new();
+                if root.is_dir() {
+                    paths.push(root.to_path_buf());
+                }
+                paths.extend(self.registrations.keys().cloned());
+                for path in paths {
                     snapshot.insert(path.clone());
                     if let Ok(canonical) = fs::canonicalize(&path) {
                         snapshot.insert(canonical);
@@ -914,8 +923,13 @@ impl NativeWatcher {
         }
         // A registered symlink resolves to its target at seed time, so the
         // snapshot can hold the target under a path unrelated to the alias —
-        // canonicalizing the now-dangling alias cannot recover it. Prune the
-        // recorded canonical targets of this registration as well.
+        // canonicalizing the now-dangling alias cannot recover it. Remove the
+        // recorded canonical targets of this registration as exact entries,
+        // and only when no remaining registration still resolves to them: a
+        // target can coincide with another registration's canonical form (for
+        // example the root's watched parent), and that registration's entries
+        // must survive. Entries below an outside-root target belong to their
+        // own registrations and are pruned when those unregister.
         let targets: Vec<PathBuf> = self
             .aliases
             .directories
@@ -923,7 +937,14 @@ impl NativeWatcher {
             .filter(|(_, alias)| alias.as_path() == path)
             .map(|(target, _)| target.clone())
             .collect();
-        prefixes.extend(targets);
+        for target in targets {
+            let still_covered = self.registrations.keys().any(|registered| {
+                fs::canonicalize(registered).is_ok_and(|canonical| canonical == target)
+            });
+            if !still_covered {
+                self.artifact_snapshot.remove(&target);
+            }
+        }
         self.artifact_snapshot
             .retain(|entry| !prefixes.iter().any(|prefix| entry.starts_with(prefix)));
     }
@@ -2166,6 +2187,93 @@ mod tests {
             "the resolved target must not survive the alias registration"
         );
         assert!(!watcher.artifact_snapshot.contains(&alias));
+    }
+
+    // File roots are never frozen: their recreation Upsert must pass, and the
+    // seed covers only the registered parent directory.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn file_roots_are_not_frozen_into_the_artifact_snapshot() {
+        let temporary = tempfile::tempdir().expect("fixture");
+        let root = temporary.path().join("single.rs");
+        fs::write(&root, "fn root() {}").expect("file root");
+        let mut spec = test_root(&root, temporary.path().join(".rules"));
+        spec.recursive = false;
+        let (sender, _receiver) = mpsc::channel(DEFAULT_RAW_EVENT_CAPACITY);
+        let watcher = create_watcher(
+            &spec,
+            true,
+            &sender,
+            &Arc::new(AtomicBool::new(false)),
+            &Arc::new(Notify::new()),
+            None,
+            Duration::from_secs(5),
+        )
+        .expect("watcher");
+        assert!(
+            !watcher.artifact_snapshot.contains(&root),
+            "a file root must never be frozen: its recreation Upsert must pass"
+        );
+        let parent = fs::canonicalize(root.parent().expect("parent")).expect("parent");
+        assert!(
+            watcher.artifact_snapshot.contains(&parent),
+            "the registered parent is still suppressed"
+        );
+    }
+
+    // An alias target outside the root is an ancestor of every snapshot
+    // entry; pruning it must remove only what that alias seeded — the entries
+    // below it, and the target itself when another registration still
+    // resolves to it, must survive.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pruning_an_outside_root_alias_target_is_bounded_to_its_own_entries() {
+        let temporary = tempfile::tempdir().expect("fixture");
+        let root = temporary.path().join("workspace");
+        let real = root.join("z-real");
+        fs::create_dir_all(&real).expect("tree");
+        // up -> .. : the alias resolves to the tempdir, an ancestor of the
+        // whole workspace that the root's parent registration also watches.
+        std::os::unix::fs::symlink("..", root.join("up")).expect("outside alias");
+        let mut spec = test_root(&root, temporary.path().join(".rules"));
+        spec.follow = true;
+        let (sender, _receiver) = mpsc::channel(DEFAULT_RAW_EVENT_CAPACITY);
+        let mut watcher = create_watcher(
+            &spec,
+            false,
+            &sender,
+            &Arc::new(AtomicBool::new(false)),
+            &Arc::new(Notify::new()),
+            None,
+            Duration::from_secs(5),
+        )
+        .expect("watcher");
+        let alias = root.join("up");
+        let outside_target = fs::canonicalize(&alias).expect("alias resolves");
+        assert_eq!(
+            outside_target,
+            temporary.path().canonicalize().expect("tmp")
+        );
+        assert!(watcher.artifact_snapshot.contains(&alias));
+        assert!(watcher.artifact_snapshot.contains(&root));
+        assert!(watcher.artifact_snapshot.contains(&real));
+
+        fs::remove_file(&alias).expect("remove alias");
+        watcher
+            .refresh(&spec, false, false)
+            .expect("pruning refresh");
+        assert!(
+            !watcher.artifact_snapshot.contains(&alias),
+            "the removed alias leaves the snapshot"
+        );
+        assert!(
+            watcher.artifact_snapshot.contains(&root) && watcher.artifact_snapshot.contains(&real),
+            "entries below an outside target must survive the prune"
+        );
+        assert!(
+            watcher.artifact_snapshot.contains(&outside_target),
+            "a target still resolved by a remaining registration is kept"
+        );
     }
 
     #[cfg(unix)]
