@@ -12,6 +12,14 @@
     "result_limit": 10,
     "binary_identities": [
       {
+        "label": "ubuntu-24.04-ci-50496484075-pr158",
+        "binary_sha256": "6ad48220863586b7704fb9ae740a4d0a3c6cebadcc97449db820ee2443d61b33",
+        "commit": "b2ac375a9f597aa99ae23aa0fe445f2e6f216774",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #158 after the symlink-target prune fix (watcher-only; no retrieval-path change). The identity gate skipped the floor comparison pending this pin; measured go 0.64517 (floor 0.64612, delta -9.5e-4 inside the 2e-3 cross-platform tolerance), python 0.76047, rust 0.73181, typescript 0.69234, java 0.53786, and the inventory-audit holdouts all above their floors (rust 0.5049 vs the 0.49756 cross-platform floor exception, typescript 0.40874 vs 0.36840). Supersedes the 50423430039 pin, whose binary predates the CodeRabbit round-2 and round-3 fixes. No lane sets defaults.embeddingsByLanguage and no floor moved."
+      },
+      {
         "label": "ubuntu-24.04-ci-50423430039-pr158",
         "binary_sha256": "359f612cff39bb1006280f681d71c3bb7d73f3e52588b0be72c1536047ba1e1b",
         "commit": "68f127347f50a67e416f7dbf3db89832483b4486",
