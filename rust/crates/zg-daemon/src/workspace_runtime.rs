@@ -75,6 +75,9 @@ struct WorkspaceRuntime {
     watcher_active: AtomicBool,
     dirty_revision: AtomicU64,
     indexed_revision: AtomicU64,
+    /// Watcher batches that marked the workspace dirty, with a summary in the
+    /// logs — the observability the #157 incident lacked.
+    watcher_batches: AtomicU64,
     freshness: Mutex<Freshness>,
     refresh: tokio::sync::Mutex<()>,
 }
@@ -157,6 +160,8 @@ pub(crate) struct WorkspaceRuntimeSnapshot {
     pub watcher_active: bool,
     pub dirty_revision: u64,
     pub indexed_revision: u64,
+    /// Watcher batches that marked the workspace dirty since runtime creation.
+    pub watcher_batches: u64,
 }
 
 #[derive(Debug, Error)]
@@ -714,6 +719,7 @@ impl WorkspaceRuntimeManager {
                 watcher_active: runtime.watcher_active.load(Ordering::Acquire),
                 dirty_revision: runtime.dirty_revision.load(Ordering::Acquire),
                 indexed_revision: runtime.indexed_revision.load(Ordering::Acquire),
+                watcher_batches: runtime.watcher_batches.load(Ordering::Acquire),
             },
         )
     }
@@ -805,6 +811,7 @@ impl WorkspaceRuntimeManager {
                 watcher_active: AtomicBool::new(false),
                 dirty_revision: AtomicU64::new(1),
                 indexed_revision: AtomicU64::new(0),
+                watcher_batches: AtomicU64::new(0),
                 freshness: Mutex::new(Freshness::default()),
                 refresh: tokio::sync::Mutex::new(()),
             })
@@ -1414,6 +1421,15 @@ async fn watch_loop(
         };
         runtime.invalidate_status();
         runtime.dirty_revision.fetch_add(1, Ordering::AcqRel);
+        let batches = runtime.watcher_batches.fetch_add(1, Ordering::Relaxed) + 1;
+        debug!(
+            root = %runtime.canonical_root.display(),
+            changes = batch.changes.len(),
+            first = ?batch.changes.first(),
+            batches,
+            dirty_revision = runtime.dirty_revision.load(Ordering::Acquire),
+            "watcher batch marked the workspace dirty"
+        );
         let mut options = lock(&runtime.index_template).clone();
         // One-operation consent must never authorize later watcher jobs.
         options.allow_remote = false;
@@ -2286,6 +2302,143 @@ mod tests {
         );
         executor.release.add_permits(1);
         manager.inner.scheduler.wait_for_root_idle(&root).await;
+        manager.shutdown_all().await.expect("shutdown");
+    }
+
+    /// Regression for jordigilh/zvec-grep#157: a churning watcher must never
+    /// let a strict search hang without a bounded, distinguishable failure, and
+    /// empty batches must never mark the workspace dirty.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn churning_watcher_bounds_search_admission_with_a_distinguishable_error() {
+        use zg_engine::{
+            ZvecGrep,
+            api::context::{ContextOptions, options::RefreshPolicy},
+        };
+        use zg_transport_mcp::IndexOperationProvider;
+        let workspace = tempdir().expect("workspace");
+        let root = workspace.path().canonicalize().expect("root");
+        let (started, mut jobs) = mpsc::unbounded_channel();
+        let executor = Arc::new(GatedExecutor {
+            started,
+            release: tokio::sync::Semaphore::new(0),
+        });
+        let (sender, receiver) = mpsc::channel(64);
+        let manager = WorkspaceRuntimeManager::new(
+            executor.clone(),
+            Arc::new(ManualWatcherFactory {
+                receiver: Arc::new(tokio::sync::Mutex::new(receiver)),
+                watches: Mutex::new(Vec::new()),
+                closes: Arc::new(AtomicUsize::new(0)),
+            }),
+            SchedulerConfig::default(),
+        );
+        // Seed the runtime and its watch session with a gated background job
+        // so the workspace stays permanently un-reconciled, like the incident.
+        manager
+            .refresh_index(
+                IndexOptions {
+                    root: Some(root.clone()),
+                    ..IndexOptions::default()
+                },
+                false,
+            )
+            .await
+            .expect("background refresh schedules the gated writer");
+        let _running = jobs.recv().await.expect("writer running");
+
+        // Empty batches must never increment the dirty revision. A non-empty
+        // batch follows the empty one through the same ordered channel, so
+        // waiting for its dirty increment proves the empty batch was consumed
+        // first; if it had contributed, the revision would jump by two.
+        let before = manager.runtime_snapshot(&root);
+        sender
+            .send(WorkspaceChangeBatch {
+                changes: Vec::new(),
+            })
+            .await
+            .expect("empty batch delivered");
+        sender
+            .send(WorkspaceChangeBatch {
+                changes: vec![WorkspaceChange::Upsert(PathBuf::from("src/lib.rs"))],
+            })
+            .await
+            .expect("marking batch delivered");
+        let settled = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let snapshot = manager.runtime_snapshot(&root);
+                if snapshot.dirty_revision > before.dirty_revision {
+                    return snapshot;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("marking batch must settle within the test window");
+        assert_eq!(
+            settled.dirty_revision,
+            before.dirty_revision + 1,
+            "empty watcher batches must not mark the workspace dirty"
+        );
+        assert!(
+            settled.watcher_batches > before.watcher_batches,
+            "dirty batches must be observable in the watcher_batches counter"
+        );
+
+        // Flood genuine batches, mimicking a self-triggering watcher.
+        let flooder = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                for _ in 0..200 {
+                    let _ = sender
+                        .send(WorkspaceChangeBatch {
+                            changes: vec![WorkspaceChange::Upsert(PathBuf::from("src/lib.rs"))],
+                        })
+                        .await;
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+        };
+
+        // The strict search must fail fast with the pinned bounded error.
+        let started_at = std::time::Instant::now();
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            manager.search(
+                &ZvecGrep::new(),
+                ContextOptions {
+                    root: Some(root.clone()),
+                    refresh: Some(RefreshPolicy::Wait),
+                    lock_timeout_ms: Some(50),
+                    ..ContextOptions::default()
+                },
+            ),
+        )
+        .await
+        .expect("admission failure must be bounded in time")
+        .expect_err("churning watcher starves strict admission");
+        assert_eq!(error.code(), EngineError::RESOURCE_BUSY);
+        assert_eq!(
+            error.message(),
+            "timed out waiting for search refresh admission"
+        );
+        assert!(
+            started_at.elapsed() < Duration::from_secs(1),
+            "the admission failure must resolve at the lock timeout, not the test window"
+        );
+        flooder.abort();
+        // The flood queued gated watch jobs; release all of them so the root
+        // can drain, otherwise wait_for_root_idle would block forever.
+        executor.release.add_permits(1_000);
+        let drained = tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.inner.scheduler.wait_for_root_idle(&root),
+        )
+        .await;
+        assert!(
+            drained.is_ok(),
+            "releasing the gate must drain the queued watch jobs"
+        );
         manager.shutdown_all().await.expect("shutdown");
     }
 

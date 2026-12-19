@@ -33,8 +33,14 @@ impl Fixture {
                 ),
                 registrations: BTreeMap::new(),
                 aliases: WatchAliases::default(),
+                // Suppression is inert in these fixtures: events are injected
+                // explicitly and must always be processed.
+                artifact_window: Duration::ZERO,
+                artifact_deadline: None,
+                artifact_snapshot: BTreeSet::new(),
+                backend_touched: false,
             };
-            watcher.refresh(&spec, false).expect("registrations");
+            watcher.refresh(&spec, false, false).expect("registrations");
             watcher
         });
         let close = CancellationToken::new();

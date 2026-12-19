@@ -68,6 +68,10 @@ pub struct RootSpec {
     pub max_depth: Option<usize>,
     pub max_file_size_bytes: Option<u64>,
     pub policy: Arc<dyn PathPolicy>,
+    /// Paths owned by the workspace's own index storage. Watcher events under
+    /// them are the workspace's own writes and must never produce changes,
+    /// even for shapes that bypass the policy checks (rescans, removals).
+    pub owned_paths: Vec<PathBuf>,
 }
 
 impl RootSpec {
@@ -80,6 +84,7 @@ impl RootSpec {
             max_depth: None,
             max_file_size_bytes: None,
             policy,
+            owned_paths: Vec::new(),
         }
     }
 }

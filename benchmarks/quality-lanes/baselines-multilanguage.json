@@ -12,6 +12,14 @@
     "result_limit": 10,
     "binary_identities": [
       {
+        "label": "ubuntu-24.04-ci-50423430039-pr158",
+        "binary_sha256": "359f612cff39bb1006280f681d71c3bb7d73f3e52588b0be72c1536047ba1e1b",
+        "commit": "68f127347f50a67e416f7dbf3db89832483b4486",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #158 (watcher self-trigger fix; watcher/daemon-only, no retrieval-path change). The identity gate skipped the floor comparison pending this pin; measured go-workflow-discovery-v1 nDCG@10 0.64612 (exactly at its floor) in the 4-language lane and 0.64517 in the qeval lane, python 0.76106, rust 0.73074, typescript 0.69234, java 0.53786, and the inventory-audit fixtures all above their floors. No lane sets defaults.embeddingsByLanguage and no floor moved."
+      },
+      {
         "label": "ubuntu-24.04-ci-49646451246-pr152",
         "binary_sha256": "e418b841dc34369c58c3d191c6fc10291b10f72810e935aee6009e42beee6188",
         "commit": "d55d86fe70daba4083d359178a31f546d69a389f",
