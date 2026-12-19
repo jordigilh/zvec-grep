@@ -912,11 +912,19 @@ impl NativeWatcher {
     /// never stale-frozen: its recreation `Create` must pass.
     fn prune_artifact_snapshot(&mut self, path: &Path) {
         let mut prefixes = vec![path.to_path_buf()];
-        if let Ok(canonical) = fs::canonicalize(path) {
-            prefixes.push(canonical);
+        if fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.is_symlink()) {
+            // A real directory: its canonical form is itself, safe as a
+            // prefix for the raw/canonical entry pair.
+            if let Ok(canonical) = fs::canonicalize(path) {
+                prefixes.push(canonical);
+            }
         } else if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-            // The directory is already gone; derive its canonical form from
-            // the surviving parent so canonical snapshot entries are pruned too.
+            // The path is a symlink or already gone. Never canonicalize the
+            // symlink itself — that resolves to its target, an unrelated tree
+            // whose entries below an outside-root ancestor would be wiped.
+            // Derive the canonical form of the PATH LOCATION from the
+            // surviving parent instead; the seeded target entry is handled
+            // exactly by the alias lookup below.
             if let Ok(canonical_parent) = fs::canonicalize(parent) {
                 prefixes.push(canonical_parent.join(name));
             }
@@ -2269,6 +2277,64 @@ mod tests {
         assert!(
             watcher.artifact_snapshot.contains(&root) && watcher.artifact_snapshot.contains(&real),
             "entries below an outside target must survive the prune"
+        );
+        assert!(
+            watcher.artifact_snapshot.contains(&outside_target),
+            "a target still resolved by a remaining registration is kept"
+        );
+    }
+
+    // A policy change can unregister a symlink while it still resolves; the
+    // canonicalized alias then points at an outside-root ancestor, and the
+    // prune must not use it as a prefix — only the alias's own entries leave.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pruning_a_resolving_alias_keeps_entries_under_its_target() {
+        let temporary = tempfile::tempdir().expect("fixture");
+        let root = temporary.path().join("workspace");
+        let real = root.join("z-real");
+        fs::create_dir_all(&real).expect("tree");
+        std::os::unix::fs::symlink("..", root.join("up")).expect("outside alias");
+        let mut spec = test_root(&root, temporary.path().join(".rules"));
+        spec.follow = true;
+        let (sender, _receiver) = mpsc::channel(DEFAULT_RAW_EVENT_CAPACITY);
+        let mut watcher = create_watcher(
+            &spec,
+            false,
+            &sender,
+            &Arc::new(AtomicBool::new(false)),
+            &Arc::new(Notify::new()),
+            None,
+            Duration::from_secs(5),
+        )
+        .expect("watcher");
+        let alias = root.join("up");
+        let outside_target = fs::canonicalize(&alias).expect("alias still resolves");
+        assert!(watcher.artifact_snapshot.contains(&alias));
+        assert!(watcher.artifact_snapshot.contains(&root));
+        assert!(watcher.artifact_snapshot.contains(&real));
+
+        // The policy now excludes the alias while it still resolves.
+        let mut excluded = RootSpec::new(
+            root.clone(),
+            Arc::new(TestPolicy {
+                excluded: alias.clone(),
+                control_file: temporary.path().join(".rules"),
+                control_changes: AtomicUsize::new(0),
+                invalidations: AtomicUsize::new(0),
+            }),
+        );
+        excluded.follow = true;
+        watcher
+            .refresh(&excluded, false, false)
+            .expect("pruning refresh");
+        assert!(
+            !watcher.artifact_snapshot.contains(&alias),
+            "the excluded alias leaves the snapshot"
+        );
+        assert!(
+            watcher.artifact_snapshot.contains(&root) && watcher.artifact_snapshot.contains(&real),
+            "entries under the resolving target must survive the prune"
         );
         assert!(
             watcher.artifact_snapshot.contains(&outside_target),
