@@ -40,9 +40,7 @@ impl Fixture {
                 artifact_snapshot: BTreeSet::new(),
                 backend_touched: false,
             };
-            watcher
-                .refresh(&spec, false, ArtifactScope::PreExisting)
-                .expect("registrations");
+            watcher.refresh(&spec, false, false).expect("registrations");
             watcher
         });
         let close = CancellationToken::new();

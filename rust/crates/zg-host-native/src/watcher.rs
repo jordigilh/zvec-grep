@@ -509,7 +509,7 @@ async fn watch_loop(mut state: WatchLoop) {
                                 if let Some(watcher) = &mut watcher
                                     && (normalized.refresh_registration || watcher.registered_path_changed(&event)) {
                                     root.policy.invalidate()?;
-                                    watcher.refresh(&root, root_is_file, ArtifactScope::PreExisting)?;
+                                    watcher.refresh(&root, root_is_file, false)?;
                                 }
                                 Ok(normalized.changes)
                             });
@@ -602,7 +602,7 @@ async fn refresh_watcher(state: &mut WatchLoop) -> Result<(), HostError> {
         let result = root
             .policy
             .invalidate()
-            .and_then(|()| watcher.refresh(&root, root_is_file, ArtifactScope::PreExisting));
+            .and_then(|()| watcher.refresh(&root, root_is_file, false));
         (watcher, result)
     })
     .await
@@ -656,23 +656,19 @@ fn create_watcher(
         artifact_snapshot: BTreeSet::new(),
         backend_touched: false,
     };
-    watcher.refresh(root, root_is_file, ArtifactScope::AllRegistrations)?;
+    watcher.refresh(root, root_is_file, true)?;
     if !watcher.backend_touched {
         // Registration discovered nothing to watch (for example a file root);
         // the window is still armed so the stream's own announcement of the
         // root cannot manufacture a rescan.
-        watcher.arm_artifact_window(
-            &root.path,
-            ArtifactScope::AllRegistrations,
-            &BTreeSet::new(),
-        );
+        watcher.arm_artifact_window(&root.path, true);
     }
     Ok(watcher)
 }
 
 /// Whether an event is part of the backend's initial-state artifact burst that
 /// follows every stream (re)creation: creation or metadata-modification kinds
-/// for directories that already existed at the last window arming. Such events
+/// for directories frozen into the creation-time snapshot. Such events
 /// are the watcher's own announcement of pre-existing state, not user changes,
 /// and must not manufacture a rescan. Everything else — removals, renames,
 /// content writes, unknown paths, and pathless events — always passes.
@@ -720,36 +716,14 @@ struct NativeWatcher {
     artifact_window: Duration,
     /// Deadline of the open initial-state artifact window, if any.
     artifact_deadline: Option<Instant>,
-    /// Directories frozen at the last window arming (registered + canonical
-    /// forms; under the `PreExisting` scope, directories first registered by
-    /// that arming pass are deliberately excluded).
+    /// Directories vouched for at watcher creation (registered + canonical
+    /// forms). Shrinks only as registrations are unregistered — never grows
+    /// between creations: incremental refreshes extend the deadline without
+    /// recomputing membership.
     artifact_snapshot: BTreeSet<PathBuf>,
     /// Whether the current registration pass touched the OS backend; only a
     /// real backend call recreates the stream and rearms the window.
     backend_touched: bool,
-}
-
-/// Which registrations the artifact window may suppress, chosen by the arming
-/// context (jordigilh/zvec-grep#158 review round).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ArtifactScope {
-    /// Suppress artifact events for every registered directory: this arming
-    /// follows a completed index (`watch_workspace` refuses unindexed roots) or
-    /// a recovery that forces a full rescan, so every registration's coverage
-    /// is already scheduled. Residual, named: a directory created after the
-    /// index completed but before this arming is frozen here with no scheduled
-    /// coverage — but file events under it always pass (only directory
-    /// registrations are frozen; for a file root, the root file itself is the
-    /// single frozen path), so only a directory created and left empty in that
-    /// window is deferred to the reconcile interval.
-    AllRegistrations,
-    /// Suppress only directories that were registered before this pass: a
-    /// directory first registered by this pass is new on disk, and its queued
-    /// creation events must pass so the daemon schedules its scan. (The root
-    /// itself is always registered by the first arming, so a recreated root
-    /// never lands here; an unregistered root would simply pass its
-    /// announcement through as a full rescan.)
-    PreExisting,
 }
 
 #[derive(Default)]
@@ -866,58 +840,80 @@ enum WatchBackend {
 }
 
 impl NativeWatcher {
-    /// Opens the initial-state artifact window: freezes the set of directories
-    /// whose coverage is already scheduled (registered + canonical forms;
-    /// under the `PreExisting` scope, directories first registered by this pass
-    /// are excluded) and suppresses their creation/metadata-modification
-    /// events until the deadline expires. Called at every real stream
-    /// (re)creation, which is exactly when both the registrations and the
-    /// backend state change together.
+    /// Arms the initial-state artifact window: sets (or extends) the deadline
+    /// during which creation/metadata-modification events for snapshot members
+    /// are dropped as the backend's own announcement of pre-existing state.
     ///
     /// The initial-state artifact is an `FSEvents` behavior: the macOS native
     /// backend announces pre-existing directories once per stream (re)creation.
     /// Polling and inotify backends never produce it, and suppressing their
-    /// genuine recreation events would lose changes
-    /// (jordigilh/zvec-grep#157).
-    fn arm_artifact_window(
-        &mut self,
-        root: &Path,
-        scope: ArtifactScope,
-        registered_before: &BTreeSet<PathBuf>,
-    ) {
+    /// genuine recreation events would lose changes (jordigilh/zvec-grep#157).
+    ///
+    /// The snapshot is seeded only at watcher creation (`seed_snapshot = true`),
+    /// the one context where every registration's coverage is vouched for by
+    /// construction: `watch_workspace` refuses unindexed roots, and the
+    /// recovery path forces a full rescan. Incremental refreshes
+    /// (`seed_snapshot = false`) extend the deadline only — membership never
+    /// grows between creations, so a directory first registered mid-watch stays
+    /// out of the snapshot until its own creation events pass and schedule its
+    /// scan. The set shrinks only when `unregister` prunes a removed directory.
+    ///
+    /// Residual, named at the seed: a directory created after the index
+    /// snapshot and before watcher creation is frozen here with no scheduled
+    /// coverage — its files' write events predate the session and were never
+    /// queued. Files written after the session starts always pass (suppression
+    /// requires every event path in the snapshot). Strict refreshes recover
+    /// through the daemon's reconciliation probe — the daemon marks the
+    /// runtime un-reconciled when installing the watcher, so the probe
+    /// rescans; eventual reads serve without it until a later event or the
+    /// one-hour reconcile interval. For a file root, the root file itself is
+    /// the single frozen path. A mid-watch-registered directory is re-announced
+    /// by every later stream recreation — one coalesced `RescanDirectory`
+    /// each, bounded, since arming only follows a real backend touch.
+    /// Pre-fix, the artifact burst masked the seed residual by forcing a
+    /// rescan; suppressing it is the trade that fixes jordigilh/zvec-grep#157.
+    fn arm_artifact_window(&mut self, root: &Path, seed_snapshot: bool) {
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (root, scope, registered_before, &self.artifact_window);
+            let _ = (root, seed_snapshot, &self.artifact_window);
         }
         #[cfg(target_os = "macos")]
         {
             if matches!(self.backend, WatchBackend::Poll(_)) {
                 return;
             }
-            let mut snapshot = BTreeSet::new();
-            for path in
-                std::iter::once(root.to_path_buf()).chain(self.registrations.keys().cloned())
-            {
-                if scope == ArtifactScope::PreExisting && !registered_before.contains(&path) {
-                    // First registered by this pass — its on-disk state is
-                    // unknown to this window (it may be genuinely new, or a
-                    // subtree re-expanded after a marker collapse), so its
-                    // queued creation events must pass and schedule its scan.
-                    // The recreated stream's own announcement of it passing
-                    // too is bounded to one coalesced rescan — the next arming
-                    // sees it as pre-existing. A preceding removal of the same
-                    // directory already carried the registration refresh: its
-                    // Remove kind is never suppressed.
-                    continue;
+            if seed_snapshot {
+                let mut snapshot = BTreeSet::new();
+                for path in
+                    std::iter::once(root.to_path_buf()).chain(self.registrations.keys().cloned())
+                {
+                    snapshot.insert(path.clone());
+                    if let Ok(canonical) = fs::canonicalize(&path) {
+                        snapshot.insert(canonical);
+                    }
                 }
-                snapshot.insert(path.clone());
-                if let Ok(canonical) = fs::canonicalize(&path) {
-                    snapshot.insert(canonical);
-                }
+                self.artifact_snapshot = snapshot;
             }
-            self.artifact_snapshot = snapshot;
             self.artifact_deadline = Some(Instant::now() + self.artifact_window);
         }
+    }
+
+    /// Removes the unregistered path and its descendants from the snapshot in
+    /// both raw and canonical forms, so a deleted-then-recreated directory is
+    /// never stale-frozen: its recreation `Create` must pass.
+    fn prune_artifact_snapshot(&mut self, path: &Path) {
+        let mut prefixes = vec![path.to_path_buf()];
+        if let Ok(canonical) = fs::canonicalize(path) {
+            prefixes.push(canonical);
+        } else if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            // The directory is already gone; derive its canonical form from
+            // the surviving parent so canonical snapshot entries are pruned too.
+            if let Ok(canonical_parent) = fs::canonicalize(parent) {
+                prefixes.push(canonical_parent.join(name));
+            }
+        }
+        self.artifact_snapshot
+            .retain(|entry| !prefixes.iter().any(|prefix| entry.starts_with(prefix)));
     }
 
     fn artifact_window_open(&self) -> bool {
@@ -946,10 +942,9 @@ impl NativeWatcher {
         &mut self,
         root: &RootSpec,
         root_is_file: bool,
-        scope: ArtifactScope,
+        seed_snapshot: bool,
     ) -> Result<(), HostError> {
         self.backend_touched = false;
-        let registered_before: BTreeSet<PathBuf> = self.registrations.keys().cloned().collect();
         let desired = watch_directories(root, root_is_file, &mut |path| self.register(path))?;
         let stale: Vec<_> = self
             .registrations
@@ -962,7 +957,7 @@ impl NativeWatcher {
         }
         self.aliases = desired.aliases;
         if self.backend_touched {
-            self.arm_artifact_window(&root.path, scope, &registered_before);
+            self.arm_artifact_window(&root.path, seed_snapshot);
         }
         Ok(())
     }
@@ -975,6 +970,7 @@ impl NativeWatcher {
         };
         self.backend_touched = true;
         self.registrations.remove(path);
+        self.prune_artifact_snapshot(path);
     }
 
     fn register(&mut self, path: &Path) -> Result<(), HostError> {
@@ -1938,7 +1934,7 @@ mod tests {
         // registers it, and its creation event is still queued in-window.
         fs::create_dir_all(root.join("b/inner")).expect("new tree");
         watcher
-            .refresh(&spec, false, ArtifactScope::PreExisting)
+            .refresh(&spec, false, false)
             .expect("incremental refresh");
 
         // P-B1: the pre-existing directory stays frozen in the snapshot; the
@@ -1948,6 +1944,22 @@ mod tests {
         assert!(
             !watcher.artifact_snapshot.contains(&root.join("b")),
             "newly-registered directories must not be frozen into the snapshot"
+        );
+
+        // P-D2: a second incremental pass (registering another new directory)
+        // must not freeze the first pass's new directory either — the snapshot
+        // never grows between creations.
+        fs::create_dir_all(root.join("c")).expect("second new tree");
+        watcher
+            .refresh(&spec, false, false)
+            .expect("second incremental refresh");
+        assert!(
+            !watcher.artifact_snapshot.contains(&root.join("b")),
+            "a later pass must never freeze a mid-watch-registered directory"
+        );
+        assert!(
+            !watcher.artifact_snapshot.contains(&root.join("c")),
+            "the second pass's own registration stays unfrozen"
         );
 
         let (batch_sender, mut batch_receiver) = mpsc::channel(DEFAULT_BATCH_CAPACITY);
@@ -2020,8 +2032,7 @@ mod tests {
 
         // P-B4: the artifact suppression only freezes directories; file events
         // under a frozen directory always pass, which is also what bounds the
-        // AllRegistrations residual to directories left empty in the
-        // index-to-watch window.
+        // seed residual to directories left empty in the index-to-watch window.
         raw_sender
             .send(Ok(Event::new(EventKind::Modify(ModifyKind::Data(
                 DataChange::Content,
@@ -2051,6 +2062,52 @@ mod tests {
 
         close.cancel();
         let _ = task.await;
+    }
+
+    // P-D3: unregistering a seeded directory prunes it (raw and canonical
+    // forms), so a later recreation is not stale-frozen and its creation
+    // event passes.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unregistered_directories_are_pruned_from_the_artifact_snapshot() {
+        let temporary = tempfile::tempdir().expect("fixture");
+        let root = temporary.path().join("workspace");
+        fs::create_dir_all(root.join("a")).expect("seeded tree");
+        let spec = test_root(&root, temporary.path().join(".rules"));
+        let (sender, _receiver) = mpsc::channel(DEFAULT_RAW_EVENT_CAPACITY);
+        let mut watcher = create_watcher(
+            &spec,
+            false,
+            &sender,
+            &Arc::new(AtomicBool::new(false)),
+            &Arc::new(Notify::new()),
+            None,
+            Duration::from_secs(5),
+        )
+        .expect("watcher");
+        let raw_a = root.join("a");
+        let canonical_a = fs::canonicalize(&raw_a).expect("canonical");
+        assert!(watcher.artifact_snapshot.contains(&raw_a));
+        assert!(watcher.artifact_snapshot.contains(&canonical_a));
+
+        fs::remove_dir_all(&raw_a).expect("delete seeded directory");
+        watcher
+            .refresh(&spec, false, false)
+            .expect("pruning refresh");
+        assert!(
+            !watcher.artifact_snapshot.contains(&raw_a)
+                && !watcher.artifact_snapshot.contains(&canonical_a),
+            "unregistered directories must leave the snapshot in both path forms"
+        );
+
+        fs::create_dir(&raw_a).expect("recreate directory");
+        watcher
+            .refresh(&spec, false, false)
+            .expect("recreation refresh");
+        assert!(
+            !watcher.artifact_snapshot.contains(&raw_a),
+            "a recreated directory must not be re-frozen: its creation event must pass"
+        );
     }
 
     #[cfg(unix)]
@@ -2160,7 +2217,7 @@ mod tests {
         assert!(!watcher.registrations.contains_key(&directory.join("src")));
         fs::remove_dir_all(&marker).expect("remove directory marker");
         watcher
-            .refresh(&spec, false, ArtifactScope::PreExisting)
+            .refresh(&spec, false, false)
             .expect("reopen subtree");
         assert!(
             watcher
@@ -2169,7 +2226,7 @@ mod tests {
         );
         fs::write(&marker, "marker file").expect("create file marker");
         watcher
-            .refresh(&spec, false, ArtifactScope::PreExisting)
+            .refresh(&spec, false, false)
             .expect("close subtree again");
         assert!(watcher.registrations.contains_key(&directory));
         assert!(!watcher.registrations.contains_key(&directory.join("src")));
