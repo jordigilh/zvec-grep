@@ -482,17 +482,23 @@ async fn watch_loop(mut state: WatchLoop) {
                             // paths outside the frozen snapshot, and skip the
                             // registration refresh for suppressed events.
                             let suppressed = watcher.as_ref().is_some_and(|watcher| {
-                                watcher.artifact_window_open()
-                                    && suppresses_stream_start_artifact(
-                                        &event,
-                                        &watcher.artifact_snapshot,
-                                        true,
-                                    )
+                                suppresses_stream_start_artifact(
+                                    &event,
+                                    &watcher.artifact_snapshot,
+                                    watcher.artifact_window_open(),
+                                )
                             });
                             if suppressed {
                                 return (watcher, Ok(Vec::new()));
                             }
-                            let events = watcher.as_ref().map_or_else(|| vec![event.clone()], |watcher| watcher.aliases.translated_events(&event));
+                            let events = watcher.as_ref().map_or_else(
+                                || vec![event.clone()],
+                                |watcher| {
+                                    watcher
+                                        .aliases
+                                        .translated_events(&event, &root.owned_paths)
+                                },
+                            );
                             let result = events.iter().try_fold(NormalizedEvent { changes: Vec::new(), refresh_registration: false }, |mut combined, translated| {
                                 let normalized = normalize_event(&root, root_is_file, translated)?;
                                 combined.changes.extend(normalized.changes);
@@ -503,7 +509,7 @@ async fn watch_loop(mut state: WatchLoop) {
                                 if let Some(watcher) = &mut watcher
                                     && (normalized.refresh_registration || watcher.registered_path_changed(&event)) {
                                     root.policy.invalidate()?;
-                                    watcher.refresh(&root, root_is_file)?;
+                                    watcher.refresh(&root, root_is_file, ArtifactScope::PreExisting)?;
                                 }
                                 Ok(normalized.changes)
                             });
@@ -596,7 +602,7 @@ async fn refresh_watcher(state: &mut WatchLoop) -> Result<(), HostError> {
         let result = root
             .policy
             .invalidate()
-            .and_then(|()| watcher.refresh(&root, root_is_file));
+            .and_then(|()| watcher.refresh(&root, root_is_file, ArtifactScope::PreExisting));
         (watcher, result)
     })
     .await
@@ -650,12 +656,16 @@ fn create_watcher(
         artifact_snapshot: BTreeSet::new(),
         backend_touched: false,
     };
-    watcher.refresh(root, root_is_file)?;
+    watcher.refresh(root, root_is_file, ArtifactScope::AllRegistrations)?;
     if !watcher.backend_touched {
         // Registration discovered nothing to watch (for example a file root);
         // the window is still armed so the stream's own announcement of the
         // root cannot manufacture a rescan.
-        watcher.arm_artifact_window(&root.path);
+        watcher.arm_artifact_window(
+            &root.path,
+            ArtifactScope::AllRegistrations,
+            &BTreeSet::new(),
+        );
     }
     Ok(watcher)
 }
@@ -710,11 +720,36 @@ struct NativeWatcher {
     artifact_window: Duration,
     /// Deadline of the open initial-state artifact window, if any.
     artifact_deadline: Option<Instant>,
-    /// Directories known at the last window arming (registered + canonical forms).
+    /// Directories frozen at the last window arming (registered + canonical
+    /// forms; under the `PreExisting` scope, directories first registered by
+    /// that arming pass are deliberately excluded).
     artifact_snapshot: BTreeSet<PathBuf>,
     /// Whether the current registration pass touched the OS backend; only a
     /// real backend call recreates the stream and rearms the window.
     backend_touched: bool,
+}
+
+/// Which registrations the artifact window may suppress, chosen by the arming
+/// context (jordigilh/zvec-grep#158 review round).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ArtifactScope {
+    /// Suppress artifact events for every registered directory: this arming
+    /// follows a completed index (`watch_workspace` refuses unindexed roots) or
+    /// a recovery that forces a full rescan, so every registration's coverage
+    /// is already scheduled. Residual, named: a directory created after the
+    /// index completed but before this arming is frozen here with no scheduled
+    /// coverage — but file events under it always pass (only directory
+    /// registrations are frozen; for a file root, the root file itself is the
+    /// single frozen path), so only a directory created and left empty in that
+    /// window is deferred to the reconcile interval.
+    AllRegistrations,
+    /// Suppress only directories that were registered before this pass: a
+    /// directory first registered by this pass is new on disk, and its queued
+    /// creation events must pass so the daemon schedules its scan. (The root
+    /// itself is always registered by the first arming, so a recreated root
+    /// never lands here; an unregistered root would simply pass its
+    /// announcement through as a full rescan.)
+    PreExisting,
 }
 
 #[derive(Default)]
@@ -724,7 +759,7 @@ struct WatchAliases {
 }
 
 impl WatchAliases {
-    fn translated_events(&self, event: &Event) -> Vec<Event> {
+    fn translated_events(&self, event: &Event, owned_paths: &[PathBuf]) -> Vec<Event> {
         if event.paths.is_empty() {
             return vec![event.clone()];
         }
@@ -732,6 +767,15 @@ impl WatchAliases {
             .paths
             .iter()
             .enumerate()
+            // Filter owned paths while the raw identity is still available:
+            // alias translation below would replace them with non-owned alias
+            // paths the normalize-level filter cannot recognize. Skipping a
+            // raw index also drops that index's topology alias expansion —
+            // desired, since that expansion is how storage-internal removals
+            // would otherwise reach the workspace through an allowed symlink.
+            // Rename direction is preserved: each emitted event's kind is
+            // assigned from the original index before this filter.
+            .filter(|(_, path)| !owned_paths.iter().any(|owned| path.starts_with(owned)))
             .map(|(index, path)| {
                 let mut translated = event.clone();
                 if matches!(
@@ -823,20 +867,27 @@ enum WatchBackend {
 
 impl NativeWatcher {
     /// Opens the initial-state artifact window: freezes the set of directories
-    /// known right now (registered + canonical forms) and suppresses their
-    /// creation/metadata-modification events until the deadline expires. Called
-    /// at every real stream (re)creation, which is exactly when both the
-    /// registrations and the backend state change together.
+    /// whose coverage is already scheduled (registered + canonical forms;
+    /// under the `PreExisting` scope, directories first registered by this pass
+    /// are excluded) and suppresses their creation/metadata-modification
+    /// events until the deadline expires. Called at every real stream
+    /// (re)creation, which is exactly when both the registrations and the
+    /// backend state change together.
     ///
     /// The initial-state artifact is an `FSEvents` behavior: the macOS native
     /// backend announces pre-existing directories once per stream (re)creation.
     /// Polling and inotify backends never produce it, and suppressing their
     /// genuine recreation events would lose changes
     /// (jordigilh/zvec-grep#157).
-    fn arm_artifact_window(&mut self, root: &Path) {
+    fn arm_artifact_window(
+        &mut self,
+        root: &Path,
+        scope: ArtifactScope,
+        registered_before: &BTreeSet<PathBuf>,
+    ) {
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (root, &self.artifact_window);
+            let _ = (root, scope, registered_before, &self.artifact_window);
         }
         #[cfg(target_os = "macos")]
         {
@@ -847,6 +898,18 @@ impl NativeWatcher {
             for path in
                 std::iter::once(root.to_path_buf()).chain(self.registrations.keys().cloned())
             {
+                if scope == ArtifactScope::PreExisting && !registered_before.contains(&path) {
+                    // First registered by this pass — its on-disk state is
+                    // unknown to this window (it may be genuinely new, or a
+                    // subtree re-expanded after a marker collapse), so its
+                    // queued creation events must pass and schedule its scan.
+                    // The recreated stream's own announcement of it passing
+                    // too is bounded to one coalesced rescan — the next arming
+                    // sees it as pre-existing. A preceding removal of the same
+                    // directory already carried the registration refresh: its
+                    // Remove kind is never suppressed.
+                    continue;
+                }
                 snapshot.insert(path.clone());
                 if let Ok(canonical) = fs::canonicalize(&path) {
                     snapshot.insert(canonical);
@@ -879,8 +942,14 @@ impl NativeWatcher {
             })
     }
 
-    fn refresh(&mut self, root: &RootSpec, root_is_file: bool) -> Result<(), HostError> {
+    fn refresh(
+        &mut self,
+        root: &RootSpec,
+        root_is_file: bool,
+        scope: ArtifactScope,
+    ) -> Result<(), HostError> {
         self.backend_touched = false;
+        let registered_before: BTreeSet<PathBuf> = self.registrations.keys().cloned().collect();
         let desired = watch_directories(root, root_is_file, &mut |path| self.register(path))?;
         let stale: Vec<_> = self
             .registrations
@@ -893,7 +962,7 @@ impl NativeWatcher {
         }
         self.aliases = desired.aliases;
         if self.backend_touched {
-            self.arm_artifact_window(&root.path);
+            self.arm_artifact_window(&root.path, scope, &registered_before);
         }
         Ok(())
     }
@@ -1779,6 +1848,211 @@ mod tests {
         let _ = task.await;
     }
 
+    #[test]
+    fn owned_paths_survive_alias_translation() {
+        let temporary = tempfile::tempdir().expect("fixture");
+        let root = temporary.path().canonicalize().expect("root");
+        let owned = root.join(".zvec-grep");
+        let alias = root.join("linked");
+        let mut aliases = WatchAliases::default();
+        aliases.directories.insert(owned.join("gen"), alias.clone());
+        aliases.files.insert(
+            owned.join("gen/file"),
+            BTreeSet::from([alias.join("file-alias")]),
+        );
+        let owned_paths = vec![owned.clone()];
+
+        // P-C1: an owned removal maps through the directory alias to a
+        // non-owned path pre-fix; the raw-index filter must drop it entirely.
+        let event = Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(owned.join("gen"));
+        assert!(
+            aliases.translated_events(&event, &owned_paths).is_empty(),
+            "owned removals must not reach the workspace through an alias"
+        );
+
+        // P-C2: a mixed rename keeps the non-owned half with its original
+        // direction; the owned half is skipped, not merged into the survivor.
+        let destination = root.join("moved.rs");
+        let event = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+            .add_path(owned.join("gen/manifest.json"))
+            .add_path(destination.clone());
+        let translated = aliases.translated_events(&event, &owned_paths);
+        assert_eq!(translated.len(), 1);
+        assert_eq!(
+            translated[0].kind,
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            "the non-owned half keeps the direction of its original index"
+        );
+        assert_eq!(translated[0].paths, vec![destination]);
+
+        // P-C5: an owned topology event that is an ancestor of stored alias
+        // targets must not expand to their non-owned alias paths.
+        let event = Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(owned.clone());
+        assert!(
+            aliases.translated_events(&event, &owned_paths).is_empty(),
+            "owned topology events must not expand into alias paths"
+        );
+
+        // Control: without owned paths the same events translate as before.
+        assert_eq!(
+            aliases
+                .translated_events(
+                    &Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(owned.join("gen")),
+                    &[]
+                )
+                .len(),
+            1
+        );
+    }
+
+    // Uses the real backend through create_watcher, so the artifact window only
+    // arms on macOS FSEvents; inotify and polling never deliver the shapes.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::too_many_lines)]
+    async fn newly_registered_directories_keep_their_creation_events() {
+        let temporary = tempfile::tempdir().expect("fixture");
+        let root = temporary.path().join("workspace");
+        fs::create_dir_all(root.join("a")).expect("pre-existing tree");
+        fs::write(root.join("a/lib.rs"), "fn initial() {}").expect("pre-existing file");
+        let spec = test_root(&root, temporary.path().join(".rules"));
+        let (raw_sender, raw_receiver) = mpsc::channel(DEFAULT_RAW_EVENT_CAPACITY);
+        let overflowed = Arc::new(AtomicBool::new(false));
+        let overflow_notify = Arc::new(Notify::new());
+        let config = NativeWatcherConfig {
+            artifact_window: Duration::from_secs(5),
+            ..NativeWatcherConfig::default()
+        };
+        let mut watcher = create_watcher(
+            &spec,
+            false,
+            &raw_sender,
+            &overflowed,
+            &overflow_notify,
+            None,
+            config.artifact_window,
+        )
+        .expect("watcher");
+
+        // A sibling directory appears on disk; the incremental refresh
+        // registers it, and its creation event is still queued in-window.
+        fs::create_dir_all(root.join("b/inner")).expect("new tree");
+        watcher
+            .refresh(&spec, false, ArtifactScope::PreExisting)
+            .expect("incremental refresh");
+
+        // P-B1: the pre-existing directory stays frozen in the snapshot; the
+        // newly-registered one does not.
+        assert!(watcher.artifact_snapshot.contains(&root));
+        assert!(watcher.artifact_snapshot.contains(&root.join("a")));
+        assert!(
+            !watcher.artifact_snapshot.contains(&root.join("b")),
+            "newly-registered directories must not be frozen into the snapshot"
+        );
+
+        let (batch_sender, mut batch_receiver) = mpsc::channel(DEFAULT_BATCH_CAPACITY);
+        let close = CancellationToken::new();
+        let (flush_sender, flush_receiver) = mpsc::channel(1);
+        let state = WatchLoop {
+            flush_receiver,
+            root: spec,
+            root_is_file: false,
+            config,
+            watcher: Some(watcher),
+            raw_sender: raw_sender.clone(),
+            raw_receiver,
+            overflowed,
+            overflow_notify,
+            batch_sender,
+            close: close.clone(),
+        };
+        let task = tokio::spawn(watch_loop(state));
+
+        // P-B2: the newly-registered directory's creation event passes
+        // in-window and schedules its rescan...
+        raw_sender
+            .send(Ok(
+                Event::new(EventKind::Create(CreateKind::Folder)).add_path(root.join("b"))
+            ))
+            .await
+            .expect("new-tree event queued");
+        let (acknowledge, acknowledged) = oneshot::channel();
+        flush_sender
+            .send(FlushRequest {
+                reconcile: false,
+                acknowledge,
+            })
+            .await
+            .expect("flush requested");
+        acknowledged.await.expect("flush acknowledged");
+        let batch = tokio::time::timeout(Duration::from_secs(2), batch_receiver.recv())
+            .await
+            .expect("new-tree batch")
+            .expect("batch channel open");
+        assert!(
+            batch
+                .changes
+                .contains(&WorkspaceChange::RescanDirectory(PathBuf::from("b"))),
+            "newly-registered directories must keep their creation events: {batch:?}"
+        );
+
+        // ...while the pre-existing directory's artifact shape stays suppressed.
+        raw_sender
+            .send(Ok(
+                Event::new(EventKind::Create(CreateKind::Folder)).add_path(root.join("a"))
+            ))
+            .await
+            .expect("pre-existing event queued");
+        let (acknowledge, acknowledged) = oneshot::channel();
+        flush_sender
+            .send(FlushRequest {
+                reconcile: false,
+                acknowledge,
+            })
+            .await
+            .expect("flush requested");
+        acknowledged.await.expect("flush acknowledged");
+        let leaked = tokio::time::timeout(Duration::from_millis(200), batch_receiver.recv()).await;
+        assert!(
+            leaked.is_err(),
+            "pre-existing directories stay suppressed in-window: {leaked:?}"
+        );
+
+        // P-B4: the artifact suppression only freezes directories; file events
+        // under a frozen directory always pass, which is also what bounds the
+        // AllRegistrations residual to directories left empty in the
+        // index-to-watch window.
+        raw_sender
+            .send(Ok(Event::new(EventKind::Modify(ModifyKind::Data(
+                DataChange::Content,
+            )))
+            .add_path(root.join("a/lib.rs"))))
+            .await
+            .expect("file event queued");
+        let (acknowledge, acknowledged) = oneshot::channel();
+        flush_sender
+            .send(FlushRequest {
+                reconcile: false,
+                acknowledge,
+            })
+            .await
+            .expect("flush requested");
+        acknowledged.await.expect("flush acknowledged");
+        let batch = tokio::time::timeout(Duration::from_secs(2), batch_receiver.recv())
+            .await
+            .expect("file-event batch")
+            .expect("batch channel open");
+        assert!(
+            batch
+                .changes
+                .contains(&WorkspaceChange::Upsert(PathBuf::from("a/lib.rs"))),
+            "file events under frozen directories must pass: {batch:?}"
+        );
+
+        close.cancel();
+        let _ = task.await;
+    }
+
     #[cfg(unix)]
     #[test]
     fn canonical_directory_events_and_rename_sources_use_the_discovered_alias() {
@@ -1795,7 +2069,7 @@ mod tests {
         let event = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
             .add_path(real.join("old.rs"))
             .add_path(real.join("new.rs"));
-        let translated = plan.aliases.translated_events(&event);
+        let translated = plan.aliases.translated_events(&event, &[]);
         assert_eq!(translated.len(), 2);
         assert_eq!(
             translated[0].kind,
@@ -1885,14 +2159,18 @@ mod tests {
         assert!(!watcher.registrations.contains_key(&marker));
         assert!(!watcher.registrations.contains_key(&directory.join("src")));
         fs::remove_dir_all(&marker).expect("remove directory marker");
-        watcher.refresh(&spec, false).expect("reopen subtree");
+        watcher
+            .refresh(&spec, false, ArtifactScope::PreExisting)
+            .expect("reopen subtree");
         assert!(
             watcher
                 .registrations
                 .contains_key(&directory.join("src/deep"))
         );
         fs::write(&marker, "marker file").expect("create file marker");
-        watcher.refresh(&spec, false).expect("close subtree again");
+        watcher
+            .refresh(&spec, false, ArtifactScope::PreExisting)
+            .expect("close subtree again");
         assert!(watcher.registrations.contains_key(&directory));
         assert!(!watcher.registrations.contains_key(&directory.join("src")));
         assert!(

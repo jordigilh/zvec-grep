@@ -1,21 +1,6 @@
 #[allow(dead_code)]
 mod support;
 
-use std::{fs, net::SocketAddr, path::Path, time::Duration};
-
-use support::{EmbeddingServer, index_options, info_options};
-use tempfile::tempdir;
-use zg_engine::{
-    ZvecGrep,
-    api::index::{
-        IndexOptions,
-        options::{Device, EmbeddingModelSpec},
-    },
-};
-use zg_host_native::{TaskControl, WorkspaceChange, WorkspaceWatchSessionPort};
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
 /// End-to-end contract pin for jordigilh/zvec-grep#157: a watch session must
 /// never manufacture dirty batches from the workspace's own index storage, and
 /// genuine source changes must keep flowing.
@@ -28,9 +13,25 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// unit tests in `zg-host-native` carry the RED evidence for the artifact and
 /// owned-path suppression. Ubuntu CI runs inotify, which honors
 /// non-recursive watches and never delivers the artifact.
+///
+/// Every declaration below the gate is used only by the macOS module; keeping
+/// imports inside it avoids unused warnings under the Linux quality gate.
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::*;
+    use std::{fs, net::SocketAddr, path::Path, time::Duration};
+
+    use super::support::{EmbeddingServer, index_options, info_options};
+    use tempfile::tempdir;
+    use zg_engine::{
+        ZvecGrep,
+        api::index::{
+            IndexOptions,
+            options::{Device, EmbeddingModelSpec},
+        },
+    };
+    use zg_host_native::{TaskControl, WorkspaceChange, WorkspaceWatchSessionPort};
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
     fn explicit_options(root: &Path, address: SocketAddr) -> IndexOptions {
         IndexOptions {

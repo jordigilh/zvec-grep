@@ -2309,6 +2309,7 @@ mod tests {
     /// let a strict search hang without a bounded, distinguishable failure, and
     /// empty batches must never mark the workspace dirty.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn churning_watcher_bounds_search_admission_with_a_distinguishable_error() {
         use zg_engine::{
             ZvecGrep,
@@ -2346,7 +2347,10 @@ mod tests {
             .expect("background refresh schedules the gated writer");
         let _running = jobs.recv().await.expect("writer running");
 
-        // Empty batches must never increment the dirty revision.
+        // Empty batches must never increment the dirty revision. A non-empty
+        // batch follows the empty one through the same ordered channel, so
+        // waiting for its dirty increment proves the empty batch was consumed
+        // first; if it had contributed, the revision would jump by two.
         let before = manager.runtime_snapshot(&root);
         sender
             .send(WorkspaceChangeBatch {
@@ -2354,11 +2358,31 @@ mod tests {
             })
             .await
             .expect("empty batch delivered");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        sender
+            .send(WorkspaceChangeBatch {
+                changes: vec![WorkspaceChange::Upsert(PathBuf::from("src/lib.rs"))],
+            })
+            .await
+            .expect("marking batch delivered");
+        let settled = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let snapshot = manager.runtime_snapshot(&root);
+                if snapshot.dirty_revision > before.dirty_revision {
+                    return snapshot;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("marking batch must settle within the test window");
         assert_eq!(
-            manager.runtime_snapshot(&root).dirty_revision,
-            before.dirty_revision,
+            settled.dirty_revision,
+            before.dirty_revision + 1,
             "empty watcher batches must not mark the workspace dirty"
+        );
+        assert!(
+            settled.watcher_batches > before.watcher_batches,
+            "dirty batches must be observable in the watcher_batches counter"
         );
 
         // Flood genuine batches, mimicking a self-triggering watcher.
