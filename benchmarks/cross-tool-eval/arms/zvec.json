@@ -2,8 +2,8 @@
   "schema_version": 1,
   "arm": "zvec-grep",
   "description": "zvec-grep idiom expressions per fixture (combined)",
-  "zg_sha256": "08585ae4f3092aa75bb80672c0da7efd9a9df40765d88de8a075cdcae6ecdb88",
-  "zg_commit": "909bbf5c (fix/157-watcher-loop; watcher self-trigger suppression — owned-path filtering and the persistent creation-seeded artifact snapshot with bounded alias-target pruning and file-root exclusion. Watcher/daemon-only change, no retrieval path or lane model config touched, so every fixture resolves its pinned model; TypeScript split off the shared arm, #103 acceptance test amended to \"only the Go route names an MLX entry\")",
+  "zg_sha256": "c27850e58ee6164c52b2836f6db9d5c1598511ce7cab7c1ced7c4367635d1c54",
+  "zg_commit": "beb8191c (fix/157-watcher-loop; watcher self-trigger suppression — owned-path filtering and the persistent creation-seeded artifact snapshot with bounded alias-target pruning, file-root exclusion, and symlink-safe prune prefixes. Watcher/daemon-only change, no retrieval path or lane model config touched, so every fixture resolves its pinned model; TypeScript split off the shared arm, #103 acceptance test amended to \"only the Go route names an MLX entry\")",
   "zg_sha256_platform": "macos-arm64",
   "zg_pin_policy": "zg_sha256 is the reference-platform (macos-arm64) build sha, verified fail-closed when collecting on that platform. On other platforms (CI builds zg from source) the sha check is replaced by the source pin, enforced by collect_zvec.py: the pinned zg_commit must exist in the repository and the repository's rust/ working tree must match that commit (a PR that changes rust/ must regenerate the out/ artifacts and re-pin zg_commit in the same reviewed change). Build shas are not byte-reproducible across environments and are excluded from the drift comparison; the pin checks are the enforcement points.",
   "fixtures": {
