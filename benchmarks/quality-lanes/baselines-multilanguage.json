@@ -12,6 +12,14 @@
     "result_limit": 10,
     "binary_identities": [
       {
+        "label": "ubuntu-24.04-ci-50576236639-pr158",
+        "binary_sha256": "d18847afd490771f50ed8725bea91bbc3ea86475301b1c360431e79c5dff2a38",
+        "commit": "ab88930c4fe94c6e53ed6822b5fb1f5a59b5d6af",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #158 after the suppressed-event counter (watcher-only; no retrieval-path change). The identity gate skipped the floor comparison pending this pin; measured go 0.64612 (exactly at its floor) in the 4-language lane and 0.64517 in the qeval lane (delta -9.5e-4 inside the 2e-3 cross-platform tolerance), python 0.76047, rust 0.73181, typescript 0.69234, java 0.53786, and the inventory-audit holdouts all above their floors (rust 0.51504 vs the 0.49756 cross-platform floor exception, typescript 0.38620 vs 0.36840). Supersedes the 50548230679 pin. No lane sets defaults.embeddingsByLanguage and no floor moved."
+      },
+      {
         "label": "ubuntu-24.04-ci-50548230679-pr158",
         "binary_sha256": "bd23e88100816b47520342304de0d6ac8688af0e61391eedc88be61334bd411f",
         "commit": "beb8191c8fea17ccdf723a7e05a6af43342624fe",
