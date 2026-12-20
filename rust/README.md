@@ -169,6 +169,38 @@ remain shared at engine scope and follow their own lease lifetime.
 The native engine supports indexing, indexed FTS and vector search, `zg --rg`,
 workspace discovery, `info`, and idempotent `drop_index`.
 
+### Jieba FTS dictionary resolution
+
+Indexed FTS tokenizes with jieba, whose dictionary (`jieba.dict.utf8` and
+`hmm_model.utf8`) the native library loads at FTS time; an unreadable
+dictionary aborts the process inside cppjieba. The engine therefore resolves
+and stages the dictionary itself, in this order:
+
+1. `ZVEC_JIEBA_DICT_DIR` — explicit configuration. When set, the directory
+   must contain both files; an unusable value fails startup with an
+   actionable error instead of being silently ignored.
+2. Install layouts beside the executable: `<exe>/../lib/data/jieba_dict`,
+   `<exe>/../data/jieba_dict`, and `<exe>/data/jieba_dict` (npm packages,
+   the `NATIVE_MACOS` prefix, and the container image all stage it there).
+3. The build-time dictionary directory — a last resort so `cargo test` and
+   dev builds work; it can never shadow a stable install location.
+
+Without `ZVEC_JIEBA_DICT_DIR`, the resolved dictionary is copied into
+`<home>/jieba_dict/` (`ZVEC_GREP_HOME`, default `~/.zvec-grep`) with
+file-level atomic replacement, and the copy is what the process registers —
+deleting the source (a cleaned build worktree, a wiped `node_modules`)
+cannot strand a running daemon whose home is writable; if staging fails
+(for example a read-only home), the process registers the validated source
+directly and prints a warning. `zg --server run` preflights this before
+binding; a broken dictionary fails boot with an actionable message. If the
+registered copy becomes unreadable at runtime, the FTS route degrades with
+an engine error and an attempted re-stage instead of aborting; a non-empty
+but corrupted copy can still abort until the next restart replaces it. When
+no
+valid dictionary can be resolved at all, engine-using commands fail at
+startup with an actionable message rather than aborting later — FTS cannot
+start without it, and this failure is cached for the process lifetime.
+
 Search directly with `zg "where authentication is validated"`, `zg --fts
 "AuthService"`, or `zg --rg -F "AuthService" src`. Management uses flags:
 `zg --index`, `zg --status`, `zg --server`, `zg --config`, `zg --auth`,

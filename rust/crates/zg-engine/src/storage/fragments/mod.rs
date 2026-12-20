@@ -44,6 +44,11 @@ impl Fragments {
         embeddings: &[EmbeddingModelInfo],
         read_only: bool,
     ) -> EngineResult<Self> {
+        // Fragment collections are the only FTS-tokenized tables; verify the
+        // dictionary before any native call that can construct the jieba
+        // tokenizer, so an unreadable dictionary degrades instead of
+        // aborting the process (issue #160).
+        super::jieba::guard()?;
         let mut indexes = BTreeMap::new();
         for embedding in embeddings {
             let dimension = u32::try_from(embedding.dimension)
@@ -129,6 +134,9 @@ impl Fragments {
     }
 
     pub(super) fn write(&self, projections: &BTreeMap<String, Vec<Doc>>) -> EngineResult<()> {
+        // Upserting fragment docs analyzes their `text` field through the
+        // jieba tokenizer inside the native library.
+        super::jieba::guard()?;
         for (model, docs) in projections {
             write_docs(self.index(model)?, docs, "write model fragments")?;
         }
@@ -174,6 +182,9 @@ impl Fragments {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        // The full-text query path constructs the jieba tokenizer lazily in
+        // the native library; guard before handing it any FTS work.
+        super::jieba::guard()?;
         let mut fts = native(Fts::new(), "create full-text request")?;
         native(
             fts.set_match_string(&index_text(query)),
