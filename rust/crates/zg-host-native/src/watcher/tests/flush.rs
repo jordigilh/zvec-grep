@@ -22,6 +22,7 @@ impl Fixture {
         let (batch_sender, batches) = mpsc::channel(16);
         let overflowed = Arc::new(AtomicBool::new(false));
         let overflow_notify = Arc::new(Notify::new());
+        let suppressed_events = Arc::new(AtomicU64::new(0));
         let watcher = healthy.then(|| {
             // These tests inject raw events explicitly. Manual polling keeps OS
             // notifications (including activity in the shared temp parent) out
@@ -39,6 +40,7 @@ impl Fixture {
                 artifact_deadline: None,
                 artifact_snapshot: BTreeSet::new(),
                 backend_touched: false,
+                suppressed_artifact_events: Arc::clone(&suppressed_events),
             };
             watcher.refresh(&spec, false, false).expect("registrations");
             watcher
@@ -62,6 +64,7 @@ impl Fixture {
             overflow_notify,
             batch_sender,
             close: close.clone(),
+            suppressed_events,
         }));
         Self {
             _workspace: workspace,

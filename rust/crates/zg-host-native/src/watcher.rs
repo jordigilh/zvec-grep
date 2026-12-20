@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex as StdMutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -21,7 +21,7 @@ use tokio::{
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::{
     HostError,
@@ -134,6 +134,8 @@ impl WorkspaceWatcherFactoryPort for NativeWatcherFactory {
         let watcher_notify = Arc::clone(&overflow_notify);
         let root_is_file = metadata.is_file();
         let poll_interval = config.poll_interval;
+        let suppressed_events = Arc::new(AtomicU64::new(0));
+        let watcher_suppressed = Arc::clone(&suppressed_events);
         let initialization = tokio::task::spawn_blocking(move || {
             create_watcher(
                 &watcher_root,
@@ -143,6 +145,7 @@ impl WorkspaceWatcherFactoryPort for NativeWatcherFactory {
                 &watcher_notify,
                 poll_interval,
                 config.artifact_window,
+                watcher_suppressed,
             )
         });
         let watcher = tokio::select! {
@@ -171,6 +174,7 @@ impl WorkspaceWatcherFactoryPort for NativeWatcherFactory {
             overflow_notify,
             batch_sender,
             close: close.clone(),
+            suppressed_events,
         }));
         Ok(Arc::new(NativeWatchSession {
             inner: Arc::new(WatchSessionInner {
@@ -288,6 +292,9 @@ struct WatchLoop {
     overflow_notify: Arc<Notify>,
     batch_sender: mpsc::Sender<WorkspaceChangeBatch>,
     close: CancellationToken,
+    /// Shared with the resident watcher and threaded through recoveries so
+    /// the suppressed-event count survives backend recreation.
+    suppressed_events: Arc<AtomicU64>,
 }
 
 /// The post-recovery stabilization deadline must not expire while the
@@ -442,8 +449,9 @@ async fn watch_loop(mut state: WatchLoop) {
                 let notify = Arc::clone(&state.overflow_notify);
                 let interval = state.config.poll_interval;
                 let artifact_window = state.config.artifact_window;
+                let recovered_suppressed = Arc::clone(&state.suppressed_events);
                 let recovered = tokio::task::spawn_blocking(move || create_watcher(
-                    &root, root_is_file, &sender, &overflowed, &notify, interval, artifact_window,
+                    &root, root_is_file, &sender, &overflowed, &notify, interval, artifact_window, recovered_suppressed,
                 )).await.map_err(watcher_error).and_then(|result| result);
                 match recovered {
                     Ok(watcher) => {
@@ -489,6 +497,22 @@ async fn watch_loop(mut state: WatchLoop) {
                                 )
                             });
                             if suppressed {
+                                if let Some(watcher) = watcher.as_ref() {
+                                    // Logged with the running session total; the
+                                    // counter is host-native-internal — a
+                                    // suppressed event produces no batch, so the
+                                    // daemon's watcher_batches never aliases it.
+                                    let dropped = watcher
+                                        .suppressed_artifact_events
+                                        .fetch_add(1, Ordering::Relaxed)
+                                        + 1;
+                                    debug!(
+                                        kind = ?event.kind,
+                                        path = ?event.paths.first(),
+                                        suppressed_artifact_events = dropped,
+                                        "stream-start artifact event suppressed"
+                                    );
+                                }
                                 return (watcher, Ok(Vec::new()));
                             }
                             let events = watcher.as_ref().map_or_else(
@@ -611,6 +635,7 @@ async fn refresh_watcher(state: &mut WatchLoop) -> Result<(), HostError> {
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_watcher(
     root: &RootSpec,
     root_is_file: bool,
@@ -619,6 +644,7 @@ fn create_watcher(
     overflow_notify: &Arc<Notify>,
     poll_interval: Option<Duration>,
     artifact_window: Duration,
+    suppressed_events: Arc<AtomicU64>,
 ) -> Result<NativeWatcher, HostError> {
     root.policy.invalidate()?;
     let sender = raw_sender.clone();
@@ -655,6 +681,7 @@ fn create_watcher(
         artifact_deadline: None,
         artifact_snapshot: BTreeSet::new(),
         backend_touched: false,
+        suppressed_artifact_events: suppressed_events,
     };
     watcher.refresh(root, root_is_file, true)?;
     if !watcher.backend_touched {
@@ -724,6 +751,11 @@ struct NativeWatcher {
     /// Whether the current registration pass touched the OS backend; only a
     /// real backend call recreates the stream and rearms the window.
     backend_touched: bool,
+    /// Artifact events dropped by the suppression window, with a summary in
+    /// the logs. Shared across backend recoveries so the count is per session,
+    /// mirroring the daemon's dirty-batch counter — a suppressed event
+    /// produces no batch, so the two counters never alias (PR #158 review).
+    suppressed_artifact_events: Arc<AtomicU64>,
 }
 
 #[derive(Default)]
@@ -1438,7 +1470,10 @@ mod tests {
     use super::*;
     use crate::PathPolicy;
     use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, Flag, MetadataKind};
-    use std::{collections::BTreeSet, sync::atomic::AtomicUsize};
+    use std::{
+        collections::BTreeSet,
+        sync::atomic::{AtomicU64, AtomicUsize},
+    };
 
     #[test]
     fn access_events_do_not_displace_changes_or_report_overflow() {
@@ -1814,6 +1849,7 @@ mod tests {
             artifact_window: Duration::from_millis(80),
             ..NativeWatcherConfig::default()
         };
+        let suppressed_events = Arc::new(AtomicU64::new(0));
         let watcher = create_watcher(
             &spec,
             false,
@@ -1822,6 +1858,7 @@ mod tests {
             &overflow_notify,
             None,
             config.artifact_window,
+            Arc::clone(&suppressed_events),
         )
         .expect("watcher");
         let (batch_sender, mut batch_receiver) = mpsc::channel(DEFAULT_BATCH_CAPACITY);
@@ -1839,6 +1876,7 @@ mod tests {
             overflow_notify,
             batch_sender,
             close: close.clone(),
+            suppressed_events: Arc::clone(&suppressed_events),
         };
         let task = tokio::spawn(watch_loop(state));
 
@@ -1868,8 +1906,18 @@ mod tests {
             "in-window artifact events must not produce a batch: {leaked:?}"
         );
 
-        // After the window expires, the same shape is delivered again.
+        // P-H1: the dropped events are individually observable — the barrier
+        // settles processing before the ack, so the counter is settled here.
+        let suppressed_in_window = suppressed_events.load(Ordering::Relaxed);
+        assert!(
+            suppressed_in_window >= 2,
+            "each suppressed artifact event must be counted: {suppressed_in_window}"
+        );
+
+        // After the window expires, the same shape is delivered again; the
+        // baseline is taken after the window provably closed.
         tokio::time::sleep(Duration::from_millis(150)).await;
+        let baseline = suppressed_events.load(Ordering::Relaxed);
         let event = Event::new(EventKind::Create(CreateKind::Folder)).add_path(root.clone());
         raw_sender
             .send(Ok(event))
@@ -1880,6 +1928,11 @@ mod tests {
             .expect("post-window batch")
             .expect("batch channel open");
         assert_eq!(batch.changes, vec![WorkspaceChange::Rescan]);
+        assert_eq!(
+            suppressed_events.load(Ordering::Relaxed),
+            baseline,
+            "a delivered event must not grow the suppressed counter"
+        );
 
         close.cancel();
         let _ = task.await;
@@ -1960,6 +2013,7 @@ mod tests {
             artifact_window: Duration::from_secs(5),
             ..NativeWatcherConfig::default()
         };
+        let suppressed_events = Arc::new(AtomicU64::new(0));
         let mut watcher = create_watcher(
             &spec,
             false,
@@ -1968,6 +2022,7 @@ mod tests {
             &overflow_notify,
             None,
             config.artifact_window,
+            Arc::clone(&suppressed_events),
         )
         .expect("watcher");
 
@@ -2018,6 +2073,7 @@ mod tests {
             overflow_notify,
             batch_sender,
             close: close.clone(),
+            suppressed_events,
         };
         let task = tokio::spawn(watch_loop(state));
 
@@ -2124,6 +2180,7 @@ mod tests {
             &Arc::new(Notify::new()),
             None,
             Duration::from_secs(5),
+            Arc::new(AtomicU64::new(0)),
         )
         .expect("watcher");
         let raw_a = root.join("a");
@@ -2173,6 +2230,7 @@ mod tests {
             &Arc::new(Notify::new()),
             None,
             Duration::from_secs(5),
+            Arc::new(AtomicU64::new(0)),
         )
         .expect("watcher");
         let alias = root.join("a-alias");
@@ -2216,6 +2274,7 @@ mod tests {
             &Arc::new(Notify::new()),
             None,
             Duration::from_secs(5),
+            Arc::new(AtomicU64::new(0)),
         )
         .expect("watcher");
         assert!(
@@ -2254,6 +2313,7 @@ mod tests {
             &Arc::new(Notify::new()),
             None,
             Duration::from_secs(5),
+            Arc::new(AtomicU64::new(0)),
         )
         .expect("watcher");
         let alias = root.join("up");
@@ -2306,6 +2366,7 @@ mod tests {
             &Arc::new(Notify::new()),
             None,
             Duration::from_secs(5),
+            Arc::new(AtomicU64::new(0)),
         )
         .expect("watcher");
         let alias = root.join("up");
@@ -2439,6 +2500,7 @@ mod tests {
             &Arc::new(Notify::new()),
             Some(Duration::from_secs(60)),
             Duration::ZERO,
+            Arc::new(AtomicU64::new(0)),
         )
         .expect("watcher");
         assert!(
