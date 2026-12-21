@@ -270,7 +270,7 @@ impl WorkspaceRuntimeManager {
                 engine: Arc::clone(&engine),
             }),
             Arc::new(EngineWatcherFactory { engine }),
-            SchedulerConfig::default(),
+            SchedulerConfig::production(),
             idle_ttl,
         )
     }
@@ -339,7 +339,7 @@ impl WorkspaceRuntimeManager {
         runtime.require_reconciliation();
         let target_revision = runtime.dirty_revision.load(Ordering::Acquire);
         let submitted =
-            runtime.submit_tracked(&self.inner.scheduler, options, JobReason::Manual)?;
+            runtime.submit_tracked(&self.inner.scheduler, options, JobReason::Manual, false)?;
         {
             let manager = self.clone();
             let job_id = submitted.job.id;
@@ -517,8 +517,15 @@ impl WorkspaceRuntimeManager {
             }
             runtime.invalidate_status();
             options.changes = vec![IndexChange::Rescan];
+            // A waiting strict search outranks queued background reindexing
+            // across roots: its job takes the next free running slot.
             let submitted = runtime
-                .submit_tracked(&self.inner.scheduler, options.clone(), JobReason::Watch)
+                .submit_tracked(
+                    &self.inner.scheduler,
+                    options.clone(),
+                    JobReason::Watch,
+                    wait,
+                )
                 .map_err(|error| WorkspaceRuntimeError::from(error).into_engine_error())?;
             let captured_generation = runtime.job_has_full_reconciliation_proof(submitted.job.id)
                 || (submitted.job.reason == JobReason::Watch
@@ -543,6 +550,38 @@ impl WorkspaceRuntimeManager {
             }
             if !wait {
                 return Ok(true);
+            }
+            // Load-aware fail-fast: a strict refresh job outranks every
+            // queued background job, so it only stays queued while both
+            // running slots are occupied. Rather than burning the caller's
+            // whole admission budget behind those jobs, fail fast with the
+            // same bounded error once the start budget elapses; the queued
+            // job stays behind as ordinary background repair.
+            let start_budget =
+                self.inner
+                    .scheduler
+                    .strict_start_budget()
+                    .min(std::time::Duration::from_millis(
+                        options.lock_timeout_ms.unwrap_or(30_000),
+                    ));
+            if !self
+                .inner
+                .scheduler
+                .wait_until_running(submitted.job.id, start_budget)
+                .await
+            {
+                let snapshot = self.inner.scheduler.snapshot();
+                warn!(
+                    root = %runtime.canonical_root.display(),
+                    queued = snapshot.queued,
+                    running = snapshot.running,
+                    projected_wait_ms = self.inner.scheduler.drain_hint()
+                        .map(|hint| u64::try_from(hint.as_millis()).unwrap_or(u64::MAX)),
+                    "strict search refresh could not start within its budget; failing fast"
+                );
+                return Err(EngineError::resource_busy(
+                    "timed out waiting for search refresh admission",
+                ));
             }
             let completed = self
                 .inner
@@ -1382,6 +1421,10 @@ impl Drop for RuntimeManagerInner {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the debounce window, barrier flush, and batch accounting read as one linear loop"
+)]
 async fn watch_loop(
     weak_inner: Weak<RuntimeManagerInner>,
     weak_runtime: Weak<WorkspaceRuntime>,
@@ -1390,12 +1433,74 @@ async fn watch_loop(
     mut barriers: mpsc::Receiver<oneshot::Sender<()>>,
 ) {
     let control = TaskControl::new(cancellation);
+    // Watcher batches debounce per root: the workspace is marked dirty at
+    // receipt (so freshness proofs never miss buffered changes), while the
+    // scheduler submission waits out the quiet window so continuous edits
+    // enqueue one job, not one job per save. Tests run with a zero window,
+    // preserving one-job-per-batch behavior.
+    let (debounce, max_delay) = match weak_inner.upgrade() {
+        Some(inner) => (
+            inner.scheduler.watch_debounce(),
+            inner.scheduler.watch_debounce_max_delay(),
+        ),
+        None => (std::time::Duration::ZERO, std::time::Duration::ZERO),
+    };
+    let mut pending: Vec<IndexChange> = Vec::new();
+    let mut activity: Option<RuntimeActivity> = None;
+    let mut window_started: Option<tokio::time::Instant> = None;
+    let mut quiet_deadline: Option<tokio::time::Instant> = None;
     loop {
+        // The sleep owns a copy of the deadline: when no window is open it
+        // parks far in the future and the arm's precondition disables it.
+        let flush_deadline = quiet_deadline.unwrap_or_else(|| {
+            // A year out: the arm's precondition disables it when no window
+            // is open, so the sleep only parks. Spelled in seconds like
+            // DAEMON_LOG_MAX_AGE; `Duration::from_days` is not const-stable.
+            #[allow(clippy::duration_suboptimal_units)]
+            let far_future = std::time::Duration::from_secs(86_400 * 365);
+            tokio::time::Instant::now() + far_future
+        });
+        let flush = tokio::time::sleep_until(flush_deadline);
+        tokio::pin!(flush);
         let changes = tokio::select! {
             biased;
             batch = session.next_changes(&control) => batch,
-            Some(acknowledge) = barriers.recv() => {
-                let _ = acknowledge.send(());
+            acknowledge = barriers.recv() => {
+                // A flushing caller must never wait behind the debounce
+                // window: submit the buffered batch before acknowledging.
+                if !pending.is_empty()
+                    && acknowledge.is_some()
+                    && let (Some(inner), Some(runtime)) =
+                        (weak_inner.upgrade(), weak_runtime.upgrade())
+                    && !inner.closed.load(Ordering::Acquire)
+                {
+                    submit_watch_batch(
+                        &inner,
+                        &runtime,
+                        std::mem::take(&mut pending),
+                        activity.take(),
+                    );
+                }
+                quiet_deadline = None;
+                window_started = None;
+                if let Some(acknowledge) = acknowledge {
+                    let _ = acknowledge.send(());
+                }
+                continue;
+            }
+            () = &mut flush, if quiet_deadline.is_some() => {
+                if let (Some(inner), Some(runtime)) = (weak_inner.upgrade(), weak_runtime.upgrade())
+                    && !inner.closed.load(Ordering::Acquire)
+                {
+                    submit_watch_batch(
+                        &inner,
+                        &runtime,
+                        std::mem::take(&mut pending),
+                        activity.take(),
+                    );
+                }
+                quiet_deadline = None;
+                window_started = None;
                 continue;
             }
         };
@@ -1416,9 +1521,15 @@ async fn watch_loop(
         if inner.closed.load(Ordering::Acquire) {
             break;
         }
-        let Some(activity) = RuntimeActivity::begin(&runtime, false) else {
-            break;
-        };
+        if activity.is_none() {
+            let Some(admitted) = RuntimeActivity::begin(&runtime, false) else {
+                break;
+            };
+            activity = Some(admitted);
+        }
+        // Dirty accounting happens at receipt, before the debounce window:
+        // a strict search's clean-reconciliation probe can never prove
+        // fresh over changes still sitting in the buffer.
         runtime.invalidate_status();
         runtime.dirty_revision.fetch_add(1, Ordering::AcqRel);
         let batches = runtime.watcher_batches.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1427,49 +1538,78 @@ async fn watch_loop(
             changes = batch.changes.len(),
             first = ?batch.changes.first(),
             batches,
+            pending_before = pending.len(),
             dirty_revision = runtime.dirty_revision.load(Ordering::Acquire),
             "watcher batch marked the workspace dirty"
         );
-        let mut options = lock(&runtime.index_template).clone();
-        // One-operation consent must never authorize later watcher jobs.
-        options.allow_remote = false;
-        options.authorized_remote.clear();
-        options.name = None;
-        options.signal = None;
-        options.on_progress = None;
-        options.root = Some(runtime.canonical_root.clone());
-        options.rebuild = false;
-        options.changes = batch.changes.into_iter().map(map_change).collect();
-        if options.changes.contains(&IndexChange::Rescan) {
+        for change in batch.changes {
+            pending.push(map_change(change));
+        }
+        if pending.contains(&IndexChange::Rescan) {
             runtime.require_reconciliation();
         }
-        let Ok(submitted) = runtime.submit_tracked(&inner.scheduler, options, JobReason::Watch)
-        else {
-            continue;
-        };
-        let scheduler = inner.scheduler.clone();
-        let manager = WorkspaceRuntimeManager {
-            inner: Arc::clone(&inner),
-        };
-        tokio::spawn(async move {
-            let runtime = activity;
-            let Ok(completed) = scheduler.wait(submitted.job.id).await else {
-                runtime.forget_job_proof(submitted.job.id);
-                return;
-            };
-            runtime.complete_job(&completed);
-            if completed.job.state != JobState::Succeeded {
-                return;
-            }
-            if let Err(error) = manager.ensure_watching(Arc::clone(&runtime)).await {
-                warn!(%error, "watch successor could not activate pending configuration");
-            }
-        });
+        let now = tokio::time::Instant::now();
+        window_started.get_or_insert(now);
+        let quiet = now + debounce;
+        let cap = window_started.expect("window started") + max_delay;
+        quiet_deadline = Some(quiet.min(cap));
     }
+    // Buffered batches were already accounted in dirty_revision; dropping
+    // them only defers the work, and the reconciliation flag forces a full
+    // repair on the next refresh.
     if let Some(runtime) = weak_runtime.upgrade() {
         runtime.require_reconciliation();
         runtime.watcher_active.store(false, Ordering::Release);
     }
+}
+
+/// Submits one coalesced watcher batch as a background refresh job and
+/// keeps the runtime alive until the job's completion is settled.
+fn submit_watch_batch(
+    inner: &Arc<RuntimeManagerInner>,
+    runtime: &Arc<WorkspaceRuntime>,
+    changes: Vec<IndexChange>,
+    activity: Option<RuntimeActivity>,
+) {
+    if changes.is_empty() {
+        return;
+    }
+    let mut options = lock(&runtime.index_template).clone();
+    // One-operation consent must never authorize later watcher jobs.
+    options.allow_remote = false;
+    options.authorized_remote.clear();
+    options.name = None;
+    options.signal = None;
+    options.on_progress = None;
+    options.root = Some(runtime.canonical_root.clone());
+    options.rebuild = false;
+    options.changes = changes;
+    let Ok(submitted) = runtime.submit_tracked(&inner.scheduler, options, JobReason::Watch, false)
+    else {
+        return;
+    };
+    let scheduler = inner.scheduler.clone();
+    let manager = WorkspaceRuntimeManager {
+        inner: Arc::clone(inner),
+    };
+    tokio::spawn(async move {
+        // The activity guard taken at batch receipt keeps the runtime alive
+        // through completion, exactly like the pre-debounce watcher loop.
+        let Some(runtime) = activity else {
+            return;
+        };
+        let Ok(completed) = scheduler.wait(submitted.job.id).await else {
+            runtime.forget_job_proof(submitted.job.id);
+            return;
+        };
+        runtime.complete_job(&completed);
+        if completed.job.state != JobState::Succeeded {
+            return;
+        }
+        if let Err(error) = manager.ensure_watching(Arc::clone(&runtime)).await {
+            warn!(%error, "watch successor could not activate pending configuration");
+        }
+    });
 }
 
 fn submission(completed: IndexJobCompletion, reused: bool) -> RuntimeIndexSubmission {

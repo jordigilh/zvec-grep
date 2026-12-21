@@ -11,7 +11,7 @@ use std::{
 
 use async_trait::async_trait;
 use thiserror::Error;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zg_engine::{
@@ -91,6 +91,17 @@ pub(crate) struct IndexJobCompletion {
 pub(crate) struct SchedulerConfig {
     pub concurrency: usize,
     pub queue_capacity: usize,
+    /// Quiet window that coalesces watcher batches per root before one
+    /// scheduler job is submitted. Zero submits on the next poll, preserving
+    /// the historical one-job-per-batch behavior.
+    pub watch_debounce_ms: u64,
+    /// Hard cap on the debounce window measured from the first buffered
+    /// batch, so continuous edits still produce periodic jobs.
+    pub watch_debounce_max_delay_ms: u64,
+    /// How long a strict search-refresh job may wait for its first running
+    /// slot before the strict caller fails fast. Clamped to the caller's
+    /// lock timeout.
+    pub strict_start_budget_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -104,6 +115,22 @@ impl Default for SchedulerConfig {
         Self {
             concurrency: 2,
             queue_capacity: 64,
+            watch_debounce_ms: 0,
+            watch_debounce_max_delay_ms: 0,
+            strict_start_budget_ms: 5_000,
+        }
+    }
+}
+
+/// Production scheduler tuning. Watcher batches debounce per root so
+/// continuously edited worktrees submit one job per quiet window instead of
+/// one job per save; strict searches keep the default fail-fast budget.
+impl SchedulerConfig {
+    pub(crate) fn production() -> Self {
+        Self {
+            watch_debounce_ms: 2_000,
+            watch_debounce_max_delay_ms: 10_000,
+            ..Self::default()
         }
     }
 }
@@ -125,8 +152,8 @@ pub(crate) struct IndexJobScheduler {
 
 struct SchedulerInner {
     executor: Arc<dyn IndexExecutor>,
-    permits: Arc<Semaphore>,
     state: Mutex<SchedulerState>,
+    grants: Notify,
     outstanding: AtomicUsize,
     closed: AtomicBool,
     drained: Notify,
@@ -139,6 +166,15 @@ struct SchedulerState {
     active_by_root: HashMap<PathBuf, Arc<ScheduledJob>>,
     followup_by_root: HashMap<PathBuf, Arc<ScheduledJob>>,
     latest_by_root: HashMap<PathBuf, Arc<ScheduledJob>>,
+    /// Queued jobs waiting for a running slot, in submission order. The
+    /// dispatcher is the only remover: it grants, sweeps on shutdown, or
+    /// drops entries that finished themselves (for example a queued job
+    /// cancelled by its root).
+    waiters: VecDeque<Arc<ScheduledJob>>,
+    running: usize,
+    dispatcher_started: bool,
+    /// Recent job run durations, oldest first, backing the drain hint.
+    recent_durations_ms: VecDeque<u64>,
     finished_job_ids: VecDeque<Uuid>,
 }
 
@@ -163,6 +199,13 @@ struct ScheduledJob {
     options: Mutex<Option<IndexOptions>>,
     cancellation: CancellationToken,
     shared: AtomicBool,
+    /// Strict search-refresh jobs outrank every queued background job for
+    /// the next free running slot. Promotion is monotonic: once a queued
+    /// job is reused by a strict submitter it stays strict.
+    strict: AtomicBool,
+    granted: AtomicBool,
+    grant: Notify,
+    started: Mutex<Option<std::time::Instant>>,
     result: Mutex<Option<IndexResult>>,
     finished: AtomicBool,
     completed: Notify,
@@ -174,24 +217,82 @@ impl IndexJobScheduler {
         Self {
             inner: Arc::new(SchedulerInner {
                 executor,
-                permits: Arc::new(Semaphore::new(concurrency)),
                 state: Mutex::new(SchedulerState::default()),
+                grants: Notify::new(),
                 outstanding: AtomicUsize::new(0),
                 closed: AtomicBool::new(false),
                 drained: Notify::new(),
                 config: SchedulerConfig {
                     concurrency,
                     queue_capacity: config.queue_capacity,
+                    watch_debounce_ms: config.watch_debounce_ms,
+                    watch_debounce_max_delay_ms: config.watch_debounce_max_delay_ms,
+                    strict_start_budget_ms: config.strict_start_budget_ms,
                 },
             }),
         }
     }
 
+    /// Watcher-batch debounce window for the resident watch loop.
+    pub(crate) fn watch_debounce(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.inner.config.watch_debounce_ms)
+    }
+
+    /// Hard cap on the debounce window, measured from the first buffered
+    /// batch of the current window.
+    pub(crate) fn watch_debounce_max_delay(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.inner.config.watch_debounce_max_delay_ms)
+    }
+
+    /// Fail-fast budget for a strict search-refresh job to start running.
+    pub(crate) fn strict_start_budget(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.inner.config.strict_start_budget_ms)
+    }
+
+    /// Rough projected wait for a queued job, from the recent job durations
+    /// and the current queue depth. Log-only advisory signal.
+    pub(crate) fn drain_hint(&self) -> Option<std::time::Duration> {
+        let state = lock(&self.inner.state);
+        let queued = state.waiters.len();
+        let running = state.running;
+        let average = if state.recent_durations_ms.is_empty() {
+            return None;
+        } else {
+            state.recent_durations_ms.iter().sum::<u64>() / state.recent_durations_ms.len() as u64
+        };
+        let slots = self.inner.config.concurrency.max(1);
+        Some(std::time::Duration::from_millis(
+            average.saturating_mul(queued as u64 + running as u64) / slots as u64,
+        ))
+    }
+
     pub(crate) fn submit(
+        &self,
+        canonical_root: PathBuf,
+        options: IndexOptions,
+        reason: JobReason,
+    ) -> Result<SubmitIndexJobResult, SchedulerError> {
+        self.submit_with(canonical_root, options, reason, false)
+    }
+
+    /// Submit a strict search-refresh job. It is granted the next free
+    /// running slot ahead of queued background jobs, and is never rejected
+    /// for background queue pressure.
+    pub(crate) fn submit_strict(
+        &self,
+        canonical_root: PathBuf,
+        options: IndexOptions,
+        reason: JobReason,
+    ) -> Result<SubmitIndexJobResult, SchedulerError> {
+        self.submit_with(canonical_root, options, reason, true)
+    }
+
+    fn submit_with(
         &self,
         canonical_root: PathBuf,
         mut options: IndexOptions,
         reason: JobReason,
+        strict: bool,
     ) -> Result<SubmitIndexJobResult, SchedulerError> {
         // Naming is an explicit caller mutation, never a background refresh setting.
         if reason == JobReason::Watch {
@@ -208,9 +309,18 @@ impl IndexJobScheduler {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(SchedulerError::Closed);
         }
+        ensure_dispatcher(&self.inner, &mut state);
         if let Some(active) = state.active_by_root.get(&canonical_root).cloned() {
             // Once another caller relies on a job, request cancellation must not stop it.
             active.shared.store(true, Ordering::Release);
+            if strict {
+                // A strict submitter reusing this root's job promotes it, so
+                // its queued position cannot keep starving the search.
+                let promoted = !active.strict.swap(true, Ordering::AcqRel);
+                if promoted && lock(&active.snapshot).state == JobState::Queued {
+                    self.inner.grants.notify_waiters();
+                }
+            }
             let active_snapshot = lock(&active.snapshot).clone();
             let needs_followup = reason == JobReason::Watch
                 || active_snapshot.reason == JobReason::Watch
@@ -237,6 +347,9 @@ impl IndexJobScheduler {
             if needs_followup {
                 if let Some(followup) = state.followup_by_root.get(&canonical_root) {
                     followup.shared.store(true, Ordering::Release);
+                    if strict {
+                        followup.strict.store(true, Ordering::Release);
+                    }
                     merge_options(&mut lock(&followup.options), options);
                     if reason == JobReason::Manual {
                         lock(&followup.snapshot).reason = JobReason::Manual;
@@ -246,8 +359,8 @@ impl IndexJobScheduler {
                         reused: true,
                     });
                 }
-                self.reserve_slot()?;
-                let followup = create_job(canonical_root.clone(), options, reason);
+                self.reserve_slot(strict)?;
+                let followup = create_job(canonical_root.clone(), options, reason, strict);
                 let snapshot = lock(&followup.snapshot).clone();
                 state.jobs.insert(followup.id, Arc::clone(&followup));
                 state.followup_by_root.insert(canonical_root, followup);
@@ -262,8 +375,8 @@ impl IndexJobScheduler {
             });
         }
 
-        self.reserve_slot()?;
-        let job = create_job(canonical_root.clone(), options, reason);
+        self.reserve_slot(strict)?;
+        let job = create_job(canonical_root.clone(), options, reason, strict);
         let snapshot = lock(&job.snapshot).clone();
         state.jobs.insert(job.id, Arc::clone(&job));
         state
@@ -272,8 +385,10 @@ impl IndexJobScheduler {
         state
             .latest_by_root
             .insert(job.canonical_root.clone(), Arc::clone(&job));
+        state.waiters.push_back(Arc::clone(&job));
         drop(state);
-        spawn_job(Arc::clone(&self.inner), job);
+        register_job(Arc::clone(&self.inner), job);
+        self.inner.grants.notify_waiters();
 
         Ok(SubmitIndexJobResult {
             job: snapshot,
@@ -296,6 +411,31 @@ impl IndexJobScheduler {
             .cloned()
             .ok_or(SchedulerError::UnknownJob(id))?;
         Ok(wait_for_job(&job, reporter).await)
+    }
+
+    /// Wait until the job has left the queued state (started running or
+    /// reached a terminal state). Returns `false` only when the budget
+    /// elapsed while the job was still queued.
+    pub(crate) async fn wait_until_running(&self, id: Uuid, budget: std::time::Duration) -> bool {
+        let Some(job) = lock(&self.inner.state).jobs.get(&id).cloned() else {
+            return true;
+        };
+        let deadline = tokio::time::Instant::now()
+            .checked_add(budget)
+            .unwrap_or(tokio::time::Instant::now());
+        loop {
+            let notified = job.grant.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if lock(&job.snapshot).state != JobState::Queued || job.finished.load(Ordering::Acquire)
+            {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            let _ = tokio::time::timeout_at(deadline, notified).await;
+        }
     }
 
     pub(crate) fn snapshot(&self) -> SchedulerSnapshot {
@@ -332,7 +472,7 @@ impl IndexJobScheduler {
             if let Some(ref followup) = followup {
                 followup.cancellation.cancel();
                 finish_cancelled(followup, "indexing was cancelled");
-                mark_finished(&self.inner, &mut state, followup);
+                finish_job_locked(&self.inner, &mut state, followup);
             }
             (active, followup)
         };
@@ -392,9 +532,8 @@ impl IndexJobScheduler {
 
     pub(crate) async fn shutdown(&self) {
         if !self.inner.closed.swap(true, Ordering::AcqRel) {
-            let active = {
+            {
                 let mut state = lock(&self.inner.state);
-                let active = state.active_by_root.values().cloned().collect::<Vec<_>>();
                 let followups = state
                     .followup_by_root
                     .drain()
@@ -406,14 +545,19 @@ impl IndexJobScheduler {
                         &job,
                         "indexing was cancelled because the daemon is shutting down",
                     );
-                    mark_finished(&self.inner, &mut state, &job);
+                    finish_job_locked(&self.inner, &mut state, &job);
                 }
-                active
-            };
+            }
+            // The dispatcher sweeps every registered waiter as cancelled.
+            self.inner.grants.notify_waiters();
+            let active = lock(&self.inner.state)
+                .active_by_root
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
             for job in active {
                 job.cancellation.cancel();
             }
-            self.inner.permits.close();
         }
         loop {
             let notified = self.inner.drained.notified();
@@ -426,7 +570,14 @@ impl IndexJobScheduler {
         }
     }
 
-    fn reserve_slot(&self) -> Result<(), SchedulerError> {
+    fn reserve_slot(&self, strict: bool) -> Result<(), SchedulerError> {
+        // Strict search-refresh jobs are bounded by concurrent searches per
+        // root, not by background queue pressure; a saturated background
+        // queue must not reject them.
+        if strict {
+            self.inner.outstanding.fetch_add(1, Ordering::AcqRel);
+            return Ok(());
+        }
         let maximum_outstanding = self
             .inner
             .config
@@ -445,6 +596,7 @@ fn create_job(
     canonical_root: PathBuf,
     options: IndexOptions,
     reason: JobReason,
+    strict: bool,
 ) -> Arc<ScheduledJob> {
     let id = Uuid::new_v4();
     Arc::new(ScheduledJob {
@@ -461,13 +613,99 @@ fn create_job(
         options: Mutex::new(Some(options)),
         cancellation: CancellationToken::new(),
         shared: AtomicBool::new(reason == JobReason::Watch),
+        strict: AtomicBool::new(strict),
+        granted: AtomicBool::new(false),
+        grant: Notify::new(),
+        started: Mutex::new(None),
         result: Mutex::new(None),
         finished: AtomicBool::new(false),
         completed: Notify::new(),
     })
 }
 
-fn spawn_job(inner: Arc<SchedulerInner>, job: Arc<ScheduledJob>) {
+/// Spawns the dispatcher exactly once. Callers must hold the scheduler
+/// state lock; `submit_with` invokes this before registering a waiter, so
+/// a queued job can never miss its grant.
+fn ensure_dispatcher(inner: &Arc<SchedulerInner>, state: &mut SchedulerState) {
+    if state.dispatcher_started {
+        return;
+    }
+    state.dispatcher_started = true;
+    tokio::spawn(dispatch_loop(Arc::clone(inner)));
+}
+
+/// Grants free running slots to queued jobs. Strict search-refresh jobs
+/// outrank every queued background job; within a class, grants follow
+/// submission order. Running jobs keep their slot to completion.
+async fn dispatch_loop(inner: Arc<SchedulerInner>) {
+    loop {
+        let notified = inner.grants.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        loop {
+            let mut state = lock(&inner.state);
+            if inner.closed.load(Ordering::Acquire) {
+                let stranded = state.waiters.drain(..).collect::<Vec<_>>();
+                for job in stranded {
+                    finish_cancelled(&job, "the daemon job scheduler closed");
+                    finish_job_locked(&inner, &mut state, &job);
+                }
+                return;
+            }
+            if state.running >= inner.config.concurrency {
+                break;
+            }
+            match pick_next_waiter(&inner, &mut state) {
+                Some(job) => {
+                    // Grant under the state lock so submission merging and
+                    // grant order can never interleave.
+                    state.running += 1;
+                    *lock(&job.started) = Some(std::time::Instant::now());
+                    lock(&job.snapshot).state = JobState::Running;
+                    job.granted.store(true, Ordering::Release);
+                    job.grant.notify_waiters();
+                }
+                None => break,
+            }
+        }
+        notified.await;
+    }
+}
+
+/// Removes and returns the next job to run: the oldest strict waiter, else
+/// the oldest waiter. Entries that finished while queued (for example a
+/// cancellation) are finalized and dropped here; the dispatcher is the
+/// only remover of the waiter registry.
+fn pick_next_waiter(
+    inner: &Arc<SchedulerInner>,
+    state: &mut SchedulerState,
+) -> Option<Arc<ScheduledJob>> {
+    while let Some(job) = state.waiters.front().cloned() {
+        if job.finished.load(Ordering::Acquire) {
+            state.waiters.pop_front();
+            continue;
+        }
+        if job.cancellation.is_cancelled() {
+            state.waiters.pop_front();
+            finish_cancelled(&job, "indexing was cancelled");
+            finish_job_locked(inner, state, &job);
+            continue;
+        }
+        // Strict search-refresh jobs outrank every queued background job.
+        let strict_position = state
+            .waiters
+            .iter()
+            .position(|candidate| candidate.strict.load(Ordering::Acquire));
+        let picked = match strict_position {
+            Some(0) | None => state.waiters.pop_front(),
+            Some(position) => state.waiters.remove(position),
+        };
+        return picked;
+    }
+    None
+}
+
+fn register_job(inner: Arc<SchedulerInner>, job: Arc<ScheduledJob>) {
     if let Some(signal) = lock(&job.options)
         .as_ref()
         .and_then(|options| options.signal.clone())
@@ -493,33 +731,48 @@ fn spawn_job(inner: Arc<SchedulerInner>, job: Arc<ScheduledJob>) {
         });
     }
     tokio::spawn(async move {
-        let permit = tokio::select! {
-            () = job.cancellation.cancelled() => {
-                finish_cancelled(&job, "indexing was cancelled");
-                finish_job(&inner, &job);
-                return;
+        // Wait for a dispatcher grant or cancellation. A cancelled waiter
+        // finishes itself; the dispatcher drops its registry entry later.
+        loop {
+            let notified = job.grant.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if job.granted.load(Ordering::Acquire) || job.finished.load(Ordering::Acquire) {
+                break;
             }
-            permit = Arc::clone(&inner.permits).acquire_owned() => permit,
-        };
-        let Ok(_permit) = permit else {
-            finish_cancelled(&job, "the daemon job scheduler closed");
-            finish_job(&inner, &job);
-            return;
-        };
-        if inner.closed.load(Ordering::Acquire) {
-            finish_cancelled(&job, "the daemon job scheduler closed");
-            finish_job(&inner, &job);
+            tokio::select! {
+                biased;
+                () = job.cancellation.cancelled() => {
+                    // Snapshot and finish under the state lock so a
+                    // concurrent dispatcher grant cannot interleave.
+                    let mut state = lock(&inner.state);
+                    if !job.finished.load(Ordering::Acquire) {
+                        finish_cancelled(&job, "indexing was cancelled");
+                        finish_job_locked(&inner, &mut state, &job);
+                    }
+                    return;
+                }
+                () = notified => {},
+            }
+        }
+        if job.finished.load(Ordering::Acquire) {
             return;
         }
-        let mut options = {
-            // submit inspects state and merges options under this same lock.
-            // Claiming must be atomic with that decision or a queued grant can be lost.
-            let _state = lock(&inner.state);
-            lock(&job.snapshot).state = JobState::Running;
-            lock(&job.options)
-                .take()
-                .expect("a queued daemon job must retain its index options")
-        };
+        // A cancellation that raced the grant must not start the executor.
+        if job.cancellation.is_cancelled() {
+            let mut state = lock(&inner.state);
+            if !job.finished.load(Ordering::Acquire) {
+                finish_cancelled(&job, "indexing was cancelled");
+                finish_job_locked(&inner, &mut state, &job);
+            }
+            return;
+        }
+        // Grant happens under the scheduler state lock, and submit stops
+        // merging options once a job is Running, so claiming here cannot
+        // race a submitter.
+        let mut options = lock(&job.options)
+            .take()
+            .expect("a granted daemon job must retain its index options");
         options.signal = Some(job.cancellation.clone());
         let weak_job = Arc::downgrade(&job);
         options.on_progress = Some(
@@ -530,6 +783,14 @@ fn spawn_job(inner: Arc<SchedulerInner>, job: Arc<ScheduledJob>) {
             })
             .prioritize_model_progress(),
         );
+        // If this strand panics or is dropped mid-run, the guard finishes
+        // the job so waiters, slot accounting and shutdown cannot hang. It
+        // must outlive finish_job: dropping it earlier would transiently
+        // publish Failed before the real outcome is recorded.
+        let _guard = FinishOnDrop {
+            inner: Arc::clone(&inner),
+            job: Arc::clone(&job),
+        };
         let outcome = inner.executor.index(options).await;
         match outcome {
             Ok(result) => {
@@ -551,37 +812,87 @@ fn spawn_job(inner: Arc<SchedulerInner>, job: Arc<ScheduledJob>) {
     });
 }
 
+/// Repair guard for a granted job's worker strand. On drop without a
+/// completed finish (a panic mid-run, or a dropped task), the job is
+/// finalized so `outstanding` accounting, waiters and shutdown all drain.
+struct FinishOnDrop {
+    inner: Arc<SchedulerInner>,
+    job: Arc<ScheduledJob>,
+}
+
+impl Drop for FinishOnDrop {
+    fn drop(&mut self) {
+        if self.job.finished.load(Ordering::Acquire) {
+            return;
+        }
+        let mut snapshot = lock(&self.job.snapshot);
+        if snapshot.state != JobState::Running {
+            return;
+        }
+        snapshot.state = JobState::Failed;
+        snapshot.error = Some(job_error(EngineError::internal(
+            "indexing worker terminated without completing",
+        )));
+        drop(snapshot);
+        finish_job(&self.inner, &self.job);
+    }
+}
+
 fn finish_job(inner: &Arc<SchedulerInner>, job: &Arc<ScheduledJob>) {
-    let followup = {
-        let mut state = lock(&inner.state);
-        if state
+    let mut state = lock(&inner.state);
+    finish_job_locked(inner, &mut state, job);
+}
+
+/// Single finisher for a job. Idempotent under the scheduler state lock:
+/// the dispatcher, a cancelling waiter strand and shutdown can all observe
+/// the same job without double-releasing its running slot.
+fn finish_job_locked(inner: &Arc<SchedulerInner>, state: &mut SchedulerState, job: &ScheduledJob) {
+    if job.finished.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // Only a granted job holds a running slot and a start time.
+    if job.granted.load(Ordering::Acquire) {
+        state.running = state.running.saturating_sub(1);
+        if let Some(started) = lock(&job.started).take() {
+            let duration = started.elapsed();
+            state
+                .recent_durations_ms
+                .push_back(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
+            while state.recent_durations_ms.len() > 16 {
+                state.recent_durations_ms.pop_front();
+            }
+        }
+    }
+    if state
+        .active_by_root
+        .get(&job.canonical_root)
+        .is_some_and(|active| active.id == job.id)
+    {
+        state.active_by_root.remove(&job.canonical_root);
+    }
+    let followup = state.followup_by_root.remove(&job.canonical_root);
+    if let Some(followup) = &followup {
+        state
             .active_by_root
-            .get(&job.canonical_root)
-            .is_some_and(|active| active.id == job.id)
-        {
-            state.active_by_root.remove(&job.canonical_root);
-        }
-        let followup = state.followup_by_root.remove(&job.canonical_root);
-        if let Some(followup) = &followup {
-            state
-                .active_by_root
-                .insert(job.canonical_root.clone(), Arc::clone(followup));
-            state
-                .latest_by_root
-                .insert(job.canonical_root.clone(), Arc::clone(followup));
-        }
-        // Publish completion and retention before the root can be observed as idle.
-        mark_finished(inner, &mut state, job);
-        followup
-    };
+            .insert(job.canonical_root.clone(), Arc::clone(followup));
+        state
+            .latest_by_root
+            .insert(job.canonical_root.clone(), Arc::clone(followup));
+    }
+    // Publish completion and retention before the root can be observed as idle.
+    mark_finished(inner, state, job);
     if let Some(followup) = followup {
         if inner.closed.load(Ordering::Acquire) {
             finish_cancelled(&followup, "the daemon job scheduler closed");
-            finish_job(inner, &followup);
+            finish_job_locked(inner, state, &followup);
         } else {
-            spawn_job(Arc::clone(inner), followup);
+            // Promoted followups wait in submission order like new jobs, and
+            // get their worker strand here — nothing else ever spawns it.
+            register_job(Arc::clone(inner), Arc::clone(&followup));
+            state.waiters.push_back(followup);
         }
     }
+    inner.grants.notify_waiters();
 }
 
 fn has_selection_update(options: &IndexOptions) -> bool {
@@ -1177,32 +1488,282 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn claiming_a_job_is_serialized_with_submission() {
-        let scheduler =
-            IndexJobScheduler::new(Arc::new(ImmediateExecutor), SchedulerConfig::default());
-        let root = std::env::temp_dir().join("claim-serialization");
-        let permits = scheduler
-            .inner
-            .permits
-            .clone()
-            .acquire_many_owned(2)
-            .await
-            .expect("permits");
-        let submitted = scheduler
-            .submit(root, IndexOptions::default(), JobReason::Watch)
-            .expect("submit");
+        let executor = Arc::new(GatedExecutor {
+            started: Notify::new(),
+            release: Notify::new(),
+        });
+        let scheduler = IndexJobScheduler::new(executor.clone(), SchedulerConfig::default());
+        let first = scheduler
+            .submit(
+                PathBuf::from("/claim-a"),
+                IndexOptions::default(),
+                JobReason::Watch,
+            )
+            .expect("first job");
+        let second = scheduler
+            .submit(
+                PathBuf::from("/claim-b"),
+                IndexOptions::default(),
+                JobReason::Watch,
+            )
+            .expect("second job");
+        executor.started.notified().await;
+        executor.started.notified().await;
+        let third = scheduler
+            .submit(
+                PathBuf::from("/claim-c"),
+                IndexOptions::default(),
+                JobReason::Watch,
+            )
+            .expect("queued job");
         {
+            // The only free-running slot comes from finishing the first job,
+            // and both the finisher and the dispatcher must take scheduler
+            // state to grant it. While this lock is held, nothing can claim
+            // the queued third job.
             let state = super::lock(&scheduler.inner.state);
-            let job = state.jobs.get(&submitted.job.id).expect("job");
-            drop(permits);
+            executor.release.notify_one();
             std::thread::sleep(std::time::Duration::from_millis(50));
+            let job = state.jobs.get(&third.job.id).expect("job");
             assert_eq!(
                 super::lock(&job.snapshot).state,
                 JobState::Queued,
                 "a worker must not claim options while submit owns scheduler state"
             );
         }
-        scheduler.wait(submitted.job.id).await.expect("completion");
+        executor.release.notify_one();
+        executor.release.notify_one();
+        executor.release.notify_one();
+        for job in [&first, &second, &third] {
+            let completed = scheduler.wait(job.job.id).await.expect("completion");
+            assert_eq!(completed.job.state, JobState::Succeeded);
+        }
         scheduler.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn strict_search_refresh_jobs_outrank_queued_background_jobs() {
+        let executor = Arc::new(RecordingExecutor {
+            calls: Mutex::new(Vec::new()),
+            started: Notify::new(),
+            releases: tokio::sync::Semaphore::new(0),
+        });
+        let scheduler = IndexJobScheduler::new(
+            executor.clone(),
+            SchedulerConfig {
+                concurrency: 1,
+                queue_capacity: 8,
+                ..SchedulerConfig::default()
+            },
+        );
+        let busy = PathBuf::from("/busy");
+        let background_one = PathBuf::from("/background-one");
+        let background_two = PathBuf::from("/background-two");
+        let strict = PathBuf::from("/strict");
+        let busy_job = scheduler
+            .submit(
+                busy.clone(),
+                IndexOptions {
+                    root: Some(busy.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("running job");
+        executor.started.notified().await;
+        let background_one_job = scheduler
+            .submit(
+                background_one,
+                IndexOptions {
+                    root: Some(PathBuf::from("/background-one")),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("background one");
+        let background_two_job = scheduler
+            .submit(
+                background_two,
+                IndexOptions {
+                    root: Some(PathBuf::from("/background-two")),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("background two");
+        let strict_job = scheduler
+            .submit_strict(
+                strict.clone(),
+                IndexOptions {
+                    root: Some(strict.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("strict job");
+        // Freeing the single slot must grant the strict job even though two
+        // background jobs were queued first. Waiting on each job's handle
+        // avoids Notify permit loss across the rapid grants.
+        executor.releases.add_permits(4);
+        for job in [
+            &busy_job,
+            &strict_job,
+            &background_one_job,
+            &background_two_job,
+        ] {
+            let completed = scheduler.wait(job.job.id).await.expect("completion");
+            assert_eq!(completed.job.state, JobState::Succeeded);
+        }
+        let roots = lock_calls(&executor);
+        assert_eq!(
+            roots,
+            [
+                busy,
+                strict,
+                PathBuf::from("/background-one"),
+                PathBuf::from("/background-two"),
+            ],
+            "the strict job must outrank earlier queued background jobs, which keep their order"
+        );
+        scheduler.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn strict_submission_promotes_a_queued_reused_job() {
+        let executor = Arc::new(RecordingExecutor {
+            calls: Mutex::new(Vec::new()),
+            started: Notify::new(),
+            releases: tokio::sync::Semaphore::new(0),
+        });
+        let scheduler = IndexJobScheduler::new(
+            executor.clone(),
+            SchedulerConfig {
+                concurrency: 1,
+                queue_capacity: 8,
+                ..SchedulerConfig::default()
+            },
+        );
+        let busy = PathBuf::from("/busy");
+        let background = PathBuf::from("/background");
+        let root = PathBuf::from("/workspace");
+        let busy_job = scheduler
+            .submit(
+                busy.clone(),
+                IndexOptions {
+                    root: Some(busy.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Manual,
+            )
+            .expect("running job");
+        executor.started.notified().await;
+        let background_job = scheduler
+            .submit(
+                background.clone(),
+                IndexOptions {
+                    root: Some(background.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("queued background job");
+        let reused = scheduler
+            .submit(
+                root.clone(),
+                IndexOptions {
+                    root: Some(root.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("queued watch job");
+        let promoted = scheduler
+            .submit_strict(
+                root.clone(),
+                IndexOptions {
+                    root: Some(root.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("strict reuse");
+        assert!(
+            promoted.reused,
+            "a strict submit on a queued root job reuses it"
+        );
+        assert_eq!(promoted.job.id, reused.job.id);
+        executor.releases.add_permits(3);
+        for job in [&busy_job, &reused, &background_job] {
+            let completed = scheduler.wait(job.job.id).await.expect("completion");
+            assert_eq!(completed.job.state, JobState::Succeeded);
+        }
+        let roots = lock_calls(&executor);
+        assert_eq!(
+            roots,
+            [busy, root, background,],
+            "the reused job must be promoted ahead of the queued background job"
+        );
+        scheduler.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn wait_until_running_fails_fast_behind_occupied_slots() {
+        let executor = Arc::new(GatedExecutor {
+            started: Notify::new(),
+            release: Notify::new(),
+        });
+        let scheduler = IndexJobScheduler::new(
+            executor.clone(),
+            SchedulerConfig {
+                concurrency: 1,
+                queue_capacity: 8,
+                ..SchedulerConfig::default()
+            },
+        );
+        let busy = PathBuf::from("/busy");
+        let strict = PathBuf::from("/strict");
+        scheduler
+            .submit(busy, IndexOptions::default(), JobReason::Manual)
+            .expect("running job");
+        executor.started.notified().await;
+        let queued = scheduler
+            .submit_strict(strict, IndexOptions::default(), JobReason::Watch)
+            .expect("strict job");
+        let started_at = std::time::Instant::now();
+        assert!(
+            !scheduler
+                .wait_until_running(queued.job.id, std::time::Duration::from_millis(50))
+                .await,
+            "a strict job behind the only running slot must fail the start budget"
+        );
+        assert!(
+            started_at.elapsed() < std::time::Duration::from_secs(1),
+            "the start budget must bound the fail-fast wait"
+        );
+        assert_eq!(scheduler.snapshot().queued, 1);
+        executor.release.notify_one();
+        assert!(
+            scheduler
+                .wait_until_running(queued.job.id, std::time::Duration::from_secs(5))
+                .await,
+            "the strict job must start once a slot frees"
+        );
+        executor.release.notify_one();
+        scheduler
+            .wait(queued.job.id)
+            .await
+            .expect("strict completion");
+        scheduler.shutdown().await;
+    }
+
+    fn lock_calls(executor: &Arc<RecordingExecutor>) -> Vec<PathBuf> {
+        executor
+            .calls
+            .lock()
+            .expect("calls lock should be available")
+            .iter()
+            .map(|options| options.root.clone().expect("recorded roots"))
+            .collect()
     }
 
     #[tokio::test]
@@ -1269,6 +1830,7 @@ mod tests {
             SchedulerConfig {
                 concurrency: 1,
                 queue_capacity: 8,
+                ..SchedulerConfig::default()
             },
         );
         let root = PathBuf::from("/workspace");
@@ -1557,6 +2119,7 @@ mod tests {
             SchedulerConfig {
                 concurrency: 1,
                 queue_capacity: 8,
+                ..SchedulerConfig::default()
             },
         );
         let submitted = scheduler
@@ -1604,6 +2167,7 @@ mod tests {
             SchedulerConfig {
                 concurrency: 2,
                 queue_capacity: 8,
+                ..SchedulerConfig::default()
             },
         );
         let options = IndexOptions {
@@ -1648,6 +2212,7 @@ mod tests {
             SchedulerConfig {
                 concurrency: 2,
                 queue_capacity: 8,
+                ..SchedulerConfig::default()
             },
         );
         let root = PathBuf::from("/workspace");
@@ -1726,6 +2291,7 @@ mod tests {
                 SchedulerConfig {
                     concurrency: 1,
                     queue_capacity: 8,
+                    ..SchedulerConfig::default()
                 },
             );
             if queued {
@@ -2118,6 +2684,7 @@ mod tests {
                 SchedulerConfig {
                     concurrency: 1,
                     queue_capacity: 8,
+                    ..SchedulerConfig::default()
                 },
             );
             if queued {
@@ -2199,6 +2766,7 @@ mod tests {
             SchedulerConfig {
                 concurrency: 1,
                 queue_capacity: 8,
+                ..SchedulerConfig::default()
             },
         );
         let first = scheduler
@@ -2255,6 +2823,7 @@ mod tests {
             SchedulerConfig {
                 concurrency: 1,
                 queue_capacity: 1,
+                ..SchedulerConfig::default()
             },
         );
         let first = scheduler
@@ -2308,6 +2877,7 @@ mod tests {
             SchedulerConfig {
                 concurrency: 1,
                 queue_capacity: 4,
+                ..SchedulerConfig::default()
             },
         );
         let first_root = std::env::temp_dir().join("mcp-running");
