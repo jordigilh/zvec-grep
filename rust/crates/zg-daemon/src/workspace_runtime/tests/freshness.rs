@@ -458,6 +458,122 @@ async fn flushing_a_watcher_submits_the_debounced_buffer_immediately() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the fixture setup spans three roots; the scenario reads as one linear flow"
+)]
+#[tokio::test]
+async fn a_strict_wait_joining_a_queued_root_job_is_promoted_and_fails_fast() {
+    let workspace = tempdir().expect("workspace");
+    let root_a = workspace.path().join("a");
+    let root_b = workspace.path().join("b");
+    let root_c = workspace.path().join("c");
+    std::fs::create_dir_all(&root_a).expect("root a");
+    std::fs::create_dir_all(&root_b).expect("root b");
+    std::fs::create_dir_all(&root_c).expect("root c");
+    let root_a = root_a.canonicalize().expect("root a");
+    let root_b = root_b.canonicalize().expect("root b");
+    let root_c = root_c.canonicalize().expect("root c");
+    let (started, mut jobs) = mpsc::unbounded_channel();
+    let executor = Arc::new(GatedExecutor {
+        started,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let (manager, _sender) = fixture_with(
+        executor.clone(),
+        SchedulerConfig {
+            concurrency: 1,
+            queue_capacity: 8,
+            ..SchedulerConfig::default()
+        },
+    );
+    // Root A occupies the single running slot.
+    assert!(
+        manager
+            .refresh_index(
+                IndexOptions {
+                    root: Some(root_a.clone()),
+                    ..IndexOptions::default()
+                },
+                false,
+            )
+            .await
+            .expect("background a")
+    );
+    jobs.recv().await.expect("root a running");
+    // Root B's background refresh queues behind it.
+    assert!(
+        manager
+            .refresh_index(
+                IndexOptions {
+                    root: Some(root_b.clone()),
+                    ..IndexOptions::default()
+                },
+                false,
+            )
+            .await
+            .expect("background b")
+    );
+    // A strict search on root B joins its own queued job; with the slot
+    // held by root A's gated job it must fail fast within the start
+    // budget, not hang to the caller's admission budget.
+    let strict = tokio::spawn({
+        let manager = manager.clone();
+        let root_b = root_b.clone();
+        async move {
+            manager
+                .refresh_index(
+                    IndexOptions {
+                        root: Some(root_b),
+                        lock_timeout_ms: Some(100),
+                        ..IndexOptions::default()
+                    },
+                    true,
+                )
+                .await
+        }
+    });
+    let started_at = std::time::Instant::now();
+    let error = strict
+        .await
+        .expect("strict task")
+        .expect_err("fail fast behind the occupied slot");
+    assert_eq!(error.code(), EngineError::RESOURCE_BUSY);
+    assert_eq!(
+        error.message(),
+        "timed out waiting for search refresh admission"
+    );
+    assert!(
+        started_at.elapsed() < std::time::Duration::from_secs(5),
+        "the joined-job path must fail at the start budget, not the full budget"
+    );
+    // Once the slot frees, root B's promoted job must run before a
+    // background job queued on root C behind it.
+    assert!(
+        manager
+            .refresh_index(
+                IndexOptions {
+                    root: Some(root_c),
+                    ..IndexOptions::default()
+                },
+                false,
+            )
+            .await
+            .expect("background c")
+    );
+    executor.release.add_permits(3);
+    let next = tokio::time::timeout(Duration::from_secs(2), jobs.recv())
+        .await
+        .expect("next job starts")
+        .expect("job options");
+    assert_eq!(
+        next.root.as_deref(),
+        Some(root_b.as_path()),
+        "the promoted root B job must outrank the queued root C background job"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
 #[tokio::test]
 async fn concurrent_waits_share_a_refresh_and_background_does_not_wait_for_it() {
     let workspace = tempdir().expect("workspace");

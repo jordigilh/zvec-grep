@@ -230,6 +230,22 @@ impl IndexJobScheduler {
         }
     }
 
+    /// Promotes a queued job to strict priority: it takes the next free
+    /// running slot ahead of queued background jobs. Running or finished
+    /// jobs are unaffected. Returns whether the job is strict now.
+    pub(crate) fn promote_strict(&self, id: Uuid) -> bool {
+        let Some(job) = lock(&self.inner.state).jobs.get(&id).cloned() else {
+            return false;
+        };
+        if lock(&job.snapshot).state != JobState::Queued {
+            return job.strict.load(Ordering::Acquire);
+        }
+        if !job.strict.swap(true, Ordering::AcqRel) {
+            self.inner.grants.notify_waiters();
+        }
+        true
+    }
+
     /// Watcher-batch debounce window for the resident watch loop.
     pub(crate) fn watch_debounce(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.inner.config.watch_debounce_ms)
@@ -1872,6 +1888,74 @@ mod tests {
             .await
             .expect("busy completion");
         assert_eq!(finished.job.state, JobState::Succeeded);
+        scheduler.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn promoting_a_queued_job_lfts_it_over_other_background_waiters() {
+        let executor = Arc::new(RecordingExecutor {
+            calls: Mutex::new(Vec::new()),
+            started: Notify::new(),
+            releases: tokio::sync::Semaphore::new(0),
+        });
+        let scheduler = IndexJobScheduler::new(
+            executor.clone(),
+            SchedulerConfig {
+                concurrency: 1,
+                queue_capacity: 8,
+                ..SchedulerConfig::default()
+            },
+        );
+        let busy = PathBuf::from("/busy");
+        let first_root = PathBuf::from("/first");
+        let second_root = PathBuf::from("/second");
+        scheduler
+            .submit(
+                busy.clone(),
+                IndexOptions {
+                    root: Some(busy.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Manual,
+            )
+            .expect("running job");
+        executor.started.notified().await;
+        let first = scheduler
+            .submit(
+                first_root.clone(),
+                IndexOptions {
+                    root: Some(first_root.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("first queued");
+        scheduler
+            .submit(
+                second_root.clone(),
+                IndexOptions {
+                    root: Some(second_root.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("second queued");
+        // A strict caller joining the first root's queued background job
+        // promotes it ahead of the second root's earlier-queued job.
+        assert!(scheduler.promote_strict(first.job.id));
+        executor.releases.add_permits(3);
+        for job in [&first] {
+            let completed = scheduler.wait(job.job.id).await.expect("completion");
+            assert_eq!(completed.job.state, JobState::Succeeded);
+        }
+        let roots = lock_calls(&executor);
+        assert_eq!(
+            roots,
+            [busy, first_root, second_root],
+            "the promoted job must run before the earlier-queued background job"
+        );
+        // Promoting a finished or unknown job is a no-op.
+        assert!(!scheduler.promote_strict(uuid::Uuid::new_v4()));
         scheduler.shutdown().await;
     }
 

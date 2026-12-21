@@ -472,6 +472,39 @@ impl WorkspaceRuntimeManager {
                     tokio::task::yield_now().await;
                     continue;
                 };
+                // A strict caller joining its own root's active job must not
+                // inherit that job's background priority: promote a queued
+                // job so it takes the next free slot, and fail fast if even
+                // priority cannot start it within the budget (both running
+                // slots held by long jobs). A running job keeps the pinned
+                // wait-behind-running semantics.
+                if self.inner.scheduler.promote_strict(active.id)
+                    && active.state == JobState::Queued
+                {
+                    let start_budget = self.inner.scheduler.strict_start_budget().min(
+                        std::time::Duration::from_millis(options.lock_timeout_ms.unwrap_or(30_000)),
+                    );
+                    if !self
+                        .inner
+                        .scheduler
+                        .wait_until_running(active.id, start_budget)
+                        .await
+                    {
+                        let snapshot = self.inner.scheduler.snapshot();
+                        warn!(
+                            root = %runtime.canonical_root.display(),
+                            job = %active.id,
+                            queued = snapshot.queued,
+                            running = snapshot.running,
+                            projected_wait_ms = self.inner.scheduler.drain_hint()
+                                .map(|hint| u64::try_from(hint.as_millis()).unwrap_or(u64::MAX)),
+                            "strict search joined a queued job that could not start within its budget; failing fast"
+                        );
+                        return Err(EngineError::resource_busy(
+                            "timed out waiting for search refresh admission",
+                        ));
+                    }
+                }
                 let captured_generation = runtime.job_has_full_reconciliation_proof(active.id)
                     || (active.reason == JobReason::Watch && !runtime.needs_reconciliation_probe());
                 let completed = self
