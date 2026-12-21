@@ -102,6 +102,14 @@
         "model": "auto",
         "device": "cpu",
         "note": "Identity added from PR #131 after the round-4 captured-local field-alias fix (same codegraph-only scope, retrieval path untouched). The qeval lane measured go-workflow-discovery-v1 nDCG 0.64517 against the 0.64612 floor, within the documented 2e-3 build-inference tolerance; the metric comparison was skipped by the identity gate pending this pin. No floor changed."
+      },
+      {
+        "label": "ubuntu-24.04-ci-50709968598-pr161",
+        "binary_sha256": "45d34e92959d6c6fd32e6b82d2a577225c797c9b8a6087fd0e75bb1c6938414b",
+        "commit": "f564423928240d9d4aaf9e3a5a1259247d5cf3ad",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #161 (jieba FTS dictionary runtime resolution). The change alters only dictionary resolution and staging, not retrieval: the staged copy is byte-identical to the source, and the cross-tool lane regenerated all fixtures on the reference platform with a byte-exact reference-scope drift comparison. Metrics unchanged within noise (go-workflow-discovery-v1 nDCG@10 0.6461 vs 0.6451 on the prior pin)."
       }
     ],
     "identity_note": "Issue #127: the retrieval floors below are only evidence for runs from a binary whose sha256 is listed in binary_identities; the gate exits 3 with BUILD IDENTITY MISMATCH for any other artifact and skips the metric comparison. The pinned identity is the ubuntu-24.04 CI binary of run 47363647372 (the build-identity change's own pipeline run), which reproduced the go-workflow-discovery-v1 floors exactly; the macOS artifact that originally measured the floors is named in historical_floor_source below and cannot be hash-pinned. An entry is added only for a binary whose full run against these floors has been reviewed.",
