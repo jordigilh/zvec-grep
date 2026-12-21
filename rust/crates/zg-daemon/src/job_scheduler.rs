@@ -528,6 +528,16 @@ impl IndexJobScheduler {
         }
     }
 
+    /// Synchronous close for owners that cannot await `shutdown`: marks the
+    /// scheduler closed and wakes the dispatcher, which sweeps queued
+    /// waiters as cancelled and exits. Running jobs finish on their own;
+    /// nothing waits for them, so this cannot block or hang.
+    pub(crate) fn detach(&self) {
+        if !self.inner.closed.swap(true, Ordering::AcqRel) {
+            self.inner.grants.notify_waiters();
+        }
+    }
+
     pub(crate) async fn shutdown(&self) {
         if !self.inner.closed.swap(true, Ordering::AcqRel) {
             {
@@ -773,6 +783,15 @@ fn register_job(inner: Arc<SchedulerInner>, job: Arc<ScheduledJob>) {
             }
             return;
         }
+        // If this strand panics or is dropped mid-run, the guard finishes
+        // the job so waiters, slot accounting and shutdown cannot hang. It
+        // must outlive finish_job: dropping it earlier would transiently
+        // publish Failed before the real outcome is recorded. It is bound
+        // before the options take so even that stretch is guarded.
+        let _guard = FinishOnDrop {
+            inner: Arc::clone(&inner),
+            job: Arc::clone(&job),
+        };
         // Grant happens under the scheduler state lock, and submit stops
         // merging options once a job is Running, so claiming here cannot
         // race a submitter.
@@ -789,14 +808,6 @@ fn register_job(inner: Arc<SchedulerInner>, job: Arc<ScheduledJob>) {
             })
             .prioritize_model_progress(),
         );
-        // If this strand panics or is dropped mid-run, the guard finishes
-        // the job so waiters, slot accounting and shutdown cannot hang. It
-        // must outlive finish_job: dropping it earlier would transiently
-        // publish Failed before the real outcome is recorded.
-        let _guard = FinishOnDrop {
-            inner: Arc::clone(&inner),
-            job: Arc::clone(&job),
-        };
         let outcome = inner.executor.index(options).await;
         match outcome {
             Ok(result) => {

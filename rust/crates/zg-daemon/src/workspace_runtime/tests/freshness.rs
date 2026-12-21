@@ -289,7 +289,7 @@ async fn strict_wait_refresh_is_not_starved_by_a_queued_background_refresh() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn watcher_batches_debounce_into_one_job_per_quiet_window() {
     let workspace = tempdir().expect("workspace");
     let root = workspace.path().canonicalize().expect("root");
@@ -350,7 +350,7 @@ async fn watcher_batches_debounce_into_one_job_per_quiet_window() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn flushing_a_watcher_submits_the_debounced_buffer_immediately() {
     let workspace = tempdir().expect("workspace");
     let root = workspace.path().canonicalize().expect("root");

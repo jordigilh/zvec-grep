@@ -1419,6 +1419,10 @@ fn is_swallowable_wait_refresh_error(fts_only: bool, error: &EngineError) -> boo
 impl Drop for RuntimeManagerInner {
     fn drop(&mut self) {
         self.shutdown.cancel();
+        // The dispatcher task holds scheduler Arcs until it observes closed;
+        // without this, a manager dropped without shutdown_all would keep
+        // the executor and engine alive forever.
+        self.scheduler.detach();
     }
 }
 
@@ -1465,6 +1469,27 @@ async fn watch_loop(
         tokio::pin!(flush);
         let changes = tokio::select! {
             biased;
+            () = &mut flush, if quiet_deadline.is_some() => {
+                // Polled first so the window cap is enforced even while
+                // watcher batches are continuously ready.
+                let (Some(inner), Some(runtime)) =
+                    (weak_inner.upgrade(), weak_runtime.upgrade())
+                else {
+                    break;
+                };
+                if inner.closed.load(Ordering::Acquire) {
+                    break;
+                }
+                submit_watch_batch(
+                    &inner,
+                    &runtime,
+                    std::mem::take(&mut pending),
+                    activity.take(),
+                );
+                quiet_deadline = None;
+                window_started = None;
+                continue;
+            }
             batch = session.next_changes(&control) => batch,
             acknowledge = barriers.recv() => {
                 let Some(acknowledge) = acknowledge else {
@@ -1494,25 +1519,6 @@ async fn watch_loop(
                 quiet_deadline = None;
                 window_started = None;
                 let _ = acknowledge.send(());
-                continue;
-            }
-            () = &mut flush, if quiet_deadline.is_some() => {
-                let (Some(inner), Some(runtime)) =
-                    (weak_inner.upgrade(), weak_runtime.upgrade())
-                else {
-                    break;
-                };
-                if inner.closed.load(Ordering::Acquire) {
-                    break;
-                }
-                submit_watch_batch(
-                    &inner,
-                    &runtime,
-                    std::mem::take(&mut pending),
-                    activity.take(),
-                );
-                quiet_deadline = None;
-                window_started = None;
                 continue;
             }
         };
