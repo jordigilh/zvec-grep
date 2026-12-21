@@ -478,6 +478,13 @@ impl WorkspaceRuntimeManager {
                 // priority cannot start it within the budget (both running
                 // slots held by long jobs). A running job keeps the pinned
                 // wait-behind-running semantics.
+                // The active snapshot may be stale by one interleaving: a
+                // job that started Running between the snapshot and
+                // promote_strict makes the gate skip the start wait (safe:
+                // running jobs keep the pinned wait-behind-running
+                // semantics), and one that finished makes wait_until_running
+                // resolve immediately. Both degrade to correct behavior, so
+                // the stale read is deliberate.
                 if self.inner.scheduler.promote_strict(active.id)
                     && active.state == JobState::Queued
                 {

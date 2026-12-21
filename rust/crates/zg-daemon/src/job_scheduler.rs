@@ -702,7 +702,13 @@ async fn dispatch_loop(inner: Arc<SchedulerInner>) {
             if inner.closed.load(Ordering::Acquire) {
                 let stranded = state.waiters.drain(..).collect::<Vec<_>>();
                 for job in stranded {
-                    finish_cancelled(&job, "the daemon job scheduler closed");
+                    // finished-first, matching the sweep's guarantee: an
+                    // entry its strand already finalized keeps that
+                    // annotation; only unfinalized entries get the
+                    // shutdown message.
+                    if !job.finished.load(Ordering::Acquire) {
+                        finish_cancelled(&job, "the daemon job scheduler closed");
+                    }
                     finish_job_locked(&inner, &mut state, &job);
                 }
                 return;
@@ -753,8 +759,10 @@ fn pick_next_waiter(
         }
         // Strict search-refresh jobs outrank every queued background job.
         // The sweep above already removed dead strict entries; this filter
-        // is a defense-in-depth assertion that a dead entry is never
-        // granted — a granted ghost entry would leak a running slot forever.
+        // additionally skips any that could appear between the sweep and
+        // this scan (same lock, so none can) — defense in depth so a dead
+        // entry can never be granted and leak a running slot. Dead entries
+        // are removed by the sweep on a later pass, not here.
         let strict_position = state.waiters.iter().position(|candidate| {
             candidate.strict.load(Ordering::Acquire)
                 && !candidate.finished.load(Ordering::Acquire)
@@ -1950,7 +1958,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn promoting_a_queued_job_lfts_it_over_other_background_waiters() {
+    async fn promoting_a_queued_job_lifts_it_over_other_background_waiters() {
         let executor = Arc::new(RecordingExecutor {
             calls: Mutex::new(Vec::new()),
             started: Notify::new(),
