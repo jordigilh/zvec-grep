@@ -2169,25 +2169,30 @@ mod tests {
         // Free the slot: the live waiter runs, the concurrency limit holds
         // throughout the drain, and the cancelled job never executes.
         executor.releases.add_permits(2);
+        let mut observed_running = 0;
+        let mut background_done = false;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            observed_running = observed_running.max(scheduler.snapshot().running);
+            if scheduler
+                .get_by_root(&background)
+                .is_some_and(|job| job.state == JobState::Succeeded)
+            {
+                background_done = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(background_done, "the live background waiter must drain");
+        assert!(
+            observed_running <= 1,
+            "the sweep must not change the concurrency limit for starting jobs"
+        );
         let completed = scheduler
             .wait(doomed.job.id)
             .await
             .expect("completion re-read");
         assert_eq!(completed.job.state, JobState::Cancelled);
-        let finished = scheduler
-            .wait(
-                scheduler
-                    .get_by_root(&background)
-                    .expect("background job")
-                    .id,
-            )
-            .await
-            .expect("background completion");
-        assert_eq!(finished.job.state, JobState::Succeeded);
-        assert!(
-            scheduler.snapshot().running <= 1,
-            "the sweep must not change the concurrency limit for starting jobs"
-        );
         let roots = lock_calls(&executor);
         assert_eq!(
             roots,
