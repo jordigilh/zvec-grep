@@ -1,8 +1,15 @@
 use super::*;
-use crate::job_scheduler::JobReason;
+use crate::job_scheduler::{JobReason, JobState};
 
 fn fixture(
     executor: Arc<dyn IndexExecutor>,
+) -> (WorkspaceRuntimeManager, mpsc::Sender<WorkspaceChangeBatch>) {
+    fixture_with(executor, SchedulerConfig::default())
+}
+
+fn fixture_with(
+    executor: Arc<dyn IndexExecutor>,
+    scheduler_config: SchedulerConfig,
 ) -> (WorkspaceRuntimeManager, mpsc::Sender<WorkspaceChangeBatch>) {
     let (sender, receiver) = mpsc::channel(8);
     (
@@ -13,7 +20,7 @@ fn fixture(
                 watches: Mutex::new(Vec::new()),
                 closes: Arc::new(AtomicUsize::new(0)),
             }),
-            SchedulerConfig::default(),
+            scheduler_config,
         ),
         sender,
     )
@@ -173,6 +180,396 @@ async fn resident_refresh_rechecks_persisted_status_before_reusing_clean_proof()
     assert_eq!(
         executor.calls.lock().expect("calls")[0].changes,
         [IndexChange::Rescan]
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn strict_wait_refresh_is_not_starved_by_a_queued_background_refresh() {
+    let workspace = tempdir().expect("workspace");
+    let root_a = workspace.path().join("a");
+    let root_b = workspace.path().join("b");
+    let root_c = workspace.path().join("c");
+    std::fs::create_dir_all(&root_a).expect("root a");
+    std::fs::create_dir_all(&root_b).expect("root b");
+    std::fs::create_dir_all(&root_c).expect("root c");
+    let root_a = root_a.canonicalize().expect("root a");
+    let root_b = root_b.canonicalize().expect("root b");
+    let root_c = root_c.canonicalize().expect("root c");
+    let (started, mut jobs) = mpsc::unbounded_channel();
+    let executor = Arc::new(GatedExecutor {
+        started,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let (manager, _sender) = fixture_with(
+        executor.clone(),
+        SchedulerConfig {
+            concurrency: 1,
+            queue_capacity: 8,
+            ..SchedulerConfig::default()
+        },
+    );
+    // A background refresh on root A occupies the single running slot.
+    assert!(
+        manager
+            .refresh_index(
+                IndexOptions {
+                    root: Some(root_a.clone()),
+                    ..IndexOptions::default()
+                },
+                false,
+            )
+            .await
+            .expect("background a")
+    );
+    jobs.recv().await.expect("root a running");
+    // A second background refresh queues behind it.
+    assert!(
+        manager
+            .refresh_index(
+                IndexOptions {
+                    root: Some(root_b.clone()),
+                    ..IndexOptions::default()
+                },
+                false,
+            )
+            .await
+            .expect("background b")
+    );
+    // The strict wait refresh on root C is submitted last but must not
+    // wait behind root B's queued job.
+    let strict = tokio::spawn({
+        let manager = manager.clone();
+        let root_c = root_c.clone();
+        async move {
+            manager
+                .refresh_index(
+                    IndexOptions {
+                        root: Some(root_c.clone()),
+                        ..IndexOptions::default()
+                    },
+                    true,
+                )
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while manager
+            .inner
+            .scheduler
+            .get_by_root(&root_c)
+            .is_none_or(|job| job.state == JobState::Succeeded)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("strict job queued");
+    executor.release.add_permits(1);
+    let next = tokio::time::timeout(Duration::from_secs(2), jobs.recv())
+        .await
+        .expect("next job starts within the budget")
+        .expect("job options");
+    assert_eq!(
+        next.root.as_deref(),
+        Some(root_c.as_path()),
+        "the strict refresh must start before the earlier queued background job"
+    );
+    executor.release.add_permits(2);
+    assert!(strict.await.expect("strict task").expect("strict refresh"));
+    let background = tokio::time::timeout(Duration::from_secs(2), jobs.recv())
+        .await
+        .expect("background b completes")
+        .expect("job options");
+    assert_eq!(
+        background.root.as_deref(),
+        Some(root_b.as_path()),
+        "the queued background refresh must still run after the strict job"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test(start_paused = true)]
+async fn watcher_batches_debounce_into_one_job_per_quiet_window() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let executor = Arc::new(RecordingExecutor::default());
+    let (manager, sender) = fixture_with(
+        executor.clone(),
+        SchedulerConfig {
+            watch_debounce_ms: 250,
+            watch_debounce_max_delay_ms: 1_000,
+            ..SchedulerConfig::default()
+        },
+    );
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    manager
+        .refresh_index(options.clone(), true)
+        .await
+        .expect("initial refresh");
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    let before = runtime.dirty_revision.load(Ordering::Acquire);
+    for name in ["a.rs", "b.rs", "c.rs"] {
+        sender
+            .send(WorkspaceChangeBatch {
+                changes: vec![WorkspaceChange::Upsert(name.into())],
+            })
+            .await
+            .expect("event");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Dirty accounting happens at receipt, not at the debounced flush.
+    assert_eq!(
+        runtime.dirty_revision.load(Ordering::Acquire),
+        before + 3,
+        "every batch must mark the workspace dirty immediately"
+    );
+    assert_eq!(
+        executor.calls.lock().expect("calls").len(),
+        1,
+        "no watch job may be submitted inside the quiet window"
+    );
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert_eq!(
+        executor.calls.lock().expect("calls").len(),
+        2,
+        "the debounced window must coalesce the three batches into one job"
+    );
+    assert_eq!(
+        executor.calls.lock().expect("calls")[1].changes,
+        [
+            IndexChange::Upsert("a.rs".into()),
+            IndexChange::Upsert("b.rs".into()),
+            IndexChange::Upsert("c.rs".into()),
+        ]
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_debounce_cap_flushes_during_continuous_churn() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let executor = Arc::new(RecordingExecutor::default());
+    // A quiet window that continuous churn keeps pushing out (sends every
+    // 100 ms against a 250 ms window), so only the 1 s cap can flush.
+    let (manager, sender) = fixture_with(
+        executor.clone(),
+        SchedulerConfig {
+            watch_debounce_ms: 250,
+            watch_debounce_max_delay_ms: 1_000,
+            ..SchedulerConfig::default()
+        },
+    );
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    manager
+        .refresh_index(options.clone(), true)
+        .await
+        .expect("initial refresh");
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    let before = runtime.dirty_revision.load(Ordering::Acquire);
+    for index in 0..12 {
+        sender
+            .send(WorkspaceChangeBatch {
+                changes: vec![WorkspaceChange::Upsert(format!("churn-{index}.rs").into())],
+            })
+            .await
+            .expect("event");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Twelve sends span 1.1 s: the quiet window never elapses between
+    // sends, so the second job proves the cap (first batch at t=0, cap
+    // deadline t=1 s) fired mid-stream.
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    {
+        let calls = executor.calls.lock().expect("calls");
+        assert_eq!(
+            calls.len(),
+            2,
+            "the max-delay cap must flush the buffer while the quiet window is still being pushed out"
+        );
+        assert!(
+            calls[1].changes.len() >= 9,
+            "the cap flush must carry the batches accumulated up to the deadline"
+        );
+    }
+    assert_eq!(
+        runtime.dirty_revision.load(Ordering::Acquire),
+        before + 12,
+        "every churn batch must mark the workspace dirty at receipt"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test(start_paused = true)]
+async fn flushing_a_watcher_submits_the_debounced_buffer_immediately() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let executor = Arc::new(RecordingExecutor::default());
+    let (manager, sender) = fixture_with(
+        executor.clone(),
+        SchedulerConfig {
+            watch_debounce_ms: 5_000,
+            watch_debounce_max_delay_ms: 30_000,
+            ..SchedulerConfig::default()
+        },
+    );
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    manager
+        .refresh_index(options.clone(), true)
+        .await
+        .expect("initial refresh");
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    sender
+        .send(WorkspaceChangeBatch {
+            changes: vec![WorkspaceChange::Upsert("buffered.rs".into())],
+        })
+        .await
+        .expect("event");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        executor.calls.lock().expect("calls").len(),
+        1,
+        "the batch is still buffered inside the window"
+    );
+    // A strict search's flush_watcher barrier must never wait behind the
+    // window: the buffer is submitted before the barrier is acknowledged.
+    manager.flush_watcher(&runtime).await.expect("flush");
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert_eq!(
+        executor.calls.lock().expect("calls").len(),
+        2,
+        "the barrier must flush the debounce buffer immediately"
+    );
+    assert_eq!(
+        executor.calls.lock().expect("calls")[1].changes,
+        [IndexChange::Upsert("buffered.rs".into())]
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the fixture setup spans three roots; the scenario reads as one linear flow"
+)]
+#[tokio::test]
+async fn a_strict_wait_joining_a_queued_root_job_is_promoted_and_fails_fast() {
+    let workspace = tempdir().expect("workspace");
+    let root_a = workspace.path().join("a");
+    let root_b = workspace.path().join("b");
+    let root_c = workspace.path().join("c");
+    std::fs::create_dir_all(&root_a).expect("root a");
+    std::fs::create_dir_all(&root_b).expect("root b");
+    std::fs::create_dir_all(&root_c).expect("root c");
+    let root_a = root_a.canonicalize().expect("root a");
+    let root_b = root_b.canonicalize().expect("root b");
+    let root_c = root_c.canonicalize().expect("root c");
+    let (started, mut jobs) = mpsc::unbounded_channel();
+    let executor = Arc::new(GatedExecutor {
+        started,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let (manager, _sender) = fixture_with(
+        executor.clone(),
+        SchedulerConfig {
+            concurrency: 1,
+            queue_capacity: 8,
+            ..SchedulerConfig::default()
+        },
+    );
+    // Root A occupies the single running slot.
+    assert!(
+        manager
+            .refresh_index(
+                IndexOptions {
+                    root: Some(root_a.clone()),
+                    ..IndexOptions::default()
+                },
+                false,
+            )
+            .await
+            .expect("background a")
+    );
+    jobs.recv().await.expect("root a running");
+    // Root B's background refresh queues behind it.
+    assert!(
+        manager
+            .refresh_index(
+                IndexOptions {
+                    root: Some(root_b.clone()),
+                    ..IndexOptions::default()
+                },
+                false,
+            )
+            .await
+            .expect("background b")
+    );
+    // A strict search on root B joins its own queued job; with the slot
+    // held by root A's gated job it must fail fast within the start
+    // budget, not hang to the caller's admission budget.
+    let strict = tokio::spawn({
+        let manager = manager.clone();
+        let root_b = root_b.clone();
+        async move {
+            manager
+                .refresh_index(
+                    IndexOptions {
+                        root: Some(root_b),
+                        lock_timeout_ms: Some(100),
+                        ..IndexOptions::default()
+                    },
+                    true,
+                )
+                .await
+        }
+    });
+    let started_at = std::time::Instant::now();
+    let error = strict
+        .await
+        .expect("strict task")
+        .expect_err("fail fast behind the occupied slot");
+    assert_eq!(error.code(), EngineError::RESOURCE_BUSY);
+    assert_eq!(
+        error.message(),
+        "timed out waiting for search refresh admission"
+    );
+    assert!(
+        started_at.elapsed() < std::time::Duration::from_secs(5),
+        "the joined-job path must fail at the start budget, not the full budget"
+    );
+    // Once the slot frees, root B's promoted job must run before a
+    // background job queued on root C behind it.
+    assert!(
+        manager
+            .refresh_index(
+                IndexOptions {
+                    root: Some(root_c),
+                    ..IndexOptions::default()
+                },
+                false,
+            )
+            .await
+            .expect("background c")
+    );
+    executor.release.add_permits(3);
+    let next = tokio::time::timeout(Duration::from_secs(2), jobs.recv())
+        .await
+        .expect("next job starts")
+        .expect("job options");
+    assert_eq!(
+        next.root.as_deref(),
+        Some(root_b.as_path()),
+        "the promoted root B job must outrank the queued root C background job"
     );
     manager.shutdown_all().await.expect("shutdown");
 }
@@ -467,6 +864,7 @@ async fn rejected_watcher_batches_require_full_repair_after_queue_pressure_ends(
         SchedulerConfig {
             concurrency: 1,
             queue_capacity: 0,
+            ..SchedulerConfig::default()
         },
     );
     let options = IndexOptions {
