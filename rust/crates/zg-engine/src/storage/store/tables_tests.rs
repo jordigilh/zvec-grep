@@ -179,13 +179,17 @@ fn assert_projection(store: &IndexStore, entry: &IndexedFragment) {
 }
 
 #[test]
-fn store_opens_with_an_unreadable_dictionary_and_commits_still_refuse() {
-    // PR #161 review round 3: the open-time guard is best-effort repair,
-    // never a failure. Opening a collection can reach the jieba tokenizer
-    // on a native pipeline-cache miss, but failing the open would take the
-    // whole store down for an FTS-only problem. This cell pins the
-    // availability half: the store opens, list/read operations work, and
-    // the commit-time guards still refuse FTS work.
+fn unrepairable_dictionary_fails_the_open_cleanly_without_abort() {
+    // PR #161 review round 4: opening a collection constructs the jieba
+    // tokenizer unconditionally (the upstream pipeline cache is per
+    // FtsIndexParams instance, never process-wide), so an open with an
+    // unreadable, unrepairable dictionary would abort inside cppjieba.
+    // The circuit breaker at `Fragments::open` fails the open with the
+    // actionable error instead — the process must never die of a
+    // dictionary problem. This cell pins the fail-closed behavior under a
+    // forced unrepairable guard failure; the query-time degradation (FTS
+    // refuses, vector and record reads keep working while the store is
+    // open with a healthy dictionary) is pinned by the other cells.
     let home = tempfile::tempdir().expect("storage");
     let store = metadata_store(home.path());
     let (source, entities, entries) = metadata_fragments(0, "first");
@@ -195,31 +199,29 @@ fn store_opens_with_an_unreadable_dictionary_and_commits_still_refuse() {
     store.close().expect("close for reopen");
 
     crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(true));
-    // The store still opens (fragments collections included): the guard at
-    // open logs and proceeds.
-    let reopened = metadata_store(home.path());
-    let files = reopened.list_files().expect("store reads work");
-    assert_eq!(files.len(), 1, "records survive the degraded reopen");
-
-    // Vector-free reads work and FTS work refuses: a search under the
-    // forced failure must degrade with an engine error, never abort.
-    let error = reopened
-        .search_fts("orchard", 10, None)
-        .expect_err("FTS must refuse while the dictionary is unreadable");
+    let error = match IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
+        storage_path: home.path().to_owned(),
+        embeddings: vec![model()],
+    }) {
+        Err(error) => error,
+        Ok(store) => panic!("reopen must fail closed, but the store opened"),
+    };
     assert!(
         error.message().contains("injected jieba"),
-        "unexpected error: {}",
+        "the open failure must be the dictionary guard's actionable error: {}",
         error.message()
     );
     crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(false));
 
-    // After repair, everything works again.
+    // After repair the store reopens and the data survived.
+    let reopened = metadata_store(home.path());
     assert_eq!(
         reopened
             .search_fts("orchard", 10, None)
             .expect("recovered search")
             .len(),
-        1
+        1,
+        "committed data must survive the failed reopen"
     );
 }
 

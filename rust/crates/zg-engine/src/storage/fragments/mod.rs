@@ -44,29 +44,22 @@ impl Fragments {
         embeddings: &[EmbeddingModelInfo],
         read_only: bool,
     ) -> EngineResult<Self> {
-        // Best-effort dictionary repair before opening, never a failure:
-        // opening a collection CAN reach the jieba tokenizer on a native
-        // pipeline-cache miss (upstream segment recovery opens FTS indexers
-        // — zvec 1ab7975 segment.cc L4608-4630 — and jieba tokenizer
-        // construction opens the dictionary), which aborts inside cppjieba
-        // when the dictionary is unreadable. We cannot patch the native
-        // library: repairing here minimizes that window, failing here would
-        // take down the whole store — vector search, entity and directory
-        // reads, failure-marking included — for a problem only FTS has
-        // (PR #161 review). A cached-pipeline reopen proceeds fine and FTS
-        // degrades through the query guards; an uncached reopen with an
-        // unrepairable dictionary still aborts — the upstream residual,
-        // fixable only in cppjieba/zvec (escalated to the owner).
-        if let Err(error) = super::jieba::guard() {
-            tracing::error!(
-                %error,
-                "jieba dictionary unreadable while opening fragment collections; proceeding"
-            );
-            eprintln!(
-                "error: jieba dictionary unreadable while opening fragment collections; \
-                 full-text search will fail until it is restored: {error}"
-            );
-        }
+        // Circuit breaker before opening: a collection open constructs the
+        // jieba tokenizer pipeline unconditionally — upstream caches it per
+        // `FtsIndexParams` instance, NOT process-wide (fts_pipeline.h:29-33),
+        // so every open builds a fresh tokenizer and opens the dictionary
+        // (jieba_tokenizer.cc:77-88), aborting inside cppjieba when it is
+        // unreadable (alibaba/zvec#1027). We cannot patch the native
+        // library, so when the dictionary is unreadable AND the guard's
+        // repair attempt has failed, the only abort-free option is to fail
+        // the open with the actionable error. This is deliberately
+        // conditional: a readable or repairable dictionary always proceeds,
+        // and a dictionary that dies while the store is already open
+        // degrades FTS alone through the query guards (vector search, entity
+        // and directory reads, and failure-marking keep working). The
+        // alternative to this breaker — proceeding into a guaranteed abort —
+        // costs the whole process and every workspace it serves.
+        super::jieba::guard()?;
         let mut indexes = BTreeMap::new();
         for embedding in embeddings {
             let dimension = u32::try_from(embedding.dimension)
