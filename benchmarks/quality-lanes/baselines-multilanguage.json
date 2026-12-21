@@ -125,6 +125,14 @@
         "model": "auto",
         "device": "cpu",
         "note": "Identity added from PR #161 (jieba FTS dictionary runtime resolution). The change alters only dictionary resolution and staging, not retrieval: the staged copy is byte-identical to the source, and the cross-tool lane regenerated all fixtures on the reference platform with a byte-exact reference-scope drift comparison. Metrics unchanged within noise (go-workflow-discovery-v1 nDCG@10 0.6461 vs 0.6451 on the prior pin)."
+      },
+      {
+        "label": "ubuntu-24.04-ci-50716569921-pr161",
+        "binary_sha256": "a9be3127a72a754aee61f162b481467714c59af6dc55bd8bc1aa34b77a7487bb",
+        "commit": "5e4615b8b4cb46a680d6217b41e111f26a946560",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #161 (jieba FTS dictionary runtime resolution), run 50716569921. Retrieval metrics are identical to the prior pinned build (go-workflow-discovery-v1 nDCG@10 0.6461172): the change alters only dictionary resolution and staging, and the cross-tool lane regenerated all fixtures on the reference platform with a byte-exact reference-scope drift comparison."
       }
     ],
     "identity_note": "Issue #127: the floors above are only evidence for runs from a binary whose sha256 is listed in binary_identities. The gate fails with BUILD IDENTITY MISMATCH (exit 3) for any other artifact and skips the metric comparison, so the 2e-3 nDCG tolerance can never absorb an artifact swap. Add a new identity only in a reviewed re-baseline change that also re-measures any drifted floor.",
