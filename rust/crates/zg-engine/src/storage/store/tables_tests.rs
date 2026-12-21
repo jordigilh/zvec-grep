@@ -199,12 +199,11 @@ fn unrepairable_dictionary_fails_the_open_cleanly_without_abort() {
     store.close().expect("close for reopen");
 
     crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(true));
-    let error = match IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
+    let Err(error) = IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
         storage_path: home.path().to_owned(),
         embeddings: vec![model()],
-    }) {
-        Err(error) => error,
-        Ok(store) => panic!("reopen must fail closed, but the store opened"),
+    }) else {
+        panic!("reopen must fail closed, but the store opened")
     };
     assert!(
         error.message().contains("injected jieba"),
