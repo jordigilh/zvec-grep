@@ -119,6 +119,8 @@ pub enum DaemonError {
     InvalidListen(String),
     #[error("cannot determine zvec-grep home; pass --home or set ZVEC_GREP_HOME")]
     MissingHome,
+    #[error("cannot start the resident daemon: {message}")]
+    StartupPreflight { message: String },
     #[error("zvec-grep server is already running with PID {pid}")]
     AlreadyRunning { pid: u32 },
     #[error(

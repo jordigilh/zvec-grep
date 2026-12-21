@@ -179,6 +179,153 @@ fn assert_projection(store: &IndexStore, entry: &IndexedFragment) {
 }
 
 #[test]
+fn unrepairable_dictionary_fails_the_open_cleanly_without_abort() {
+    // PR #161 review round 4: opening a collection constructs the jieba
+    // tokenizer unconditionally (the upstream pipeline cache is per
+    // FtsIndexParams instance, never process-wide), so an open with an
+    // unreadable, unrepairable dictionary would abort inside cppjieba.
+    // The circuit breaker at `Fragments::open` fails the open with the
+    // actionable error instead — the process must never die of a
+    // dictionary problem. This cell pins the fail-closed behavior under a
+    // forced unrepairable guard failure; the query-time degradation (FTS
+    // refuses, vector and record reads keep working while the store is
+    // open with a healthy dictionary) is pinned by the other cells.
+    let home = tempfile::tempdir().expect("storage");
+    let store = metadata_store(home.path());
+    let (source, entities, entries) = metadata_fragments(0, "first");
+    store
+        .apply_fixture_records(&source, &entities, &entries)
+        .expect("initial commit");
+    store.close().expect("close for reopen");
+
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(true));
+    let Err(error) = IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
+        storage_path: home.path().to_owned(),
+        embeddings: vec![model()],
+    }) else {
+        panic!("reopen must fail closed, but the store opened")
+    };
+    assert!(
+        error.message().contains("injected jieba"),
+        "the open failure must be the dictionary guard's actionable error: {}",
+        error.message()
+    );
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(false));
+
+    // After repair the store reopens and the data survived — and the
+    // surviving row is THE row committed before the failed reopen, not a
+    // coincidental other hit (PR #161 review: check the identity of the
+    // preserved rows, not just their count).
+    let reopened = metadata_store(home.path());
+    let hits = reopened
+        .search_fts("orchard", 10, None)
+        .expect("recovered search");
+    assert_eq!(
+        hits.len(),
+        1,
+        "committed data must survive the failed reopen"
+    );
+    assert_eq!(
+        hits[0].file_id, source.id,
+        "the preserved row must be the one committed before the failed reopen"
+    );
+}
+
+#[test]
+fn refused_dictionary_guard_leaves_previous_file_rows_unchanged() {
+    // PR #161 review (major): a dictionary refusal must happen before
+    // `replace_file` removes the previous file's rows. With the guard only
+    // in `Fragments::write`, a refused commit left the file `NotIndexed`
+    // with its old fragments deleted and no rollback.
+    let home = tempfile::tempdir().expect("storage");
+    let store = metadata_store(home.path());
+    // Defensive reset: a failed earlier assertion on this thread must not
+    // leave the injection armed for any retry run.
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(false));
+    // File id 0: `resolve_file_ids` derives the id from the path, and this
+    // fixture's "harvest.rs" maps to id 0.
+    let (source, entities, entries) = metadata_fragments(0, "first");
+    store
+        .apply_fixture_records(&source, &entities, &entries)
+        .expect("initial commit");
+    assert_eq!(
+        store
+            .search_fts("orchard", 10, None)
+            .expect("initial hits")
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .search_fts("second", 10, None)
+            .expect("no replacement yet")
+            .len(),
+        0
+    );
+
+    // Refuse the dictionary only around the replacement commit, on this
+    // thread (the store's commit path is synchronous here).
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(true));
+    let (replacement, entities_b, entries_b) = metadata_fragments(0, "second");
+    let error = store
+        .apply_fixture_records(&replacement, &entities_b, &entries_b)
+        .expect_err("replacement refused");
+    assert!(
+        error.message().contains("injected jieba"),
+        "unexpected error: {}",
+        error.message()
+    );
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(false));
+
+    // The refused commit left the previous state intact: old text still
+    // searchable, new text absent, and the file not demoted to `NotIndexed`.
+    assert_eq!(
+        store
+            .search_fts("orchard", 10, None)
+            .expect("old rows intact")
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .search_fts("second", 10, None)
+            .expect("replacement absent")
+            .len(),
+        0
+    );
+    let status = store
+        .list_files()
+        .expect("files readable")
+        .into_iter()
+        .find(|record| record.id == source.id)
+        .expect("file record present")
+        .index_status;
+    assert!(
+        matches!(status, crate::domain::FileIndexStatus::Indexed { .. }),
+        "the refused commit must not demote the file: {status:?}"
+    );
+
+    // The `mark_file_failed` shape (empty entries) must keep working while
+    // the dictionary is refused: it encodes no fragment rows.
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(true));
+    store
+        .mark_file_failed(&source, "embedding failed")
+        .expect("failure marking must not need the dictionary");
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(false));
+    let status = store
+        .list_files()
+        .expect("files readable")
+        .into_iter()
+        .find(|record| record.id == source.id)
+        .expect("file record present")
+        .index_status;
+    assert!(
+        matches!(status, crate::domain::FileIndexStatus::Failed { .. }),
+        "failure marking must update the status: {status:?}"
+    );
+}
+
+#[test]
 fn stores_shared_metadata_once_and_filters_windows_by_owner_fields() {
     let temporary = tempfile::tempdir().expect("temporary storage");
     let store = metadata_store(temporary.path());

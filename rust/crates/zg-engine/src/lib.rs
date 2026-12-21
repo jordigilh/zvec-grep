@@ -29,6 +29,23 @@ use api::{
 
 pub use error::{EngineError, EngineResult, ErrorReport, ErrorSite};
 
+/// Resolves, stages, and registers the jieba FTS dictionary before the
+/// daemon accepts requests, so a broken dictionary fails boot with an
+/// actionable message instead of aborting the process mid-flight
+/// (issue #160). Returns the directory the native library will use.
+///
+/// `home` overrides the staging directory (the daemon passes its resolved
+/// home so `--server run --home X` stages under X); `None` follows
+/// `ZVEC_GREP_HOME`, then `~/.zvec-grep`.
+///
+/// # Errors
+///
+/// Returns an engine error when no valid dictionary can be resolved, or an
+/// explicitly configured `ZVEC_JIEBA_DICT_DIR` is set but unusable.
+pub fn preflight_jieba_dict(home: Option<&std::path::Path>) -> EngineResult<std::path::PathBuf> {
+    crate::storage::jieba::preflight(home)
+}
+
 /// Process-level resource counts used by resident daemon diagnostics.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct EngineRuntimeSnapshot {
