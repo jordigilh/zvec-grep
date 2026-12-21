@@ -332,7 +332,7 @@ async fn watcher_batches_debounce_into_one_job_per_quiet_window() {
         1,
         "no watch job may be submitted inside the quiet window"
     );
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
     runtime.settle_jobs(&manager.inner.scheduler, None).await;
     assert_eq!(
         executor.calls.lock().expect("calls").len(),

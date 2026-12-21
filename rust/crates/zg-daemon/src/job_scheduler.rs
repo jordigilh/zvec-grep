@@ -224,10 +224,7 @@ impl IndexJobScheduler {
                 drained: Notify::new(),
                 config: SchedulerConfig {
                     concurrency,
-                    queue_capacity: config.queue_capacity,
-                    watch_debounce_ms: config.watch_debounce_ms,
-                    watch_debounce_max_delay_ms: config.watch_debounce_max_delay_ms,
-                    strict_start_budget_ms: config.strict_start_budget_ms,
+                    ..config
                 },
             }),
         }
@@ -239,9 +236,10 @@ impl IndexJobScheduler {
     }
 
     /// Hard cap on the debounce window, measured from the first buffered
-    /// batch of the current window.
+    /// batch of the current window. Never shorter than the quiet window.
     pub(crate) fn watch_debounce_max_delay(&self) -> std::time::Duration {
-        std::time::Duration::from_millis(self.inner.config.watch_debounce_max_delay_ms)
+        let cap = std::time::Duration::from_millis(self.inner.config.watch_debounce_max_delay_ms);
+        cap.max(self.watch_debounce())
     }
 
     /// Fail-fast budget for a strict search-refresh job to start running.
@@ -572,8 +570,12 @@ impl IndexJobScheduler {
 
     fn reserve_slot(&self, strict: bool) -> Result<(), SchedulerError> {
         // Strict search-refresh jobs are bounded by concurrent searches per
-        // root, not by background queue pressure; a saturated background
-        // queue must not reject them.
+        // root (the runtime refresh mutex serializes same-root callers) and
+        // by client-side request concurrency, not by background queue
+        // pressure; a saturated background queue must not reject them.
+        // Each strict job still occupies `outstanding` until it finishes,
+        // so a flood of concurrent strict searches can only stretch the
+        // shutdown drain, never deadlock it.
         if strict {
             self.inner.outstanding.fetch_add(1, Ordering::AcqRel);
             return Ok(());
@@ -692,10 +694,14 @@ fn pick_next_waiter(
             continue;
         }
         // Strict search-refresh jobs outrank every queued background job.
-        let strict_position = state
-            .waiters
-            .iter()
-            .position(|candidate| candidate.strict.load(Ordering::Acquire));
+        // Entries that finished while queued (for example a cancelled root)
+        // can sit anywhere in the deque and must never be granted: a granted
+        // ghost entry would leak a running slot forever.
+        let strict_position = state.waiters.iter().position(|candidate| {
+            candidate.strict.load(Ordering::Acquire)
+                && !candidate.finished.load(Ordering::Acquire)
+                && !candidate.cancellation.is_cancelled()
+        });
         let picked = match strict_position {
             Some(0) | None => state.waiters.pop_front(),
             Some(position) => state.waiters.remove(position),
@@ -1753,6 +1759,93 @@ mod tests {
             .wait(queued.job.id)
             .await
             .expect("strict completion");
+        scheduler.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_queued_strict_job_never_leaks_a_running_slot() {
+        let executor = Arc::new(RecordingExecutor {
+            calls: Mutex::new(Vec::new()),
+            started: Notify::new(),
+            releases: tokio::sync::Semaphore::new(0),
+        });
+        let scheduler = IndexJobScheduler::new(
+            executor.clone(),
+            SchedulerConfig {
+                concurrency: 1,
+                queue_capacity: 8,
+                ..SchedulerConfig::default()
+            },
+        );
+        let busy = PathBuf::from("/busy");
+        let background = PathBuf::from("/background");
+        let strict_root = PathBuf::from("/strict");
+        let busy_job = scheduler
+            .submit(
+                busy.clone(),
+                IndexOptions {
+                    root: Some(busy.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Manual,
+            )
+            .expect("running job");
+        executor.started.notified().await;
+        let background_job = scheduler
+            .submit(
+                background.clone(),
+                IndexOptions {
+                    root: Some(background.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("queued background job");
+        let strict_job = scheduler
+            .submit_strict(
+                strict_root.clone(),
+                IndexOptions {
+                    root: Some(strict_root.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("queued strict job");
+        // The strict root is cancelled while its job sits behind the
+        // background waiter: its finished deque entry must never be granted.
+        scheduler.cancel_root(&strict_root);
+        let cancelled = scheduler
+            .wait(strict_job.job.id)
+            .await
+            .expect("strict cancellation");
+        assert_eq!(cancelled.job.state, JobState::Cancelled);
+        executor.releases.add_permits(3);
+        // The timeout converts a leaked-slot hang into a crisp failure: a
+        // granted ghost entry would keep the background job queued forever.
+        let completed = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            scheduler.wait(background_job.job.id),
+        )
+        .await
+        .expect("a granted ghost entry must not strand the background job")
+        .expect("background completion");
+        assert_eq!(completed.job.state, JobState::Succeeded);
+        let roots = lock_calls(&executor);
+        assert_eq!(
+            roots,
+            [busy, background],
+            "the cancelled strict job must never run"
+        );
+        assert_eq!(
+            scheduler.snapshot().running,
+            0,
+            "no running slot may leak to a granted ghost entry"
+        );
+        let finished = scheduler
+            .wait(busy_job.job.id)
+            .await
+            .expect("busy completion");
+        assert_eq!(finished.job.state, JobState::Succeeded);
         scheduler.shutdown().await;
     }
 

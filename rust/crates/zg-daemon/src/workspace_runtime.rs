@@ -555,8 +555,9 @@ impl WorkspaceRuntimeManager {
             // queued background job, so it only stays queued while both
             // running slots are occupied. Rather than burning the caller's
             // whole admission budget behind those jobs, fail fast with the
-            // same bounded error once the start budget elapses; the queued
-            // job stays behind as ordinary background repair.
+            // same bounded error once the start budget elapses. The queued
+            // job keeps its strict priority and completes as background
+            // repair behind the continuation spawned below.
             let start_budget =
                 self.inner
                     .scheduler
@@ -1466,14 +1467,23 @@ async fn watch_loop(
             biased;
             batch = session.next_changes(&control) => batch,
             acknowledge = barriers.recv() => {
+                let Some(acknowledge) = acknowledge else {
+                    // Every flush sender is gone; buffered batches were
+                    // already accounted and the exit path forces
+                    // reconciliation. Never spin on a closed channel.
+                    break;
+                };
                 // A flushing caller must never wait behind the debounce
                 // window: submit the buffered batch before acknowledging.
-                if !pending.is_empty()
-                    && acknowledge.is_some()
-                    && let (Some(inner), Some(runtime)) =
-                        (weak_inner.upgrade(), weak_runtime.upgrade())
-                    && !inner.closed.load(Ordering::Acquire)
-                {
+                let (Some(inner), Some(runtime)) =
+                    (weak_inner.upgrade(), weak_runtime.upgrade())
+                else {
+                    break;
+                };
+                if inner.closed.load(Ordering::Acquire) {
+                    break;
+                }
+                if !pending.is_empty() {
                     submit_watch_batch(
                         &inner,
                         &runtime,
@@ -1483,22 +1493,24 @@ async fn watch_loop(
                 }
                 quiet_deadline = None;
                 window_started = None;
-                if let Some(acknowledge) = acknowledge {
-                    let _ = acknowledge.send(());
-                }
+                let _ = acknowledge.send(());
                 continue;
             }
             () = &mut flush, if quiet_deadline.is_some() => {
-                if let (Some(inner), Some(runtime)) = (weak_inner.upgrade(), weak_runtime.upgrade())
-                    && !inner.closed.load(Ordering::Acquire)
-                {
-                    submit_watch_batch(
-                        &inner,
-                        &runtime,
-                        std::mem::take(&mut pending),
-                        activity.take(),
-                    );
+                let (Some(inner), Some(runtime)) =
+                    (weak_inner.upgrade(), weak_runtime.upgrade())
+                else {
+                    break;
+                };
+                if inner.closed.load(Ordering::Acquire) {
+                    break;
                 }
+                submit_watch_batch(
+                    &inner,
+                    &runtime,
+                    std::mem::take(&mut pending),
+                    activity.take(),
+                );
                 quiet_deadline = None;
                 window_started = None;
                 continue;
