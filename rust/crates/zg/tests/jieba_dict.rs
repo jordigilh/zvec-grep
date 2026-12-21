@@ -11,7 +11,7 @@ use std::{
     fs,
     io::Read,
     net::TcpListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
@@ -32,7 +32,11 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zg"));
+        self.command_at(Path::new(env!("CARGO_BIN_EXE_zg")), args)
+    }
+
+    fn command_at(&self, binary: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(binary);
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("ZVEC_GREP_") {
                 command.env_remove(key);
@@ -206,6 +210,131 @@ fn staged_runtime_copy_deletion_self_heals() {
         "FTS must serve after re-staging"
     );
     assert!(staged.join("hmm_model.utf8").is_file(), "re-staged");
+}
+
+/// A staged copy that differs from every reachable source must be
+/// registered as-is: it is a resolution candidate *before* the build-time
+/// source, so no re-staging attempt happens. Pre-fix, resolution fell
+/// through to the build-time source and staging replaced the staged copy
+/// with the pristine source bytes.
+///
+/// The CLI under test is copied (with its native library) into a temporary
+/// directory whose exe-relative install layouts are all empty, so the only
+/// resolvable candidates are the staged copy and the build-time source.
+#[cfg(unix)]
+#[test]
+fn staged_copy_resolves_directly_and_is_not_restaged() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.path().join("source.txt"),
+        "orchard unrelated content\n",
+    )
+    .expect("fixture source");
+
+    // A private binary copy whose exe-relative layouts miss by construction.
+    let source_dict =
+        PathBuf::from(zvec_rust::sys::build_time_jieba_dict_dir().expect("build-time dictionary"));
+    let binary_dir = fixture.root.path().join("bin");
+    fs::create_dir_all(&binary_dir).expect("create binary dir");
+    fs::copy(env!("CARGO_BIN_EXE_zg"), binary_dir.join("zg")).expect("copy binary");
+    // The library ships beside the build-time dictionary (directly inside
+    // the prebuilt directory); the binary's `@loader_path` rpath resolves
+    // it from its own directory. The name is platform-specific
+    // (`libzvec_c_api.dylib` on macOS, `libzvec_c_api.so` on Linux).
+    let native_library = source_dict
+        .join("..")
+        .join("..")
+        .join(if cfg!(target_os = "macos") {
+            "libzvec_c_api.dylib"
+        } else {
+            "libzvec_c_api.so"
+        });
+    fs::copy(native_library, binary_dir.join("libzvec_c_api.dylib")).expect("copy native library");
+
+    // Pre-stage a copy that differs from every reachable source by one
+    // valid dict entry, so a restage (if attempted) would rewrite it.
+    let staged = fixture.home().join("jieba_dict");
+    fs::create_dir_all(&staged).expect("create staged dir");
+    fs::copy(
+        source_dict.join("hmm_model.utf8"),
+        staged.join("hmm_model.utf8"),
+    )
+    .expect("stage hmm model");
+    let mut dict = fs::read(source_dict.join("jieba.dict.utf8")).expect("read dict");
+    while matches!(dict.last(), Some(b'\n' | b'\r' | b' ')) {
+        dict.pop();
+    }
+    dict.extend_from_slice(b"\nstagedcopymarker 1 n\n");
+    fs::write(staged.join("jieba.dict.utf8"), &dict).expect("stage modified dict");
+
+    let output = fixture
+        .command_at(
+            &binary_dir.join("zg"),
+            &["--mode", "direct", "--fts", "orchard", "--no-color"],
+        )
+        .output()
+        .expect("run CLI");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "the staged copy must serve FTS: {stderr}"
+    );
+    assert!(
+        stdout.contains("orchard"),
+        "the match must be reported: {stdout}"
+    );
+    assert!(
+        !stderr.contains("cannot stage the jieba dictionary"),
+        "resolving the staged copy must not attempt staging: {stderr}"
+    );
+    // The registered dictionary is the pre-staged copy itself: it still
+    // holds the marker entry a restage from the build-time source would
+    // have removed. Pre-fix this assertion fails (the copy is replaced).
+    let staged_dict = fs::read(staged.join("jieba.dict.utf8")).expect("staged dict readable");
+    assert!(
+        String::from_utf8_lossy(&staged_dict).contains("stagedcopymarker"),
+        "the staged copy must not have been replaced"
+    );
+}
+
+#[test]
+fn incomplete_staged_copy_is_rejected_and_restaged() {
+    // PR #161 review: an incomplete staged copy (missing dictionary files)
+    // must not resolve; the resolver must fall through to a real source and
+    // complete the staged copy.
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.path().join("source.txt"),
+        "orchard unrelated content\n",
+    )
+    .expect("fixture source");
+
+    let staged = fixture.home().join("jieba_dict");
+    fs::create_dir_all(&staged).expect("create staged dir");
+    let source =
+        PathBuf::from(zvec_rust::sys::build_time_jieba_dict_dir().expect("build-time dictionary"));
+    fs::copy(source.join("hmm_model.utf8"), staged.join("hmm_model.utf8"))
+        .expect("stage only the hmm model");
+
+    let output = fixture
+        .command(&["--mode", "direct", "--fts", "orchard", "--no-color"])
+        .output()
+        .expect("run CLI");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "the completed staged copy must serve FTS: {stderr}"
+    );
+    assert!(
+        staged.join("jieba.dict.utf8").is_file(),
+        "dict must be staged"
+    );
+    let len = fs::metadata(staged.join("jieba.dict.utf8"))
+        .expect("staged dict")
+        .len();
+    assert!(len > 0, "staged dict must not be empty");
 }
 
 #[test]

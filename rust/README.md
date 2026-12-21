@@ -182,24 +182,37 @@ and stages the dictionary itself, in this order:
 2. Install layouts beside the executable: `<exe>/../lib/data/jieba_dict`,
    `<exe>/../data/jieba_dict`, and `<exe>/data/jieba_dict` (npm packages,
    the `NATIVE_MACOS` prefix, and the container image all stage it there).
-3. The build-time dictionary directory — a last resort so `cargo test` and
-   dev builds work; it can never shadow a stable install location.
+3. The staged runtime copy under `<home>/jieba_dict` — it outlives the
+   sources it was copied from, so a fresh process whose sources are gone
+   (for example an installed daemon after build-worktree deletion) still
+   resolves a dictionary and boots. A digest manifest recorded at stage
+   time rejects a drifted copy even with no source reachable; copies
+   staged before the manifest existed (or hand-placed) are validated only
+   as openable and non-empty.
+4. The build-time dictionary directory — a last resort so `cargo test` and
+   dev builds work; it can never shadow a stable install location or the
+   staged copy.
 
 Without `ZVEC_JIEBA_DICT_DIR`, the resolved dictionary is copied into
 `<home>/jieba_dict/` (`ZVEC_GREP_HOME`, default `~/.zvec-grep`) with
-file-level atomic replacement, and the copy is what the process registers —
-deleting the source (a cleaned build worktree, a wiped `node_modules`)
-cannot strand a running daemon whose home is writable; if staging fails
-(for example a read-only home), the process registers the validated source
-directly and prints a warning. `zg --server run` preflights this before
-binding; a broken dictionary fails boot with an actionable message. If the
-registered copy becomes unreadable at runtime, the FTS route degrades with
-an engine error and an attempted re-stage instead of aborting; a non-empty
-but corrupted copy can still abort until the next restart replaces it. When
-no
-valid dictionary can be resolved at all, engine-using commands fail at
-startup with an actionable message rather than aborting later — FTS cannot
-start without it, and this failure is cached for the process lifetime.
+per-file atomic replacement (content-verified against the source), and the
+copy is what the process registers — deleting the source (a cleaned build
+worktree, a wiped `node_modules`) cannot strand a running daemon whose home
+is writable. When the staged copy already resolves — including when
+restaging is impossible, such as a read-only home — it is registered
+directly with no staging attempt. If staging fails on a fresh resolution
+(for example a read-only home with no staged copy yet), the process
+registers the validated source directly and prints a warning.
+`zg --server run` preflights this before binding; a broken dictionary
+fails boot with an actionable message. If the registered copy becomes
+unreadable at runtime, the FTS route degrades with an engine error and an
+attempted re-stage instead of aborting; a corrupted staged copy is
+repaired at the next registration by the content comparison, but a
+non-empty corruption that survives until a native open can still abort
+until then. When no valid dictionary can be resolved at all, engine-using
+commands fail at startup with an actionable message rather than aborting
+later — FTS cannot start without it, and this failure is cached for the
+process lifetime.
 
 Search directly with `zg "where authentication is validated"`, `zg --fts
 "AuthService"`, or `zg --rg -F "AuthService" src`. Management uses flags:

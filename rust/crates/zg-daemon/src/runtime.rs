@@ -188,7 +188,11 @@ pub(crate) async fn run_server(
     // dictionary must fail boot with an actionable message instead of
     // aborting the process mid-flight through cppjieba (issue #160). The
     // daemon's resolved home is passed explicitly so `--server run --home X`
-    // stages the runtime copy under X.
+    // stages the runtime copy under X. Deliberately before instance-lock
+    // acquisition: a competing process the lock would refuse can still
+    // refresh the staged dictionary copy before exiting — a documented
+    // residual of the shared-home staging design (published files are
+    // individually complete, so the worst case is a mixed old/new pair).
     if let Err(error) = zg_engine::preflight_jieba_dict(Some(&config.home)) {
         return Err(DaemonError::StartupPreflight {
             message: error.to_string(),

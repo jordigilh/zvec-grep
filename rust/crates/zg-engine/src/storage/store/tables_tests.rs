@@ -179,6 +179,100 @@ fn assert_projection(store: &IndexStore, entry: &IndexedFragment) {
 }
 
 #[test]
+fn refused_dictionary_guard_leaves_previous_file_rows_unchanged() {
+    // PR #161 review (major): a dictionary refusal must happen before
+    // `replace_file` removes the previous file's rows. With the guard only
+    // in `Fragments::write`, a refused commit left the file `NotIndexed`
+    // with its old fragments deleted and no rollback.
+    let home = tempfile::tempdir().expect("storage");
+    let store = metadata_store(home.path());
+    // Defensive reset: a failed earlier assertion on this thread must not
+    // leave the injection armed for any retry run.
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(false));
+    // File id 0: `resolve_file_ids` derives the id from the path, and this
+    // fixture's "harvest.rs" maps to id 0.
+    let (source, entities, entries) = metadata_fragments(0, "first");
+    store
+        .apply_fixture_records(&source, &entities, &entries)
+        .expect("initial commit");
+    assert_eq!(
+        store
+            .search_fts("orchard", 10, None)
+            .expect("initial hits")
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .search_fts("second", 10, None)
+            .expect("no replacement yet")
+            .len(),
+        0
+    );
+
+    // Refuse the dictionary only around the replacement commit, on this
+    // thread (the store's commit path is synchronous here).
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(true));
+    let (replacement, entities_b, entries_b) = metadata_fragments(0, "second");
+    let error = store
+        .apply_fixture_records(&replacement, &entities_b, &entries_b)
+        .expect_err("replacement refused");
+    assert!(
+        error.message().contains("injected jieba"),
+        "unexpected error: {}",
+        error.message()
+    );
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(false));
+
+    // The refused commit left the previous state intact: old text still
+    // searchable, new text absent, and the file not demoted to `NotIndexed`.
+    assert_eq!(
+        store
+            .search_fts("orchard", 10, None)
+            .expect("old rows intact")
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .search_fts("second", 10, None)
+            .expect("replacement absent")
+            .len(),
+        0
+    );
+    let status = store
+        .list_files()
+        .expect("files readable")
+        .into_iter()
+        .find(|record| record.id == source.id)
+        .expect("file record present")
+        .index_status;
+    assert!(
+        matches!(status, crate::domain::FileIndexStatus::Indexed { .. }),
+        "the refused commit must not demote the file: {status:?}"
+    );
+
+    // The `mark_file_failed` shape (empty entries) must keep working while
+    // the dictionary is refused: it encodes no fragment rows.
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(true));
+    store
+        .mark_file_failed(&source, "embedding failed")
+        .expect("failure marking must not need the dictionary");
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(false));
+    let status = store
+        .list_files()
+        .expect("files readable")
+        .into_iter()
+        .find(|record| record.id == source.id)
+        .expect("file record present")
+        .index_status;
+    assert!(
+        matches!(status, crate::domain::FileIndexStatus::Failed { .. }),
+        "failure marking must update the status: {status:?}"
+    );
+}
+
+#[test]
 fn stores_shared_metadata_once_and_filters_windows_by_owner_fields() {
     let temporary = tempfile::tempdir().expect("temporary storage");
     let store = metadata_store(temporary.path());

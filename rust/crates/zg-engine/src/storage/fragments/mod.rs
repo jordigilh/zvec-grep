@@ -87,6 +87,19 @@ impl Fragments {
         entries: &[IndexedFragment],
         directories: &[DirectoryId],
     ) -> EngineResult<BTreeMap<String, Vec<Doc>>> {
+        // The dictionary is a prerequisite for encoding the replacement, and
+        // `replace_file` mutates stored rows only after this returns (issue
+        // #160 / PR #161 review): checking here means a refused commit
+        // leaves the file's previous search rows untouched, instead of
+        // deleting old fragments with no rollback. The guard in `write`
+        // below still covers direct writes after this point in time.
+        // Empty `entries` is the `mark_file_failed` shape (store/mod.rs):
+        // no fragment rows are encoded or written, so the dictionary is not
+        // consulted and failure-marking must keep working while the
+        // dictionary is unreadable.
+        if !entries.is_empty() {
+            super::jieba::guard()?;
+        }
         let owners = entities
             .iter()
             .map(|entity| {
@@ -135,8 +148,13 @@ impl Fragments {
 
     pub(super) fn write(&self, projections: &BTreeMap<String, Vec<Doc>>) -> EngineResult<()> {
         // Upserting fragment docs analyzes their `text` field through the
-        // jieba tokenizer inside the native library.
-        super::jieba::guard()?;
+        // jieba tokenizer inside the native library. An empty projection
+        // set (the `mark_file_failed` shape) performs no native writes and
+        // must not consult the dictionary, so failure-marking keeps working
+        // while the dictionary is unreadable.
+        if projections.values().any(|docs| !docs.is_empty()) {
+            super::jieba::guard()?;
+        }
         for (model, docs) in projections {
             write_docs(self.index(model)?, docs, "write model fragments")?;
         }
