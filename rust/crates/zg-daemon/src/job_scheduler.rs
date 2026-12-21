@@ -155,6 +155,10 @@ struct SchedulerInner {
     state: Mutex<SchedulerState>,
     grants: Notify,
     outstanding: AtomicUsize,
+    /// Outstanding jobs reserved by strict submissions. Bounded separately
+    /// from background work so a strict flood cannot grow `outstanding`
+    /// without limit, while background saturation never rejects searches.
+    strict_outstanding: AtomicUsize,
     closed: AtomicBool,
     drained: Notify,
     config: SchedulerConfig,
@@ -203,6 +207,10 @@ struct ScheduledJob {
     /// the next free running slot. Promotion is monotonic: once a queued
     /// job is reused by a strict submitter it stays strict.
     strict: AtomicBool,
+    /// Set only for jobs created by `submit_strict`: their reservation is
+    /// counted against the strict-outstanding bound. Promoted background
+    /// jobs keep their original background reservation.
+    strict_reserved: bool,
     granted: AtomicBool,
     grant: Notify,
     started: Mutex<Option<std::time::Instant>>,
@@ -220,6 +228,7 @@ impl IndexJobScheduler {
                 state: Mutex::new(SchedulerState::default()),
                 grants: Notify::new(),
                 outstanding: AtomicUsize::new(0),
+                strict_outstanding: AtomicUsize::new(0),
                 closed: AtomicBool::new(false),
                 drained: Notify::new(),
                 config: SchedulerConfig {
@@ -603,14 +612,18 @@ impl IndexJobScheduler {
         // root (the runtime refresh mutex serializes same-root callers) and
         // by client-side request concurrency, not by background queue
         // pressure; a saturated background queue must not reject them.
-        // Each strict job still occupies `outstanding` until it finishes,
-        // so a flood of concurrent strict searches can only stretch the
-        // shutdown drain, never deadlock it. Sustained cross-root strict
-        // traffic can starve queued background jobs without bound — an
-        // accepted trade-off for search latency; background work catches
-        // up whenever strict traffic pauses. An aging policy for
-        // background waiters is a possible follow-up.
+        // Their retained work (including fail-fast leftovers kept alive by
+        // continuations) still needs a daemon-wide bound so a strict flood
+        // cannot grow `outstanding` without limit: past concurrency * 8
+        // outstanding strict reservations, new strict submissions are
+        // refused until the retained work drains.
         if strict {
+            let maximum = self.inner.config.concurrency.saturating_mul(8).max(1);
+            let previous = self.inner.strict_outstanding.fetch_add(1, Ordering::AcqRel);
+            if previous >= maximum {
+                self.inner.strict_outstanding.fetch_sub(1, Ordering::AcqRel);
+                return Err(SchedulerError::QueueFull);
+            }
             self.inner.outstanding.fetch_add(1, Ordering::AcqRel);
             return Ok(());
         }
@@ -650,6 +663,7 @@ fn create_job(
         cancellation: CancellationToken::new(),
         shared: AtomicBool::new(reason == JobReason::Watch),
         strict: AtomicBool::new(strict),
+        strict_reserved: strict,
         granted: AtomicBool::new(false),
         grant: Notify::new(),
         started: Mutex::new(None),
@@ -689,6 +703,22 @@ async fn dispatch_loop(inner: Arc<SchedulerInner>) {
                 return;
             }
             if state.running >= inner.config.concurrency {
+                // Slots full: still drop dead front entries so the waiter
+                // registry and the drain hint stay accurate even while no
+                // grants can happen.
+                while let Some(job) = state.waiters.front().cloned() {
+                    if job.finished.load(Ordering::Acquire) {
+                        state.waiters.pop_front();
+                        continue;
+                    }
+                    if job.cancellation.is_cancelled() {
+                        state.waiters.pop_front();
+                        finish_cancelled(&job, "indexing was cancelled");
+                        finish_job_locked(&inner, &mut state, &job);
+                        continue;
+                    }
+                    break;
+                }
                 break;
             }
             match pick_next_waiter(&inner, &mut state) {
@@ -890,6 +920,9 @@ fn finish_job(inner: &Arc<SchedulerInner>, job: &Arc<ScheduledJob>) {
 fn finish_job_locked(inner: &Arc<SchedulerInner>, state: &mut SchedulerState, job: &ScheduledJob) {
     if job.finished.swap(true, Ordering::AcqRel) {
         return;
+    }
+    if job.strict_reserved {
+        inner.strict_outstanding.fetch_sub(1, Ordering::AcqRel);
     }
     // Only a granted job holds a running slot and a start time.
     if job.granted.load(Ordering::Acquire) {
@@ -1420,6 +1453,10 @@ fn mark_finished(inner: &SchedulerInner, state: &mut SchedulerState, job: &Sched
     }
     job.finished.store(true, Ordering::Release);
     job.completed.notify_waiters();
+    // Admission waiters (wait_until_running) re-check on this wake so a job
+    // that finished while queued resolves their wait immediately instead of
+    // at the budget deadline.
+    job.grant.notify_waiters();
     if inner.outstanding.fetch_sub(1, Ordering::AcqRel) == 1 {
         inner.drained.notify_waiters();
     }
@@ -1956,6 +1993,84 @@ mod tests {
         );
         // Promoting a finished or unknown job is a no-op.
         assert!(!scheduler.promote_strict(uuid::Uuid::new_v4()));
+        scheduler.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn strict_reservations_have_a_daemon_wide_bound() {
+        let executor = Arc::new(RecordingExecutor {
+            calls: Mutex::new(Vec::new()),
+            started: Notify::new(),
+            releases: tokio::sync::Semaphore::new(0),
+        });
+        let scheduler = IndexJobScheduler::new(
+            executor.clone(),
+            SchedulerConfig {
+                concurrency: 1,
+                queue_capacity: 8,
+                ..SchedulerConfig::default()
+            },
+        );
+        let busy = PathBuf::from("/busy");
+        scheduler
+            .submit(
+                busy.clone(),
+                IndexOptions {
+                    root: Some(busy),
+                    ..IndexOptions::default()
+                },
+                JobReason::Manual,
+            )
+            .expect("running job");
+        executor.started.notified().await;
+        // concurrency * 8 = 8 strict reservations fit; the ninth is refused.
+        for index in 0..8 {
+            let root = PathBuf::from(format!("/strict-{index}"));
+            scheduler
+                .submit_strict(
+                    root.clone(),
+                    IndexOptions {
+                        root: Some(root),
+                        ..IndexOptions::default()
+                    },
+                    JobReason::Watch,
+                )
+                .expect("strict reservation fits the bound");
+        }
+        let refused = scheduler
+            .submit_strict(
+                PathBuf::from("/strict-overflow"),
+                IndexOptions {
+                    root: Some(PathBuf::from("/strict-overflow")),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect_err("the ninth strict reservation must be refused");
+        assert!(matches!(refused, SchedulerError::QueueFull));
+        // Draining the queue releases the reservations.
+        executor.releases.add_permits(9);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let snapshot = scheduler.snapshot();
+            if snapshot.queued == 0 && snapshot.running == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(scheduler.snapshot().queued, 0);
+        assert_eq!(scheduler.snapshot().running, 0);
+        scheduler
+            .submit_strict(
+                PathBuf::from("/strict-after-drain"),
+                IndexOptions {
+                    root: Some(PathBuf::from("/strict-after-drain")),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("strict reservations recover after draining");
+        executor.releases.add_permits(2);
         scheduler.shutdown().await;
     }
 
