@@ -44,11 +44,14 @@ impl Fragments {
         embeddings: &[EmbeddingModelInfo],
         read_only: bool,
     ) -> EngineResult<Self> {
-        // Fragment collections are the only FTS-tokenized tables; verify the
-        // dictionary before any native call that can construct the jieba
-        // tokenizer, so an unreadable dictionary degrades instead of
-        // aborting the process (issue #160).
-        super::jieba::guard()?;
+        // No dictionary guard here: opening a collection does not construct
+        // the jieba tokenizer (the #160 incident daemon reopened collections
+        // for hours after its registered dictionary dangled without
+        // aborting; only FTS analysis aborts), and a guard here would fail
+        // the entire store — vector search, entity and directory reads, and
+        // failure-marking included — instead of degrading FTS alone. The
+        // tokenizer is only ever constructed for FTS work, guarded at
+        // `prepare`, `write`, and `search_fts`.
         let mut indexes = BTreeMap::new();
         for embedding in embeddings {
             let dimension = u32::try_from(embedding.dimension)
@@ -152,6 +155,16 @@ impl Fragments {
         // set (the `mark_file_failed` shape) performs no native writes and
         // must not consult the dictionary, so failure-marking keeps working
         // while the dictionary is unreadable.
+        //
+        // Residual (PR #161 review): `replace_file` deletes the previous
+        // fragment rows before this guard runs; a dictionary that becomes
+        // unreadable in the synchronous window between the `prepare` guard
+        // and this guard can leave the file's old rows deleted. The window
+        // is microseconds of synchronous code, the prepare-side guard makes
+        // it practically unreachable, and the next successful indexing run
+        // restores the rows. A snapshot-restore on refusal — or the
+        // generation-swap staging redesign — closes it completely; both are
+        // recorded as follow-ups.
         if projections.values().any(|docs| !docs.is_empty()) {
             super::jieba::guard()?;
         }

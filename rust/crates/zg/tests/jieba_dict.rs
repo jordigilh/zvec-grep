@@ -274,14 +274,13 @@ fn staged_copy_resolves_directly_and_is_not_restaged() {
     let binary_dir = fixture.root.path().join("bin");
     fs::create_dir_all(&binary_dir).expect("create binary dir");
     fs::copy(env!("CARGO_BIN_EXE_zg"), binary_dir.join("zg")).expect("copy binary");
-    // The library ships beside the build-time dictionary (directly inside
-    // the prebuilt directory); the binary's `@loader_path` rpath resolves
-    // it from its own directory. The name is platform-specific
-    // (`libzvec_c_api.dylib` on macOS, `libzvec_c_api.so` on Linux).
-    let native_library = source_dict
-        .join("..")
-        .join("..")
-        .join(if cfg!(target_os = "macos") {
+    // The native library location comes from the build script's resolved
+    // lib dir (never assume a layout relative to the dictionary): the
+    // binary's `@loader_path` rpath resolves it from its own directory.
+    // The name is platform-specific (`libzvec_c_api.dylib` on macOS,
+    // `libzvec_c_api.so` on Linux).
+    let native_library =
+        PathBuf::from(env!("ZVEC_RUST_NATIVE_LIB_DIR")).join(if cfg!(target_os = "macos") {
             "libzvec_c_api.dylib"
         } else {
             "libzvec_c_api.so"

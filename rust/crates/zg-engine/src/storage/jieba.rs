@@ -265,12 +265,7 @@ fn resolve(home: Option<&Path>) -> EngineResult<(PathBuf, Source)> {
         }
     }
     if let Ok(staged) = staging_dir(home)
-        && validate_dir(&staged).is_ok()
-        // A manifest recorded at stage time rejects a drifted copy even
-        // when no source is reachable. A copy staged without one (older
-        // version, hand-placed) is accepted with `validate_dir` only —
-        // the documented residual for that legacy case.
-        && staged_manifest_matches(&staged).unwrap_or(true)
+        && staged_candidate_acceptable(&staged)
     {
         return Ok((staged, Source::Staged));
     }
@@ -357,6 +352,17 @@ fn stage(home: Option<&Path>, source_dir: &Path) -> std::io::Result<PathBuf> {
 
 /// Writes one sha256 per staged dictionary file (in [`DICT_FILES`] order),
 /// atomically replacing any previous manifest.
+///
+/// Residual (PR #161 review): the manifest is written by reading the live
+/// files after their renames, so two processes staging *different*
+/// dictionary bytes into one shared home can interleave and leave a
+/// manifest that matches neither generation — a later source-less start
+/// then skips the staged copy (fails closed, never aborts) until the next
+/// source-bearing registration rewrites it. All ordinary sources ship the
+/// same dictionary bytes, so the race requires two differently-versioned
+/// dictionaries staged concurrently into one home. The generation-swap
+/// redesign (recorded as a follow-up with the owner) closes it by making
+/// each publication a complete immutable directory.
 fn write_manifest(staged: &Path) -> std::io::Result<()> {
     let mut content = String::new();
     for name in DICT_FILES {
@@ -374,6 +380,8 @@ fn write_manifest(staged: &Path) -> std::io::Result<()> {
 /// read, is a mismatch (drifted copy); only a manifest that exists but is
 /// unreadable reports an error.
 fn staged_manifest_matches(staged: &Path) -> std::io::Result<bool> {
+    // A read error (including NotFound) propagates to the caller, which
+    // distinguishes a missing manifest (legacy copy) from other damage.
     let manifest = fs::read_to_string(staged.join(MANIFEST_NAME))?;
     let mut lines = manifest.lines();
     for name in DICT_FILES {
@@ -391,17 +399,44 @@ fn staged_manifest_matches(staged: &Path) -> std::io::Result<bool> {
 }
 
 /// The staging directory: the explicit home when given (daemon `--home`),
-/// else the home recorded by the first registration ([`STAGING_HOME`]), else
-/// `ZVEC_GREP_HOME`, then `~/.zvec-grep` — matching the engine's
-/// environment-only home precedence (`authorization.rs`, model backends).
+/// else the home recorded by the first registration ([`STAGING_HOME`]) with
+/// the staged subdirectory appended — the recorded value is the *home*, so
+/// a later refresh repairs the same `<home>/jieba_dict` the first
+/// registration used — else `ZVEC_GREP_HOME`, then `~/.zvec-grep`, matching
+/// the engine's environment-only home precedence (`authorization.rs`,
+/// model backends).
 fn staging_dir(home: Option<&Path>) -> std::io::Result<PathBuf> {
     if let Some(home) = home {
         return Ok(home.join(STAGE_SUBDIR));
     }
     if let Some(recorded) = STAGING_HOME.get() {
-        return Ok(recorded.clone());
+        return Ok(recorded_staging_dir(recorded));
     }
     Ok(env_home()?.join(STAGE_SUBDIR))
+}
+
+/// The staged directory implied by a recorded home. The record holds the
+/// *home* (not the staged path), so the subdirectory is re-appended on
+/// every read — a refresh repairs the same `<home>/jieba_dict` the first
+/// registration used.
+fn recorded_staging_dir(recorded_home: &Path) -> PathBuf {
+    recorded_home.join(STAGE_SUBDIR)
+}
+
+/// Whether a staged directory may be registered directly: valid per
+/// `validate_dir`, and either matching its stage-time digest manifest or
+/// carrying no manifest at all (a legacy copy staged before manifests
+/// existed, or hand-placed). A manifest that exists but cannot be read is
+/// damage, not legacy, and rejects the candidate.
+fn staged_candidate_acceptable(staged: &Path) -> bool {
+    if validate_dir(staged).is_err() {
+        return false;
+    }
+    match staged_manifest_matches(staged) {
+        Ok(matches) => matches,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
 }
 
 fn env_home() -> std::io::Result<PathBuf> {
@@ -608,6 +643,59 @@ mod tests {
         let home = PathBuf::from("/home/zg");
         assert_eq!(staged_home_of(&home.join(STAGE_SUBDIR)), Some(home.clone()));
         assert_eq!(staged_home_of(Path::new("/")), None);
+    }
+
+    #[test]
+    fn recorded_home_round_trips_to_the_staged_directory() {
+        // PR #161 review round 2: the recorded value is the *home*, so the
+        // subdirectory must be re-appended on read. The bug it pins: an
+        // earlier version returned the recorded value unchanged, so a
+        // guard refresh staged the dictionary files directly into the home
+        // instead of `<home>/jieba_dict`, leaving a fresh source-less
+        // process unable to discover the repaired copy.
+        let home = PathBuf::from("/home/zg");
+        assert_eq!(
+            recorded_staging_dir(&home),
+            home.join(STAGE_SUBDIR),
+            "the recorded home must map back to the staged directory"
+        );
+    }
+
+    #[test]
+    fn staged_candidate_acceptance_distinguishes_legacy_from_damage() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let source = root.path().join("source");
+        write_dict(&source, b"dict-content", b"hmm-content");
+        let home = root.path().join("home");
+        let staged = stage(Some(&home), &source).expect("stage");
+
+        assert!(
+            staged_candidate_acceptable(&staged),
+            "a freshly staged copy with its manifest is acceptable"
+        );
+
+        // A drifted copy is rejected even while openable and non-empty.
+        let corrupted: Vec<u8> = b"hmm-content".iter().map(|byte| byte ^ 0xff).collect();
+        fs::write(staged.join(DICT_FILES[1]), &corrupted).expect("corrupt staged copy");
+        assert!(
+            !staged_candidate_acceptable(&staged),
+            "a drifted copy must be rejected"
+        );
+
+        // A missing manifest is the legacy signal and is accepted.
+        fs::write(staged.join(DICT_FILES[1]), b"hmm-content").expect("restore staged copy");
+        fs::remove_file(staged.join(MANIFEST_NAME)).expect("remove manifest");
+        assert!(
+            staged_candidate_acceptable(&staged),
+            "a legacy copy without a manifest is accepted"
+        );
+
+        // A manifest that exists but cannot be read is damage, not legacy.
+        fs::write(staged.join(MANIFEST_NAME), [0xff_u8, 0xfe, 0xfd]).expect("unreadable manifest");
+        assert!(
+            !staged_candidate_acceptable(&staged),
+            "an unreadable manifest must reject the candidate"
+        );
     }
 
     #[test]
