@@ -44,6 +44,22 @@ impl Fragments {
         embeddings: &[EmbeddingModelInfo],
         read_only: bool,
     ) -> EngineResult<Self> {
+        // Circuit breaker before opening: a collection open constructs the
+        // jieba tokenizer pipeline unconditionally — upstream caches it per
+        // `FtsIndexParams` instance, NOT process-wide (fts_pipeline.h:29-33),
+        // so every open builds a fresh tokenizer and opens the dictionary
+        // (jieba_tokenizer.cc:77-88), aborting inside cppjieba when it is
+        // unreadable (alibaba/zvec#1027). We cannot patch the native
+        // library, so when the dictionary is unreadable AND the guard's
+        // repair attempt has failed, the only abort-free option is to fail
+        // the open with the actionable error. This is deliberately
+        // conditional: a readable or repairable dictionary always proceeds,
+        // and a dictionary that dies while the store is already open
+        // degrades FTS alone through the query guards (vector search, entity
+        // and directory reads, and failure-marking keep working). The
+        // alternative to this breaker — proceeding into a guaranteed abort —
+        // costs the whole process and every workspace it serves.
+        super::jieba::guard()?;
         let mut indexes = BTreeMap::new();
         for embedding in embeddings {
             let dimension = u32::try_from(embedding.dimension)
@@ -82,6 +98,19 @@ impl Fragments {
         entries: &[IndexedFragment],
         directories: &[DirectoryId],
     ) -> EngineResult<BTreeMap<String, Vec<Doc>>> {
+        // The dictionary is a prerequisite for encoding the replacement, and
+        // `replace_file` mutates stored rows only after this returns (issue
+        // #160 / PR #161 review): checking here means a refused commit
+        // leaves the file's previous search rows untouched, instead of
+        // deleting old fragments with no rollback. The guard in `write`
+        // below still covers direct writes after this point in time.
+        // Empty `entries` is the `mark_file_failed` shape (store/mod.rs):
+        // no fragment rows are encoded or written, so the dictionary is not
+        // consulted and failure-marking must keep working while the
+        // dictionary is unreadable.
+        if !entries.is_empty() {
+            super::jieba::guard()?;
+        }
         let owners = entities
             .iter()
             .map(|entity| {
@@ -129,6 +158,24 @@ impl Fragments {
     }
 
     pub(super) fn write(&self, projections: &BTreeMap<String, Vec<Doc>>) -> EngineResult<()> {
+        // Upserting fragment docs analyzes their `text` field through the
+        // jieba tokenizer inside the native library. An empty projection
+        // set (the `mark_file_failed` shape) performs no native writes and
+        // must not consult the dictionary, so failure-marking keeps working
+        // while the dictionary is unreadable.
+        //
+        // Residual (PR #161 review): `replace_file` deletes the previous
+        // fragment rows before this guard runs; a dictionary that becomes
+        // unreadable in the synchronous window between the `prepare` guard
+        // and this guard can leave the file's old rows deleted. The window
+        // is microseconds of synchronous code, the prepare-side guard makes
+        // it practically unreachable, and the next successful indexing run
+        // restores the rows. A snapshot-restore on refusal — or the
+        // generation-swap staging redesign — closes it completely; both are
+        // recorded as follow-ups.
+        if projections.values().any(|docs| !docs.is_empty()) {
+            super::jieba::guard()?;
+        }
         for (model, docs) in projections {
             write_docs(self.index(model)?, docs, "write model fragments")?;
         }
@@ -174,6 +221,9 @@ impl Fragments {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        // The full-text query path constructs the jieba tokenizer lazily in
+        // the native library; guard before handing it any FTS work.
+        super::jieba::guard()?;
         let mut fts = native(Fts::new(), "create full-text request")?;
         native(
             fts.set_match_string(&index_text(query)),

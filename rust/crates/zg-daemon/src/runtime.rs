@@ -184,6 +184,20 @@ pub(crate) async fn run_server(
 ) -> Result<(), DaemonError> {
     let idle_ttl = crate::configured_watcher_idle_timeout()?;
     engine.enable_read_session_cache()?;
+    // Preflight the jieba FTS dictionary before accepting requests: a broken
+    // dictionary must fail boot with an actionable message instead of
+    // aborting the process mid-flight through cppjieba (issue #160). The
+    // daemon's resolved home is passed explicitly so `--server run --home X`
+    // stages the runtime copy under X. Deliberately before instance-lock
+    // acquisition: a competing process the lock would refuse can still
+    // refresh the staged dictionary copy before exiting — a documented
+    // residual of the shared-home staging design (published files are
+    // individually complete, so the worst case is a mixed old/new pair).
+    if let Err(error) = zg_engine::preflight_jieba_dict(Some(&config.home)) {
+        return Err(DaemonError::StartupPreflight {
+            message: error.to_string(),
+        });
+    }
     let token = crate::resolve_token(config.token_file.as_deref())?;
     let mut instance = InstanceLock::acquire(&config).await?;
     if let Err(error) = init_logging(&config.home) {

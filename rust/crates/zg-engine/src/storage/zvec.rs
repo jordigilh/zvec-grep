@@ -10,8 +10,14 @@ pub(super) const WRITE_BATCH: usize = 1024;
 static INITIALIZED: OnceLock<Result<(), String>> = OnceLock::new();
 
 pub(super) fn initialize() -> EngineResult<()> {
-    match INITIALIZED.get_or_init(|| zvec_rust::initialize(None).map_err(|error| error.to_string()))
-    {
+    match INITIALIZED.get_or_init(|| {
+        // Register a stable dictionary before the native library initializes:
+        // zvec-rust's auto-discovery would otherwise prefer the build-time
+        // OUT_DIR path (issue #160), which dangles once a build worktree is
+        // deleted and aborts the process inside cppjieba at FTS time.
+        crate::storage::jieba::ensure_registered(None).map_err(|error| error.to_string())?;
+        zvec_rust::initialize(None).map_err(|error| error.to_string())
+    }) {
         Ok(()) => Ok(()),
         Err(message) => Err(EngineError::storage_failure(format!(
             "cannot initialize zvec: {message}"

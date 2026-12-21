@@ -117,6 +117,38 @@
         "model": "auto",
         "device": "cpu",
         "note": "Identity added from PR #131 after the round-4 captured-local field-alias fix (same codegraph-only scope, retrieval path untouched); the identity gate skipped the floor comparison pending this pin. No floor changed."
+      },
+      {
+        "label": "ubuntu-24.04-ci-50709968598-pr161",
+        "binary_sha256": "45d34e92959d6c6fd32e6b82d2a577225c797c9b8a6087fd0e75bb1c6938414b",
+        "commit": "f564423928240d9d4aaf9e3a5a1259247d5cf3ad",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #161 (jieba FTS dictionary runtime resolution). The change alters only dictionary resolution and staging, not retrieval: the staged copy is byte-identical to the source, and the cross-tool lane regenerated all fixtures on the reference platform with a byte-exact reference-scope drift comparison. Metrics unchanged within noise (go-workflow-discovery-v1 nDCG@10 0.6461 vs 0.6451 on the prior pin)."
+      },
+      {
+        "label": "ubuntu-24.04-ci-50716569921-pr161",
+        "binary_sha256": "a9be3127a72a754aee61f162b481467714c59af6dc55bd8bc1aa34b77a7487bb",
+        "commit": "5e4615b8b4cb46a680d6217b41e111f26a946560",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #161 (jieba FTS dictionary runtime resolution), run 50716569921. Retrieval metrics are identical to the prior pinned build (go-workflow-discovery-v1 nDCG@10 0.6461172): the change alters only dictionary resolution and staging, and the cross-tool lane regenerated all fixtures on the reference platform with a byte-exact reference-scope drift comparison."
+      },
+      {
+        "label": "ubuntu-24.04-ci-50799027951-pr161",
+        "binary_sha256": "52fa063bb6ecf8b3ed43744addf874cbe556141c141c6cb0951489cd1dd9bda3",
+        "commit": "0014007891f8863090b0b01c0b2835a483b5aa40",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #161 (jieba FTS dictionary runtime resolution), run 50799027951. Retrieval metrics identical to prior pinned builds; the round-3 change is a failure-path guard only (best-effort repair at collection open, never store-fatal)."
+      },
+      {
+        "label": "ubuntu-24.04-ci-50843990365-pr161",
+        "binary_sha256": "b06dd95b7b87617b4824f59aa99faed4270753f9f239e1e98ceff3472a7d83df",
+        "commit": "167feed74713185ab10024c23de28c5bfdc6a07d",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #161 (jieba FTS dictionary runtime resolution), run 50843990365. Retrieval metrics identical to prior pinned builds; the round-4 change is a failure-path circuit breaker only (collection open fails closed with an actionable error when the dictionary is unreadable and unrepairable, instead of aborting)."
       }
     ],
     "identity_note": "Issue #127: the floors above are only evidence for runs from a binary whose sha256 is listed in binary_identities. The gate fails with BUILD IDENTITY MISMATCH (exit 3) for any other artifact and skips the metric comparison, so the 2e-3 nDCG tolerance can never absorb an artifact swap. Add a new identity only in a reviewed re-baseline change that also re-measures any drifted floor.",
@@ -329,7 +361,7 @@
       },
       "fixture_snapshot_sha256": "2a2643f8da8a4d2fc153558755bf73d63ff99707d3fecb6db14aee02986d1630",
       "floor_exception": {
-        "criterion": "cross-platform floor: ubuntu-24.04 CI (run 45447304395, binary rebuilt on the runner with the crate-static ORT) measures this holdout below macOS on ndcg@10 (0.497558 vs 0.510652) and mrr@10 (0.645833 vs 0.760417) \u2014 jina inference drift, same class as the original floor exception pinned on PR #67",
+        "criterion": "cross-platform floor: ubuntu-24.04 CI (run 45447304395, binary rebuilt on the runner with the crate-static ORT) measures this holdout below macOS on ndcg@10 (0.497558 vs 0.510652) and mrr@10 (0.645833 vs 0.760417) — jina inference drift, same class as the original floor exception pinned on PR #67",
         "decision": "floors are the per-metric minimum of the macOS release-binary measurement (commit 5eb89ad) and the ubuntu-24.04 measurement, so the floor passes on both platforms",
         "macos_measurement": {
           "ndcg@10": 0.5106519946237842,
