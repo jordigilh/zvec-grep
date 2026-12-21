@@ -1589,6 +1589,13 @@ fn submit_watch_batch(
     changes: Vec<IndexChange>,
     activity: Option<RuntimeActivity>,
 ) {
+    // The debounce invariant is quiet_deadline Some => pending non-empty,
+    // so every flush arrives with changes; a regression that opened a
+    // window on an empty buffer would silently drop the activity guard.
+    debug_assert!(
+        !changes.is_empty(),
+        "a debounced flush must carry at least one buffered change"
+    );
     if changes.is_empty() {
         return;
     }

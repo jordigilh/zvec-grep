@@ -415,7 +415,9 @@ impl IndexJobScheduler {
     /// reached a terminal state). Returns `false` only when the budget
     /// elapsed while the job was still queued. An unknown id (a job
     /// finished and evicted before this call) resolves as started; the
-    /// caller's completion wait then surfaces the terminal state.
+    /// caller's completion wait then surfaces either the terminal state
+    /// or, if 256 further jobs finished first and evicted the entry, an
+    /// [`SchedulerError::UnknownJob`] error.
     pub(crate) async fn wait_until_running(&self, id: Uuid, budget: std::time::Duration) -> bool {
         let Some(job) = lock(&self.inner.state).jobs.get(&id).cloned() else {
             return true;
