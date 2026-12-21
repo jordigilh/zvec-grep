@@ -413,7 +413,9 @@ impl IndexJobScheduler {
 
     /// Wait until the job has left the queued state (started running or
     /// reached a terminal state). Returns `false` only when the budget
-    /// elapsed while the job was still queued.
+    /// elapsed while the job was still queued. An unknown id (a job
+    /// finished and evicted before this call) resolves as started; the
+    /// caller's completion wait then surfaces the terminal state.
     pub(crate) async fn wait_until_running(&self, id: Uuid, budget: std::time::Duration) -> bool {
         let Some(job) = lock(&self.inner.state).jobs.get(&id).cloned() else {
             return true;
@@ -585,7 +587,11 @@ impl IndexJobScheduler {
         // pressure; a saturated background queue must not reject them.
         // Each strict job still occupies `outstanding` until it finishes,
         // so a flood of concurrent strict searches can only stretch the
-        // shutdown drain, never deadlock it.
+        // shutdown drain, never deadlock it. Sustained cross-root strict
+        // traffic can starve queued background jobs without bound — an
+        // accepted trade-off for search latency; background work catches
+        // up whenever strict traffic pauses. An aging policy for
+        // background waiters is a possible follow-up.
         if strict {
             self.inner.outstanding.fetch_add(1, Ordering::AcqRel);
             return Ok(());
@@ -1505,9 +1511,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn claiming_a_job_is_serialized_with_submission() {
-        let executor = Arc::new(GatedExecutor {
+        let executor = Arc::new(RecordingExecutor {
+            calls: Mutex::new(Vec::new()),
             started: Notify::new(),
-            release: Notify::new(),
+            releases: tokio::sync::Semaphore::new(0),
         });
         let scheduler = IndexJobScheduler::new(executor.clone(), SchedulerConfig::default());
         let first = scheduler
@@ -1524,8 +1531,16 @@ mod tests {
                 JobReason::Watch,
             )
             .expect("second job");
-        executor.started.notified().await;
-        executor.started.notified().await;
+        // Await readiness by polling the recorded calls: Notify permits
+        // collapse when two starts race a single waiter, so counting
+        // notified() futures would hang by construction.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while executor.calls.lock().expect("calls").len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("both running jobs started");
         let third = scheduler
             .submit(
                 PathBuf::from("/claim-c"),
@@ -1539,7 +1554,7 @@ mod tests {
             // state to grant it. While this lock is held, nothing can claim
             // the queued third job.
             let state = super::lock(&scheduler.inner.state);
-            executor.release.notify_one();
+            executor.releases.add_permits(1);
             std::thread::sleep(std::time::Duration::from_millis(50));
             let job = state.jobs.get(&third.job.id).expect("job");
             assert_eq!(
@@ -1548,9 +1563,7 @@ mod tests {
                 "a worker must not claim options while submit owns scheduler state"
             );
         }
-        executor.release.notify_one();
-        executor.release.notify_one();
-        executor.release.notify_one();
+        executor.releases.add_permits(3);
         for job in [&first, &second, &third] {
             let completed = scheduler.wait(job.job.id).await.expect("completion");
             assert_eq!(completed.job.state, JobState::Succeeded);

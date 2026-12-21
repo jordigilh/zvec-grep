@@ -351,6 +351,64 @@ async fn watcher_batches_debounce_into_one_job_per_quiet_window() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_debounce_cap_flushes_during_continuous_churn() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let executor = Arc::new(RecordingExecutor::default());
+    // A quiet window that continuous churn keeps pushing out (sends every
+    // 100 ms against a 250 ms window), so only the 1 s cap can flush.
+    let (manager, sender) = fixture_with(
+        executor.clone(),
+        SchedulerConfig {
+            watch_debounce_ms: 250,
+            watch_debounce_max_delay_ms: 1_000,
+            ..SchedulerConfig::default()
+        },
+    );
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    manager
+        .refresh_index(options.clone(), true)
+        .await
+        .expect("initial refresh");
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    let before = runtime.dirty_revision.load(Ordering::Acquire);
+    for index in 0..12 {
+        sender
+            .send(WorkspaceChangeBatch {
+                changes: vec![WorkspaceChange::Upsert(format!("churn-{index}.rs").into())],
+            })
+            .await
+            .expect("event");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Twelve sends span 1.1 s: the quiet window never elapses between
+    // sends, so the second job proves the cap (first batch at t=0, cap
+    // deadline t=1 s) fired mid-stream.
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    {
+        let calls = executor.calls.lock().expect("calls");
+        assert_eq!(
+            calls.len(),
+            2,
+            "the max-delay cap must flush the buffer while the quiet window is still being pushed out"
+        );
+        assert!(
+            calls[1].changes.len() >= 9,
+            "the cap flush must carry the batches accumulated up to the deadline"
+        );
+    }
+    assert_eq!(
+        runtime.dirty_revision.load(Ordering::Acquire),
+        before + 12,
+        "every churn batch must mark the workspace dirty at receipt"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test(start_paused = true)]
 async fn flushing_a_watcher_submits_the_debounced_buffer_immediately() {
     let workspace = tempdir().expect("workspace");
     let root = workspace.path().canonicalize().expect("root");

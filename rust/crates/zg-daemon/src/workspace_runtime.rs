@@ -557,7 +557,7 @@ impl WorkspaceRuntimeManager {
             // whole admission budget behind those jobs, fail fast with the
             // same bounded error once the start budget elapses. The queued
             // job keeps its strict priority and completes as background
-            // repair behind the continuation spawned below.
+            // repair behind the continuation spawned above.
             let start_budget =
                 self.inner
                     .scheduler
