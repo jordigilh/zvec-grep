@@ -171,9 +171,9 @@ struct SchedulerState {
     followup_by_root: HashMap<PathBuf, Arc<ScheduledJob>>,
     latest_by_root: HashMap<PathBuf, Arc<ScheduledJob>>,
     /// Queued jobs waiting for a running slot, in submission order. The
-    /// dispatcher is the only remover: it grants, sweeps on shutdown, or
-    /// drops entries that finished themselves (for example a queued job
-    /// cancelled by its root).
+    /// dispatcher is the only remover — it sweeps dead entries anywhere in
+    /// the deque (slots full or free), grants live entries, and drains the
+    /// registry wholesale on shutdown.
     waiters: VecDeque<Arc<ScheduledJob>>,
     running: usize,
     dispatcher_started: bool,
@@ -270,6 +270,11 @@ impl IndexJobScheduler {
     /// Fail-fast budget for a strict search-refresh job to start running.
     pub(crate) fn strict_start_budget(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.inner.config.strict_start_budget_ms)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiters_len(&self) -> usize {
+        lock(&self.inner.state).waiters.len()
     }
 
     /// Rough projected wait for a queued job, from the recent job durations
@@ -703,22 +708,11 @@ async fn dispatch_loop(inner: Arc<SchedulerInner>) {
                 return;
             }
             if state.running >= inner.config.concurrency {
-                // Slots full: still drop dead front entries so the waiter
-                // registry and the drain hint stay accurate even while no
-                // grants can happen.
-                while let Some(job) = state.waiters.front().cloned() {
-                    if job.finished.load(Ordering::Acquire) {
-                        state.waiters.pop_front();
-                        continue;
-                    }
-                    if job.cancellation.is_cancelled() {
-                        state.waiters.pop_front();
-                        finish_cancelled(&job, "indexing was cancelled");
-                        finish_job_locked(&inner, &mut state, &job);
-                        continue;
-                    }
-                    break;
-                }
+                // Slots full: still sweep dead entries anywhere in the deque
+                // so the waiter registry and the drain hint stay accurate
+                // even while no grants can happen. The closed branch above
+                // drains the registry wholesale, so it needs no sweep.
+                sweep_dead_waiters(&inner, &mut state);
                 break;
             }
             match pick_next_waiter(&inner, &mut state) {
@@ -739,13 +733,13 @@ async fn dispatch_loop(inner: Arc<SchedulerInner>) {
 }
 
 /// Removes and returns the next job to run: the oldest strict waiter, else
-/// the oldest waiter. Entries that finished while queued (for example a
-/// cancellation) are finalized and dropped here; the dispatcher is the
-/// only remover of the waiter registry.
+/// the oldest waiter. Dead entries anywhere in the deque are finalized and
+/// swept first; the dispatcher is the only remover of the waiter registry.
 fn pick_next_waiter(
     inner: &Arc<SchedulerInner>,
     state: &mut SchedulerState,
 ) -> Option<Arc<ScheduledJob>> {
+    sweep_dead_waiters(inner, state);
     while let Some(job) = state.waiters.front().cloned() {
         if job.finished.load(Ordering::Acquire) {
             state.waiters.pop_front();
@@ -758,9 +752,9 @@ fn pick_next_waiter(
             continue;
         }
         // Strict search-refresh jobs outrank every queued background job.
-        // Entries that finished while queued (for example a cancelled root)
-        // can sit anywhere in the deque and must never be granted: a granted
-        // ghost entry would leak a running slot forever.
+        // The sweep above already removed dead strict entries; this filter
+        // is a defense-in-depth assertion that a dead entry is never
+        // granted — a granted ghost entry would leak a running slot forever.
         let strict_position = state.waiters.iter().position(|candidate| {
             candidate.strict.load(Ordering::Acquire)
                 && !candidate.finished.load(Ordering::Acquire)
@@ -773,6 +767,33 @@ fn pick_next_waiter(
         return picked;
     }
     None
+}
+
+/// Finalizes and removes dead waiter entries anywhere in the deque,
+/// independently of available running slots. `finished` is checked first
+/// (under the same lock the strand used to finalize) so an already-finalized
+/// entry is never re-annotated by `finish_cancelled`; a token-cancelled
+/// entry is finalized here only when its strand has not done so yet.
+/// Followups promoted by `finish_job_locked` land at the back of the deque
+/// while the sweep holds the lock: they are always live (fresh token,
+/// `finished == false`), so the re-checked length bound cannot mis-remove
+/// them. Must be called with the scheduler state lock held.
+fn sweep_dead_waiters(inner: &Arc<SchedulerInner>, state: &mut SchedulerState) {
+    let mut index = 0;
+    while index < state.waiters.len() {
+        let job = state.waiters[index].clone();
+        if job.finished.load(Ordering::Acquire) {
+            state.waiters.remove(index);
+            continue;
+        }
+        if job.cancellation.is_cancelled() {
+            state.waiters.remove(index);
+            finish_cancelled(&job, "indexing was cancelled");
+            finish_job_locked(inner, state, &job);
+            continue;
+        }
+        index += 1;
+    }
 }
 
 fn register_job(inner: Arc<SchedulerInner>, job: Arc<ScheduledJob>) {
@@ -2071,6 +2092,108 @@ mod tests {
             )
             .expect("strict reservations recover after draining");
         executor.releases.add_permits(2);
+        scheduler.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn dead_waiters_are_swept_anywhere_while_slots_stay_full() {
+        let executor = Arc::new(RecordingExecutor {
+            calls: Mutex::new(Vec::new()),
+            started: Notify::new(),
+            releases: tokio::sync::Semaphore::new(0),
+        });
+        let scheduler = IndexJobScheduler::new(
+            executor.clone(),
+            SchedulerConfig {
+                concurrency: 1,
+                queue_capacity: 8,
+                ..SchedulerConfig::default()
+            },
+        );
+        let busy = PathBuf::from("/busy");
+        let background = PathBuf::from("/background");
+        let cancelled_root = PathBuf::from("/cancelled");
+        scheduler
+            .submit(
+                busy.clone(),
+                IndexOptions {
+                    root: Some(busy.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Manual,
+            )
+            .expect("running job");
+        executor.started.notified().await;
+        // The live background waiter sits in front of the doomed strict job.
+        scheduler
+            .submit(
+                background.clone(),
+                IndexOptions {
+                    root: Some(background.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("live background waiter");
+        let doomed = scheduler
+            .submit_strict(
+                cancelled_root.clone(),
+                IndexOptions {
+                    root: Some(cancelled_root.clone()),
+                    ..IndexOptions::default()
+                },
+                JobReason::Watch,
+            )
+            .expect("queued strict job behind the live waiter");
+        assert_eq!(scheduler.waiters_len(), 2);
+        scheduler.cancel_root(&cancelled_root);
+        // While the single running slot stays occupied, the dead entry
+        // behind the live waiter must leave the registry — not linger
+        // until capacity frees. The two-hop chain (cancel token -> waiter
+        // strand finalize -> grants notify -> dispatcher sweep) settles
+        // within the bounded window.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while scheduler.waiters_len() > 1 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            scheduler.waiters_len(),
+            1,
+            "a dead entry behind a live waiter must be swept while slots stay full"
+        );
+        let cancelled = scheduler
+            .wait(doomed.job.id)
+            .await
+            .expect("doomed finalization");
+        assert_eq!(cancelled.job.state, JobState::Cancelled);
+        // Free the slot: the live waiter runs, the concurrency limit holds
+        // throughout the drain, and the cancelled job never executes.
+        executor.releases.add_permits(2);
+        let completed = scheduler
+            .wait(doomed.job.id)
+            .await
+            .expect("completion re-read");
+        assert_eq!(completed.job.state, JobState::Cancelled);
+        let finished = scheduler
+            .wait(
+                scheduler
+                    .get_by_root(&background)
+                    .expect("background job")
+                    .id,
+            )
+            .await
+            .expect("background completion");
+        assert_eq!(finished.job.state, JobState::Succeeded);
+        assert!(
+            scheduler.snapshot().running <= 1,
+            "the sweep must not change the concurrency limit for starting jobs"
+        );
+        let roots = lock_calls(&executor);
+        assert_eq!(
+            roots,
+            [busy, background],
+            "the cancelled job must never run"
+        );
         scheduler.shutdown().await;
     }
 
