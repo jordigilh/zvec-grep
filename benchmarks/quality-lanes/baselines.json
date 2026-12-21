@@ -126,6 +126,14 @@
         "model": "auto",
         "device": "cpu",
         "note": "Identity added from PR #161 (jieba FTS dictionary runtime resolution), run 50799027951. Retrieval metrics identical to prior pinned builds; the round-3 change is a failure-path guard only (best-effort repair at collection open, never store-fatal)."
+      },
+      {
+        "label": "ubuntu-24.04-ci-50843990365-pr161",
+        "binary_sha256": "b06dd95b7b87617b4824f59aa99faed4270753f9f239e1e98ceff3472a7d83df",
+        "commit": "167feed74713185ab10024c23de28c5bfdc6a07d",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #161 (jieba FTS dictionary runtime resolution), run 50843990365. Retrieval metrics identical to prior pinned builds; the round-4 change is a failure-path circuit breaker only (collection open fails closed with an actionable error when the dictionary is unreadable and unrepairable, instead of aborting)."
       }
     ],
     "identity_note": "Issue #127: the retrieval floors below are only evidence for runs from a binary whose sha256 is listed in binary_identities; the gate exits 3 with BUILD IDENTITY MISMATCH for any other artifact and skips the metric comparison. The pinned identity is the ubuntu-24.04 CI binary of run 47363647372 (the build-identity change's own pipeline run), which reproduced the go-workflow-discovery-v1 floors exactly; the macOS artifact that originally measured the floors is named in historical_floor_source below and cannot be hash-pinned. An entry is added only for a binary whose full run against these floors has been reviewed.",
@@ -480,7 +488,7 @@
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "0a1a3b2c39abce0ce2db671f7847add27bb4c4dcf810131674fe33cf5d597071",
+    "baselines-multilanguage.json": "078750d50811c81bf334d2e53a04e14a705e02e5e3ee783cc1a7c60017cff820",
     "build_identity.py": "ee0e7ec6ff4de1b1b13e6571dde4be336536bcc54f36e2854f6c913c125498c9",
     "check_baselines.py": "8de0f88f23f06bdd9f8206e61d9dd39dc92dd83daf2a3fb63608455582365916",
     "check_baselines_multilanguage.py": "1d0e407bca3baced31303a107ae4740b5fb9657193e55466d320999f5a852f03",

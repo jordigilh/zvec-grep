@@ -141,6 +141,14 @@
         "model": "auto",
         "device": "cpu",
         "note": "Identity added from PR #161 (jieba FTS dictionary runtime resolution), run 50799027951. Retrieval metrics identical to prior pinned builds; the round-3 change is a failure-path guard only (best-effort repair at collection open, never store-fatal)."
+      },
+      {
+        "label": "ubuntu-24.04-ci-50843990365-pr161",
+        "binary_sha256": "b06dd95b7b87617b4824f59aa99faed4270753f9f239e1e98ceff3472a7d83df",
+        "commit": "167feed74713185ab10024c23de28c5bfdc6a07d",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #161 (jieba FTS dictionary runtime resolution), run 50843990365. Retrieval metrics identical to prior pinned builds; the round-4 change is a failure-path circuit breaker only (collection open fails closed with an actionable error when the dictionary is unreadable and unrepairable, instead of aborting)."
       }
     ],
     "identity_note": "Issue #127: the floors above are only evidence for runs from a binary whose sha256 is listed in binary_identities. The gate fails with BUILD IDENTITY MISMATCH (exit 3) for any other artifact and skips the metric comparison, so the 2e-3 nDCG tolerance can never absorb an artifact swap. Add a new identity only in a reviewed re-baseline change that also re-measures any drifted floor.",
