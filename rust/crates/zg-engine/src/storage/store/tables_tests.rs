@@ -212,15 +212,22 @@ fn unrepairable_dictionary_fails_the_open_cleanly_without_abort() {
     );
     crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(false));
 
-    // After repair the store reopens and the data survived.
+    // After repair the store reopens and the data survived — and the
+    // surviving row is THE row committed before the failed reopen, not a
+    // coincidental other hit (PR #161 review: check the identity of the
+    // preserved rows, not just their count).
     let reopened = metadata_store(home.path());
+    let hits = reopened
+        .search_fts("orchard", 10, None)
+        .expect("recovered search");
     assert_eq!(
-        reopened
-            .search_fts("orchard", 10, None)
-            .expect("recovered search")
-            .len(),
+        hits.len(),
         1,
         "committed data must survive the failed reopen"
+    );
+    assert_eq!(
+        hits[0].file_id, source.id,
+        "the preserved row must be the one committed before the failed reopen"
     );
 }
 
