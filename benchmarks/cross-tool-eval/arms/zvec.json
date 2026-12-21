@@ -2,8 +2,8 @@
   "schema_version": 1,
   "arm": "zvec-grep",
   "description": "zvec-grep idiom expressions per fixture (combined)",
-  "zg_sha256": "1218740265525b19ee1ff042b52030249450b484e1c832f2aad3fcf190417ff6",
-  "zg_commit": "9eece076 (fix/160-jieba-dict-runtime-resolution; jieba FTS dictionary runtime resolution — env → install-layout → staged-copy → build-time order with a staged runtime copy under the zvec-grep home, digest-manifest drift rejection, FTS chokepoint guards that degrade instead of aborting, and daemon boot preflight. Retrieval path, lane model config, and dictionary content unchanged: the staged copy is byte-identical to the source, so tokenization and candidates are unaffected)",
+  "zg_sha256": "73f0ee4dbe5bb0c31be29ec35a9626cdf3fba9cdf828c622739e8c1c33816b5d",
+  "zg_commit": "0e0a149d (fix/160-jieba-dict-runtime-resolution; jieba FTS dictionary runtime resolution — env → install-layout → staged-copy → build-time order with a staged runtime copy under the zvec-grep home, digest-manifest drift rejection, FTS chokepoint guards that degrade instead of aborting, and daemon boot preflight. Retrieval path, lane model config, and dictionary content unchanged: the staged copy is byte-identical to the source, so tokenization and candidates are unaffected)",
   "zg_sha256_platform": "macos-arm64",
   "zg_pin_policy": "zg_sha256 is the reference-platform (macos-arm64) build sha, verified fail-closed when collecting on that platform. On other platforms (CI builds zg from source) the sha check is replaced by the source pin, enforced by collect_zvec.py: the pinned zg_commit must exist in the repository and the repository's rust/ working tree must match that commit (a PR that changes rust/ must regenerate the out/ artifacts and re-pin zg_commit in the same reviewed change). Build shas are not byte-reproducible across environments and are excluded from the drift comparison; the pin checks are the enforcement points.",
   "fixtures": {
