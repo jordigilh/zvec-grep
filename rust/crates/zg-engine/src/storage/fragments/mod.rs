@@ -44,14 +44,29 @@ impl Fragments {
         embeddings: &[EmbeddingModelInfo],
         read_only: bool,
     ) -> EngineResult<Self> {
-        // No dictionary guard here: opening a collection does not construct
-        // the jieba tokenizer (the #160 incident daemon reopened collections
-        // for hours after its registered dictionary dangled without
-        // aborting; only FTS analysis aborts), and a guard here would fail
-        // the entire store — vector search, entity and directory reads, and
-        // failure-marking included — instead of degrading FTS alone. The
-        // tokenizer is only ever constructed for FTS work, guarded at
-        // `prepare`, `write`, and `search_fts`.
+        // Best-effort dictionary repair before opening, never a failure:
+        // opening a collection CAN reach the jieba tokenizer on a native
+        // pipeline-cache miss (upstream segment recovery opens FTS indexers
+        // — zvec 1ab7975 segment.cc L4608-4630 — and jieba tokenizer
+        // construction opens the dictionary), which aborts inside cppjieba
+        // when the dictionary is unreadable. We cannot patch the native
+        // library: repairing here minimizes that window, failing here would
+        // take down the whole store — vector search, entity and directory
+        // reads, failure-marking included — for a problem only FTS has
+        // (PR #161 review). A cached-pipeline reopen proceeds fine and FTS
+        // degrades through the query guards; an uncached reopen with an
+        // unrepairable dictionary still aborts — the upstream residual,
+        // fixable only in cppjieba/zvec (escalated to the owner).
+        if let Err(error) = super::jieba::guard() {
+            tracing::error!(
+                %error,
+                "jieba dictionary unreadable while opening fragment collections; proceeding"
+            );
+            eprintln!(
+                "error: jieba dictionary unreadable while opening fragment collections; \
+                 full-text search will fail until it is restored: {error}"
+            );
+        }
         let mut indexes = BTreeMap::new();
         for embedding in embeddings {
             let dimension = u32::try_from(embedding.dimension)

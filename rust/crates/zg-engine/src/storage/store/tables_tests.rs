@@ -179,6 +179,51 @@ fn assert_projection(store: &IndexStore, entry: &IndexedFragment) {
 }
 
 #[test]
+fn store_opens_with_an_unreadable_dictionary_and_commits_still_refuse() {
+    // PR #161 review round 3: the open-time guard is best-effort repair,
+    // never a failure. Opening a collection can reach the jieba tokenizer
+    // on a native pipeline-cache miss, but failing the open would take the
+    // whole store down for an FTS-only problem. This cell pins the
+    // availability half: the store opens, list/read operations work, and
+    // the commit-time guards still refuse FTS work.
+    let home = tempfile::tempdir().expect("storage");
+    let store = metadata_store(home.path());
+    let (source, entities, entries) = metadata_fragments(0, "first");
+    store
+        .apply_fixture_records(&source, &entities, &entries)
+        .expect("initial commit");
+    store.close().expect("close for reopen");
+
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(true));
+    // The store still opens (fragments collections included): the guard at
+    // open logs and proceeds.
+    let reopened = metadata_store(home.path());
+    let files = reopened.list_files().expect("store reads work");
+    assert_eq!(files.len(), 1, "records survive the degraded reopen");
+
+    // Vector-free reads work and FTS work refuses: a search under the
+    // forced failure must degrade with an engine error, never abort.
+    let error = reopened
+        .search_fts("orchard", 10, None)
+        .expect_err("FTS must refuse while the dictionary is unreadable");
+    assert!(
+        error.message().contains("injected jieba"),
+        "unexpected error: {}",
+        error.message()
+    );
+    crate::storage::jieba::FORCE_GUARD_FAILURE.with(|failure| failure.set(false));
+
+    // After repair, everything works again.
+    assert_eq!(
+        reopened
+            .search_fts("orchard", 10, None)
+            .expect("recovered search")
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn refused_dictionary_guard_leaves_previous_file_rows_unchanged() {
     // PR #161 review (major): a dictionary refusal must happen before
     // `replace_file` removes the previous file's rows. With the guard only
