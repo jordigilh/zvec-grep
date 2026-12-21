@@ -212,6 +212,43 @@ fn staged_runtime_copy_deletion_self_heals() {
     assert!(staged.join("hmm_model.utf8").is_file(), "re-staged");
 }
 
+/// A drifted staged copy must never abort the process — with a reachable
+/// source it is re-staged cleanly. (The truly source-less rejection is
+/// pinned by the `manifest_rejects_a_drifted_staged_copy` unit cell plus
+/// resolution ordering: a copied binary still carries the absolute baked
+/// build-time path, so a dev machine cannot construct the no-source case
+/// end-to-end.)
+#[test]
+fn drifted_staged_copy_recovers_cleanly_with_a_reachable_source() {
+    let fixture = Fixture::new();
+    let output = fixture.index_and_query_fts("orchard");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("orchard"),
+        "FTS must serve after staging"
+    );
+    let staged = fixture.home().join("jieba_dict");
+    assert!(staged.join(".stage-manifest").is_file(), "manifest staged");
+    // Corrupt the staged copy without changing that it is openable and
+    // non-empty — exactly the shape cppjieba aborts on.
+    fs::write(staged.join("hmm_model.utf8"), b"truncated").expect("corrupt staged copy");
+
+    let output = fixture.index_and_query_fts("orchard");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && output.status.code().is_some(),
+        "the drifted copy must be re-staged, not abort: {stderr}"
+    );
+    assert!(stdout.contains("orchard"), "FTS must serve after recovery");
+    assert!(
+        fs::metadata(staged.join("hmm_model.utf8"))
+            .expect("restored hmm model")
+            .len()
+            > u64::try_from(b"truncated".len()).expect("usize fits u64"),
+        "the drifted copy must have been replaced"
+    );
+}
+
 /// A staged copy that differs from every reachable source must be
 /// registered as-is: it is a resolution candidate *before* the build-time
 /// source, so no re-staging attempt happens. Pre-fix, resolution fell
@@ -249,7 +286,8 @@ fn staged_copy_resolves_directly_and_is_not_restaged() {
         } else {
             "libzvec_c_api.so"
         });
-    fs::copy(native_library, binary_dir.join("libzvec_c_api.dylib")).expect("copy native library");
+    let library_name = native_library.file_name().expect("library name").to_owned();
+    fs::copy(native_library, binary_dir.join(&library_name)).expect("copy native library");
 
     // Pre-stage a copy that differs from every reachable source by one
     // valid dict entry, so a restage (if attempted) would rewrite it.
