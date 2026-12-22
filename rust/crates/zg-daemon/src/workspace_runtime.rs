@@ -373,7 +373,9 @@ impl WorkspaceRuntimeManager {
         let target_revision = runtime.dirty_revision.load(Ordering::Acquire);
         // A failed submit must not lose the drained delta (issue #168): the
         // queue rejection already armed the repair debt; the restored
-        // entries let the next flush or submit carry them again.
+        // entries let the next flush or submit carry them again. The same
+        // clone restores the scope if the scheduler drops it into a job
+        // that cannot carry it (carried=false).
         let drained_changes = captured.is_some().then(|| options.changes.clone());
         let submitted = match runtime.submit_tracked(
             &self.inner.scheduler,
@@ -392,8 +394,22 @@ impl WorkspaceRuntimeManager {
                 return Err(error.into());
             }
         };
-        let claimed_revision = drained_revision
-            .or_else(|| (submitted.carried || !submitted.reused).then_some(target_revision));
+        let scope_carried = submitted.carried || !submitted.reused;
+        let claimed_revision = match drained_revision {
+            // A drained scope that reached no job must not advance
+            // indexed_revision: put its entries back so the next flush
+            // retries them (issue #168, OCR round 3).
+            Some(revision) if scope_carried => Some(revision),
+            Some(_) => {
+                if let Some(changes) = drained_changes
+                    && !changes.is_empty()
+                {
+                    runtime.restore_dirty(changes);
+                }
+                None
+            }
+            None => scope_carried.then_some(target_revision),
+        };
         {
             let manager = self.clone();
             let job_id = submitted.job.id;

@@ -429,15 +429,19 @@ impl IndexJobScheduler {
                     return Ok(SubmitIndexJobResult {
                         job: followup_snapshot.clone(),
                         reused: true,
-                        // A RUNNING followup has already taken its options,
-                        // so the merge above was a no-op and this scope
-                        // reaches no job (issue #168): only a QUEUED
-                        // followup — which still holds its options — carries
-                        // the submitted scope. Recovery for the no-op case
-                        // stays with the strict-refresh probe and the
-                        // periodic full scan.
+                        // A followup found in followup_by_root is always
+                        // Queued (finish_job_locked removes it before its
+                        // worker strand spawns), so the merge above always
+                        // lands on live options and the scope is carried.
+                        // The state check is defense-in-depth: a future
+                        // followup that starts running while still mapped
+                        // would have taken its options, making the merge a
+                        // no-op — carried=false keeps the proof from
+                        // claiming a scope no job will cover (issue #168).
                         carried: followup_snapshot.state == JobState::Queued,
-                        target_full: false,
+                        target_full: lock(&followup.options)
+                            .as_ref()
+                            .is_some_and(|options| options.changes.is_empty()),
                     });
                 }
                 self.reserve_slot(strict)?;
@@ -456,8 +460,9 @@ impl IndexJobScheduler {
             // full-scope request is covered only when that job is itself
             // full-scope; a narrow active job carries no such coverage and
             // the caller's proof must not claim one (issue #168). A RUNNING
-            // active job has already taken its options (`None` here), so
-            // this reads non-empty for it — carried=false, conservative.
+            // active job has already taken its options (`None` here), and
+            // `is_some_and` on `None` yields false — carried=false,
+            // conservative (issue #168).
             let dropped_into_full = lock(&active.options)
                 .as_ref()
                 .is_some_and(|active| active.changes.is_empty());

@@ -385,9 +385,15 @@ impl WorkspaceRuntime {
             |drain| drain.revision,
         );
         let full_epoch = (reason == JobReason::Watch && full).then_some(state.required_epoch);
+        // Covered epochs are granted by every draining submit (watch flush,
+        // implicit Manual index, strict refresh) — each computes covered
+        // from its own probe_clean drain, and the epoch check at completion
+        // disarms mid-run debt. The reason restriction is deliberately
+        // absent: the implicit Manual path's reconciliation is carried by
+        // this proof, not by the no-bump rule alone (issue #168).
         let covered_epoch = captured
             .and_then(|drain| drain.covered_epoch)
-            .filter(|_| reason == JobReason::Watch && !full);
+            .filter(|_| !full);
         let submitted = match if strict {
             scheduler.submit_strict(self.canonical_root.clone(), options, reason)
         } else {
