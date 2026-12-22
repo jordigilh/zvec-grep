@@ -359,6 +359,14 @@ impl WorkspaceRuntimeManager {
         let captured = (implicit && template_matches)
             .then(|| runtime.plan_implicit_drain(&mut options))
             .flatten();
+        // A drained scope always reaches a job (merge, followup, or new arm)
+        // and claims the CAPTURED drain revision — never the later live
+        // load: a batch received after the drain keeps a higher revision
+        // for its entries and no job of this submit. A non-drained scope
+        // claims the submit-time revision only when the scheduler carried
+        // it; a dropped scope must not advance indexed_revision at all
+        // (issue #168, rounds 3-4).
+        let drained_revision = captured.as_ref().map(|captured| captured.revision);
         if !(implicit && template_matches) {
             runtime.require_reconciliation();
         }
@@ -370,10 +378,8 @@ impl WorkspaceRuntimeManager {
             false,
             captured,
         )?;
-        // The reused job's own proof drives indexed_revision unless this
-        // submit's scope was actually carried (merged or new); a dropped
-        // scope must not advance it (issue #168, round-3 blocker).
-        let claimed_revision = (submitted.carried || !submitted.reused).then_some(target_revision);
+        let claimed_revision = drained_revision
+            .or_else(|| (submitted.carried || !submitted.reused).then_some(target_revision));
         {
             let manager = self.clone();
             let job_id = submitted.job.id;
