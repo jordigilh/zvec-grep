@@ -79,6 +79,13 @@ pub(crate) struct IndexJobSnapshot {
 pub(crate) struct SubmitIndexJobResult {
     pub job: IndexJobSnapshot,
     pub reused: bool,
+    /// Whether the reused job actually carries (or, for a full-scope
+    /// request, covers) the submitted options: true for every merge and
+    /// followup arm and for reuse of an already-full job; false only when
+    /// the options were silently dropped into a narrower active job
+    /// (issue #168: the freshness proof must not claim a revision no job
+    /// will cover).
+    pub carried: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -315,6 +322,10 @@ impl IndexJobScheduler {
         self.submit_with(canonical_root, options, reason, true)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "reuse, followup, and strict promotion arms stay linear per submit path"
+    )]
     fn submit_with(
         &self,
         canonical_root: PathBuf,
@@ -354,7 +365,12 @@ impl IndexJobScheduler {
                 || active_snapshot.reason == JobReason::Watch
                 || options.rebuild
                 || options.name.is_some()
-                || has_selection_update(&options);
+                || has_selection_update(&options)
+                // A request carrying an explicit change scope (issue #168's
+                // dirty-set drain, or a caller's explicit paths) must always
+                // reach a job: dropping it into an active Manual job would
+                // silently discard the delta it carries.
+                || !options.changes.is_empty();
             if needs_followup && active_snapshot.state == JobState::Queued {
                 let queued_full_manual = active_snapshot.reason == JobReason::Manual
                     && reason == JobReason::Watch
@@ -370,6 +386,9 @@ impl IndexJobScheduler {
                 return Ok(SubmitIndexJobResult {
                     job: lock(&active.snapshot).clone(),
                     reused: true,
+                    // Merged into the queued job, or the skip left a full job
+                    // that covers any submitted scope.
+                    carried: true,
                 });
             }
             if needs_followup {
@@ -385,6 +404,7 @@ impl IndexJobScheduler {
                     return Ok(SubmitIndexJobResult {
                         job: lock(&followup.snapshot).clone(),
                         reused: true,
+                        carried: true,
                     });
                 }
                 self.reserve_slot(strict)?;
@@ -395,11 +415,20 @@ impl IndexJobScheduler {
                 return Ok(SubmitIndexJobResult {
                     job: snapshot,
                     reused: true,
+                    carried: true,
                 });
             }
+            // The options are dropped into an active Manual job. A
+            // full-scope request is covered only when that job is itself
+            // full-scope; a narrow active job carries no such coverage and
+            // the caller's proof must not claim one (issue #168).
+            let dropped_into_full = lock(&active.options)
+                .as_ref()
+                .is_some_and(|active| active.changes.is_empty());
             return Ok(SubmitIndexJobResult {
                 job: active_snapshot,
                 reused: true,
+                carried: dropped_into_full,
             });
         }
 
@@ -421,6 +450,7 @@ impl IndexJobScheduler {
         Ok(SubmitIndexJobResult {
             job: snapshot,
             reused: false,
+            carried: true,
         })
     }
 

@@ -5,11 +5,125 @@ use std::{collections::HashMap, sync::atomic::Ordering};
 use futures::FutureExt;
 use uuid::Uuid;
 
-use super::{IndexOptions, ScanRulesUpdate, WorkspaceRuntime, lock};
+use super::{IndexChange, IndexOptions, ScanRulesUpdate, WorkspaceRuntime, lock};
 use crate::job_scheduler::{
     IndexJobCompletion, IndexJobScheduler, JobReason, JobState, SchedulerError,
     SubmitIndexJobResult,
 };
+
+/// Dirty-set cap: beyond this many undrained watcher changes the set can no
+/// longer represent the pending delta, and the next submit degrades to a
+/// full scan instead of tracking paths (issue #168).
+const DIRTY_SET_CAP: usize = 1024;
+/// Periodic full-scan bound (issue #168): a full scan is owed after this many
+/// successful narrow jobs since the last completed full scan...
+const FULL_SCAN_JOB_INTERVAL: u32 = 25;
+/// ...or this long since the last completed full scan. The watcher can miss
+/// changes (editor save patterns, external tools, moves), so full scans stay
+/// owed on a bounded cadence even while narrow jobs succeed. The bound is
+/// evaluated when a submit or watch flush drains the set: a quiet watched
+/// root pays the owed scan at its next watcher- or client-driven submit,
+/// not on a wall-clock timer.
+// `Duration::from_minutes` is not const-stable; spelled in seconds like the
+// watch loop's far-future deadline.
+#[allow(clippy::duration_suboptimal_units)]
+const FULL_SCAN_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// The runtime's record of which paths the watcher marked dirty since the
+/// last draining job (issue #168). Drained into would-be-full index submits
+/// so per-job cost is O(edits), with the periodic full-scan debt tracked here.
+pub(super) struct DirtySet {
+    entries: Vec<IndexChange>,
+    /// The set cannot represent the pending delta (cap exceeded or a Rescan
+    /// change observed); the next submit is a full scan.
+    overflow: bool,
+    /// The dirty revision at which `overflow` was raised: a full scan only
+    /// clears it when the scan was submitted at or after that revision, so a
+    /// Rescan batch racing a running full scan is never silently dropped.
+    overflow_revision: u64,
+    /// Successful narrow jobs since the last completed full scan.
+    narrow_jobs_since_full: u32,
+    /// When the last full scan completed. `None` until one has; a watcher
+    /// only starts after a successful first index, so this is always `Some`
+    /// before a drain can be narrow-eligible.
+    last_full_scan: Option<std::time::Instant>,
+    full_scan_job_interval: u32,
+    full_scan_max_age: std::time::Duration,
+}
+
+impl Default for DirtySet {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            overflow: false,
+            overflow_revision: 0,
+            narrow_jobs_since_full: 0,
+            last_full_scan: None,
+            full_scan_job_interval: FULL_SCAN_JOB_INTERVAL,
+            full_scan_max_age: FULL_SCAN_MAX_AGE,
+        }
+    }
+}
+
+/// One atomic drain of a runtime's dirty set, captured together with the dirty
+/// revision so a batch receipt racing the drain can neither be lost from the
+/// set nor silently covered by the draining job's revision.
+pub(super) struct DirtyDrain {
+    /// The dirty revision at drain time; the proof revision for the job that
+    /// consumes this drain.
+    pub(super) revision: u64,
+    pub(super) changes: Vec<IndexChange>,
+    pub(super) overflow: bool,
+    pub(super) watcher_active: bool,
+    /// The freshness epoch at drain time. `probe_clean` means the root carried
+    /// no repair debt (`reconciled_epoch == required_epoch && !probe_required`)
+    /// — the trust condition for a watcher-covered narrow job: the watcher's
+    /// own observations account for the whole delta.
+    pub(super) epoch: u64,
+    pub(super) probe_clean: bool,
+    narrow_jobs_since_full: u32,
+    last_full_scan: Option<std::time::Instant>,
+    full_scan_job_interval: u32,
+    full_scan_max_age: std::time::Duration,
+}
+
+impl DirtyDrain {
+    /// A full scan is owed when the set overflowed or the bounded periodic
+    /// verification is due (issue #168).
+    pub(super) fn full_scan_owed(&self) -> bool {
+        self.overflow
+            || self.narrow_jobs_since_full >= self.full_scan_job_interval
+            || self
+                .last_full_scan
+                .is_some_and(|scan| scan.elapsed() >= self.full_scan_max_age)
+    }
+
+    /// Every trust condition for a watcher-covered narrow job holds: an
+    /// active watcher, no repair debt, a non-empty set that still represents
+    /// the delta, and no periodic full scan owed.
+    pub(super) fn narrow_eligible(&self) -> bool {
+        self.watcher_active
+            && self.probe_clean
+            && !self.changes.is_empty()
+            && !self.full_scan_owed()
+    }
+
+    /// The proof a draining submit claims: the captured revision, plus the
+    /// covered epoch when the drain saw a debt-free freshness state.
+    pub(super) fn captured(&self, covered: bool) -> CapturedDrain {
+        CapturedDrain {
+            revision: self.revision,
+            covered_epoch: (covered && self.probe_clean).then_some(self.epoch),
+        }
+    }
+}
+
+/// A revision captured at drain time, threaded into [`WorkspaceRuntime::submit_tracked`]
+/// so the proof never claims a revision the draining job cannot cover.
+pub(super) struct CapturedDrain {
+    pub(super) revision: u64,
+    pub(super) covered_epoch: Option<u64>,
+}
 
 pub(super) struct Freshness {
     required_epoch: u64,
@@ -22,6 +136,14 @@ pub(super) struct Freshness {
 struct Proof {
     revision: u64,
     full_epoch: Option<u64>,
+    /// The freshness epoch a watcher-covered narrow job may reconcile at
+    /// (issue #168): granted only when the drain saw a debt-free freshness
+    /// state, and honored only if no debt arrived while the job ran.
+    covered_epoch: Option<u64>,
+    /// Whether the job scanned the whole tree (empty changes, an explicit
+    /// Rescan, a rebuild, or a selection update): full scans reset the
+    /// dirty-set's periodic-verification debt.
+    full: bool,
 }
 
 impl Default for Freshness {
@@ -43,8 +165,139 @@ impl WorkspaceRuntime {
         self.invalidate_status();
     }
 
+    /// Records a watcher batch's changes at the exact instant the dirty
+    /// revision advances, under the dirty-set lock (issue #168): a concurrent
+    /// drain sees the revision and the entries together or neither. A Rescan
+    /// change (or a set past its cap) marks the set overflowed — the delta is
+    /// no longer representable as paths and the next submit is a full scan.
+    pub(super) fn record_watcher_batch(&self, changes: &[IndexChange]) -> u64 {
+        let mut set = lock(&self.dirty_changes);
+        let revision = self.dirty_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        for change in changes {
+            if matches!(change, IndexChange::Rescan) {
+                // Monotonic: a Rescan batch arriving while a full scan runs
+                // (or after one was submitted) must keep the next submit a
+                // full scan even after that job completes.
+                set.overflow = true;
+                set.overflow_revision = set.overflow_revision.max(revision);
+                set.entries.clear();
+                continue;
+            }
+            if set.overflow {
+                continue;
+            }
+            set.entries.push(change.clone());
+            if set.entries.len() > DIRTY_SET_CAP {
+                set.overflow = true;
+                set.overflow_revision = revision;
+                set.entries.clear();
+            }
+        }
+        revision
+    }
+
+    /// Drains the dirty set, capturing the dirty revision atomically with the
+    /// entry removal and the freshness epoch immediately after. Entries that
+    /// arrive later keep a higher revision and stay for the next job.
+    pub(super) fn drain_dirty(&self) -> DirtyDrain {
+        let (
+            revision,
+            changes,
+            overflow,
+            narrow_jobs_since_full,
+            last_full_scan,
+            interval,
+            max_age,
+        ) = {
+            let mut set = lock(&self.dirty_changes);
+            (
+                self.dirty_revision.load(Ordering::Acquire),
+                std::mem::take(&mut set.entries),
+                set.overflow,
+                set.narrow_jobs_since_full,
+                set.last_full_scan,
+                set.full_scan_job_interval,
+                set.full_scan_max_age,
+            )
+        };
+        let (epoch, probe_clean) = {
+            let state = lock(&self.freshness);
+            (
+                state.required_epoch,
+                state.reconciled_epoch == state.required_epoch && !state.probe_required,
+            )
+        };
+        DirtyDrain {
+            revision,
+            changes,
+            overflow,
+            watcher_active: self.watcher_active.load(Ordering::Acquire),
+            epoch,
+            probe_clean,
+            narrow_jobs_since_full,
+            last_full_scan,
+            full_scan_job_interval: interval,
+            full_scan_max_age: max_age,
+        }
+    }
+
+    /// Plans an implicit index request against the dirty set (issue #168):
+    /// when every trust condition holds (active watcher, no repair debt, a
+    /// non-empty set that still represents the delta, no periodic full scan
+    /// owed) the job drains the set at a captured revision and pays O(edits)
+    /// instead of a full-tree scan. Returns the captured proof for the
+    /// narrowed job, or `None` to keep today's full-scan semantics.
+    pub(super) fn plan_implicit_drain(&self, options: &mut IndexOptions) -> Option<CapturedDrain> {
+        let drain = self.drain_dirty();
+        if !drain.narrow_eligible() {
+            // The set is restored, not consumed: a full submit can itself be
+            // dropped by scheduler reuse, and the watch flush must still be
+            // able to carry these entries to a followup job.
+            let mut set = lock(&self.dirty_changes);
+            if !set.overflow {
+                set.entries.extend(drain.changes);
+            }
+            return None;
+        }
+        options.changes.clone_from(&drain.changes);
+        tracing::debug!(
+            root = %self.canonical_root.display(),
+            changes = options.changes.len(),
+            "implicit index drains the watcher dirty set"
+        );
+        Some(drain.captured(true))
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_full_scan_thresholds_for_tests(
+        &self,
+        jobs: u32,
+        max_age: std::time::Duration,
+    ) {
+        let mut set = lock(&self.dirty_changes);
+        set.full_scan_job_interval = jobs;
+        set.full_scan_max_age = max_age;
+    }
+
     pub(super) fn needs_reconciliation_probe(&self) -> bool {
         lock(&self.freshness).probe_required
+    }
+
+    /// Whether a watcher session is currently active for this root.
+    #[cfg(test)]
+    pub(super) fn watcher_active(&self) -> bool {
+        self.watcher_active.load(Ordering::Acquire)
+    }
+
+    /// Puts entries back into the dirty set without advancing the revision,
+    /// so a cell can observe a mid-flight drain and still test the
+    /// completion-time clearing.
+    #[cfg(test)]
+    pub(super) fn restore_dirty_for_tests(&self, entries: Vec<IndexChange>) {
+        let mut set = lock(&self.dirty_changes);
+        if !set.overflow {
+            set.entries.extend(entries);
+        }
     }
 
     /// Accept a disk freshness probe for the revision observed after the
@@ -61,6 +314,13 @@ impl WorkspaceRuntime {
         state.reconciled_epoch = state.required_epoch;
         self.indexed_revision
             .store(observed_revision, Ordering::Release);
+        // The probe verified the whole tree against storage (issue #168): it
+        // counts as the last full scan for the periodic-verification clock.
+        {
+            let mut dirty = lock(&self.dirty_changes);
+            dirty.last_full_scan = Some(std::time::Instant::now());
+            dirty.narrow_jobs_since_full = 0;
+        }
         self.invalidate_status();
         true
     }
@@ -88,14 +348,25 @@ impl WorkspaceRuntime {
         options: IndexOptions,
         reason: JobReason,
         strict: bool,
+        captured: Option<CapturedDrain>,
     ) -> Result<SubmitIndexJobResult, SchedulerError> {
         let mut state = lock(&self.freshness);
         let full = options.changes.is_empty()
-            || options.changes.contains(&super::IndexChange::Rescan)
+            || options.changes.contains(&IndexChange::Rescan)
+            || options.rebuild
             || options.reset_paths
             || options.scan != ScanRulesUpdate::default();
-        let revision = self.dirty_revision.load(Ordering::Acquire);
+        // A captured drain pins the proof's revision to the drain: a batch
+        // received after the drain keeps a higher revision and cannot be
+        // silently covered by this job (issue #168).
+        let revision = captured.as_ref().map_or_else(
+            || self.dirty_revision.load(Ordering::Acquire),
+            |drain| drain.revision,
+        );
         let full_epoch = (reason == JobReason::Watch && full).then_some(state.required_epoch);
+        let covered_epoch = captured
+            .and_then(|drain| drain.covered_epoch)
+            .filter(|_| reason == JobReason::Watch && !full);
         let submitted = match if strict {
             scheduler.submit_strict(self.canonical_root.clone(), options, reason)
         } else {
@@ -108,13 +379,23 @@ impl WorkspaceRuntime {
                 return Err(error);
             }
         };
-        if !submitted.reused || submitted.job.state == JobState::Queued {
+        // A reused job only earns the submitter's claim when it actually
+        // carries (or, for a full-scope request, covers) the submitted
+        // options: a queued narrow Manual job that silently swallowed a
+        // full-scope request must not inherit its `full` proof, and a
+        // dropped scope must not advance the covered revision (issue #168,
+        // round-3 blocker).
+        if !submitted.reused || (submitted.job.state == JobState::Queued && submitted.carried) {
             let proof = state.jobs.entry(submitted.job.id).or_insert(Proof {
                 revision,
                 full_epoch,
+                covered_epoch,
+                full,
             });
             proof.revision = proof.revision.max(revision);
             proof.full_epoch = proof.full_epoch.max(full_epoch);
+            proof.covered_epoch = proof.covered_epoch.max(covered_epoch);
+            proof.full |= full;
         }
         Ok(submitted)
     }
@@ -136,6 +417,35 @@ impl WorkspaceRuntime {
             if let Some(epoch) = proof.full_epoch {
                 state.reconciled_epoch = state.reconciled_epoch.max(epoch);
                 state.probe_required = false;
+            }
+            // A watcher-covered job reconciles only while no repair debt
+            // arrived while it ran: an epoch bump (watcher restart, failed
+            // batch) leaves the probe armed so the next refresh falls back to
+            // the full-scan path instead of trusting the dirty set.
+            if let Some(epoch) = proof.covered_epoch
+                && state.required_epoch == epoch
+            {
+                state.reconciled_epoch = state.reconciled_epoch.max(epoch);
+                state.probe_required = false;
+            }
+            // Dirty-set bookkeeping (issue #168): a completed full scan clears
+            // the periodic-verification debt and any overflow raised at or
+            // before its submit; a narrow job draws the debt down.
+            let mut dirty = lock(&self.dirty_changes);
+            if proof.full {
+                dirty.last_full_scan = Some(std::time::Instant::now());
+                dirty.narrow_jobs_since_full = 0;
+                if dirty.overflow_revision <= proof.revision {
+                    dirty.overflow = false;
+                }
+                // The full scan covered every entry drained at or before its
+                // submit revision; entries received while it ran stay for the
+                // next job (their revisions are higher).
+                if self.dirty_revision.load(Ordering::Acquire) <= proof.revision {
+                    dirty.entries.clear();
+                }
+            } else {
+                dirty.narrow_jobs_since_full = dirty.narrow_jobs_since_full.saturating_add(1);
             }
         } else {
             state.required_epoch += 1;
