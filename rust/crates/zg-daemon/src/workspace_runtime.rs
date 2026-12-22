@@ -355,7 +355,8 @@ impl WorkspaceRuntimeManager {
         // replaces. Explicit-change, rebuild, and selection requests keep
         // today's full-scan semantics and reconciliation debt.
         let implicit = is_implicit_index(&options);
-        let template_matches = *lock(&runtime.index_template) == template;
+        let template_matches =
+            *lock(&runtime.index_template) == template && !carries_embedding_override(&options);
         let captured = (implicit && template_matches)
             .then(|| runtime.plan_implicit_drain(&mut options))
             .flatten();
@@ -626,6 +627,7 @@ impl WorkspaceRuntimeManager {
             // shape keeps today's probe-then-Rescan flow.
             let drain = runtime.drain_dirty();
             let narrow = *lock(&runtime.index_template) == index_template(&options)
+                && !carries_embedding_override(&options)
                 && drain.narrow_eligible();
             let captured = CapturedDrain {
                 revision: drain.revision,
@@ -687,6 +689,17 @@ impl WorkspaceRuntimeManager {
                     return Err(WorkspaceRuntimeError::from(error).into_engine_error());
                 }
             };
+            // Defense-in-depth: a scheduler arm that drops the scope without
+            // carrying it (carried=false) must give the entries back — the
+            // loop below re-probes and the next flush retries them instead
+            // of losing the delta (issue #168).
+            if submitted.reused
+                && !submitted.carried
+                && let Some(changes) = drained_changes
+                && !changes.is_empty()
+            {
+                runtime.restore_dirty(changes);
+            }
             let captured_generation = runtime.job_has_full_reconciliation_proof(submitted.job.id)
                 || (submitted.job.reason == JobReason::Watch
                     && !runtime.needs_reconciliation_probe());
@@ -1814,6 +1827,16 @@ fn submit_watch_batch(
         }
         return;
     };
+    // Defense-in-depth: a scheduler arm that drops the scope without
+    // carrying it (carried=false) must give the entries back — the next
+    // flush retries them instead of losing the delta (issue #168).
+    if submitted.reused
+        && !submitted.carried
+        && let Some(changes) = drained_changes
+        && !changes.is_empty()
+    {
+        runtime.restore_dirty(changes);
+    }
     let scheduler = inner.scheduler.clone();
     let manager = WorkspaceRuntimeManager {
         inner: Arc::clone(inner),
@@ -1893,6 +1916,14 @@ fn is_implicit_index(options: &IndexOptions) -> bool {
         && options.scan == ScanRulesUpdate::default()
 }
 
+/// A one-operation embedding override can never append to the live
+/// generation as a narrow job: the engine's per-batch identity enforcement
+/// would fail it (`index_template` deliberately clears `embedding`, so the
+/// template gate alone is blind to it). Narrow gates refuse such requests
+/// (issue #168).
+fn carries_embedding_override(options: &IndexOptions) -> bool {
+    options.embedding.is_some()
+}
 fn map_change(change: WorkspaceChange) -> IndexChange {
     match change {
         WorkspaceChange::Upsert(path) => IndexChange::Upsert(path),

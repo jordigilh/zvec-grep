@@ -336,11 +336,19 @@ impl WorkspaceRuntime {
         self.indexed_revision
             .store(observed_revision, Ordering::Release);
         // The probe verified the whole tree against storage (issue #168): it
-        // counts as the last full scan for the periodic-verification clock.
+        // counts as the last full scan for the periodic-verification clock
+        // and clears the overflow and entries a whole-tree verification at
+        // this revision covers.
         {
             let mut dirty = lock(&self.dirty_changes);
             dirty.last_full_scan = Some(std::time::Instant::now());
             dirty.narrow_jobs_since_full = 0;
+            if dirty.overflow_revision <= observed_revision {
+                dirty.overflow = false;
+            }
+            if self.dirty_revision.load(Ordering::Acquire) <= observed_revision {
+                dirty.entries.clear();
+            }
         }
         self.invalidate_status();
         true
