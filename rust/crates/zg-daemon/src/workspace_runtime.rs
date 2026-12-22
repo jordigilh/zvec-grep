@@ -629,23 +629,33 @@ impl WorkspaceRuntimeManager {
             // never removes entries, so nothing can be lost before a narrow
             // job actually takes them (issue #168, CodeRabbit round 1).
             let peek = runtime.peek_dirty();
-            let narrow = *lock(&runtime.index_template) == index_template(&options)
+            let mut narrow = *lock(&runtime.index_template) == index_template(&options)
                 && !carries_embedding_override(&options)
                 && peek.narrow_eligible();
             let mut drained_changes = None;
-            let captured = if narrow {
+            let mut captured: Option<CapturedDrain> = None;
+            if narrow {
                 let drain = runtime.drain_dirty();
-                let captured = drain.captured(true);
-                drained_changes = (!drain.changes.is_empty()).then(|| drain.changes.clone());
-                runtime.invalidate_status();
-                options.changes = drain.changes;
-                debug!(
-                    root = %runtime.canonical_root.display(),
-                    changes = options.changes.len(),
-                    "strict refresh submits the watcher dirty set"
-                );
-                captured
-            } else {
+                if drain.changes.is_empty() {
+                    // A racing submit drained the set between peek and
+                    // drain: that job carries the entries, so fall back to
+                    // the probe path instead of submitting an empty scope
+                    // that submit_tracked would treat as a full scan
+                    // (CodeRabbit round 2).
+                    narrow = false;
+                } else {
+                    captured = Some(drain.captured(true));
+                    drained_changes = Some(drain.changes.clone());
+                    runtime.invalidate_status();
+                    options.changes = drain.changes;
+                    debug!(
+                        root = %runtime.canonical_root.display(),
+                        changes = options.changes.len(),
+                        "strict refresh submits the watcher dirty set"
+                    );
+                }
+            }
+            if !narrow {
                 let proven = self.prove_clean_reconciliation(&root, &runtime).await?;
                 if proven.is_some_and(|proven| proven) {
                     return Ok(scheduled);
@@ -658,11 +668,12 @@ impl WorkspaceRuntimeManager {
                 }
                 runtime.invalidate_status();
                 options.changes = vec![IndexChange::Rescan];
-                CapturedDrain {
+                captured = Some(CapturedDrain {
                     revision: peek.revision,
                     covered_epoch: None,
-                }
-            };
+                });
+            }
+            let captured = captured.expect("either branch captures the drain revision");
             // A waiting strict search outranks queued background reindexing
             // across roots: its job takes the next free running slot.
             let submitted = match runtime.submit_tracked(
