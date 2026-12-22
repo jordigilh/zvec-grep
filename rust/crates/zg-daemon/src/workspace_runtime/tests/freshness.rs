@@ -1928,6 +1928,124 @@ async fn a_full_scope_submit_never_forges_a_full_proof_on_a_queued_narrow_job() 
 }
 
 #[tokio::test]
+async fn a_probe_path_refresh_never_consumes_the_dirty_set() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let (started, mut jobs) = mpsc::unbounded_channel();
+    let executor = Arc::new(GatedExecutor {
+        started,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let (manager, sender) = fixture(executor.clone());
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    let first = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.refresh_index(options, true).await }
+    });
+    jobs.recv().await.expect("initial full refresh");
+    executor.release.add_permits(1);
+    assert!(first.await.expect("initial task").expect("initial refresh"));
+    sender
+        .send(WorkspaceChangeBatch {
+            changes: vec![WorkspaceChange::Upsert("activation.rs".into())],
+        })
+        .await
+        .expect("activation event");
+    manager.flush_watcher(&runtime).await.expect("flush");
+    jobs.recv().await.expect("activation narrow job");
+    executor.release.add_permits(1);
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert!(runtime.is_reconciled());
+    // Watcher-missed staleness with pending receipts under repair debt: the
+    // probe-then-Rescan flow must PEEK, not consume — an aborted caller (or
+    // a probe that errors) cannot lose entries it never submitted
+    // (CodeRabbit round 1). The debt forces the non-narrow branch;
+    // GatedExecutor's default probe reports "not proven", forcing the
+    // Rescan submit.
+    runtime.require_reconciliation();
+    runtime.record_watcher_batch(&[IndexChange::Upsert("missed.rs".into())]);
+    let refresh = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.refresh_index(options, true).await }
+    });
+    let rescan = jobs.recv().await.expect("the missed-change rescan");
+    assert!(rescan.changes.contains(&IndexChange::Rescan));
+    let midflight = runtime.peek_dirty();
+    assert_eq!(
+        midflight.changes,
+        [IndexChange::Upsert("missed.rs".into())],
+        "the probe path leaves the dirty set intact mid-flight"
+    );
+    executor.release.add_permits(1);
+    refresh.await.expect("refresh task").expect("missed repair");
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn receipts_under_overflow_keep_the_full_scan_debt_armed() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let (started, mut jobs) = mpsc::unbounded_channel();
+    let executor = Arc::new(GatedExecutor {
+        started,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let (manager, sender) = fixture(executor.clone());
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    let first = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.refresh_index(options, true).await }
+    });
+    jobs.recv().await.expect("initial full refresh");
+    executor.release.add_permits(1);
+    assert!(first.await.expect("initial task").expect("initial refresh"));
+    sender
+        .send(WorkspaceChangeBatch {
+            changes: vec![WorkspaceChange::Upsert("activation.rs".into())],
+        })
+        .await
+        .expect("activation event");
+    manager.flush_watcher(&runtime).await.expect("flush");
+    jobs.recv().await.expect("activation narrow job");
+    executor.release.add_permits(1);
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert!(runtime.is_reconciled());
+    // An overflow forces a full scan; a receipt arriving while that scan
+    // runs must keep the overflow armed — the scan's proof cannot cover it
+    // (CodeRabbit round 1).
+    let storm: Vec<IndexChange> = (0..=1025)
+        .map(|index| IndexChange::Upsert(format!("storm/file-{index}.rs").into()))
+        .collect();
+    runtime.record_watcher_batch(&storm);
+    let owed = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.submit_index(options, true).await }
+    });
+    jobs.recv().await.expect("the overflow full scan");
+    runtime.record_watcher_batch(&[IndexChange::Upsert("mid-scan.rs".into())]);
+    executor.release.add_permits(1);
+    owed.await.expect("owed task").expect("overflow submit");
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert!(
+        runtime.peek_dirty().overflow,
+        "a mid-scan receipt keeps the full-scan debt armed"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn a_first_ever_implicit_index_never_drains() {
     let workspace = tempdir().expect("workspace");
     let root = workspace.path().canonicalize().expect("root");

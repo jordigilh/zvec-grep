@@ -195,6 +195,13 @@ impl WorkspaceRuntime {
                 continue;
             }
             if set.overflow {
+                // A receipt discarded under overflow still counts against
+                // overflow coverage: advancing overflow_revision keeps a
+                // running full scan (whose proof cannot cover this
+                // revision) from clearing the overflow, so the next submit
+                // rescans the whole tree and picks the change up
+                // (issue #168, CodeRabbit round 1).
+                set.overflow_revision = set.overflow_revision.max(revision);
                 continue;
             }
             set.entries.push(change.clone());
@@ -211,6 +218,18 @@ impl WorkspaceRuntime {
     /// entry removal and the freshness epoch immediately after. Entries that
     /// arrive later keep a higher revision and stay for the next job.
     pub(super) fn drain_dirty(&self) -> DirtyDrain {
+        self.capture_dirty(true)
+    }
+
+    /// Peeks the dirty set without consuming it: the same captured state as
+    /// [`Self::drain_dirty`] with the entries cloned. Decisions can be made
+    /// before anything is removed, so an aborted or cancelled caller cannot
+    /// lose entries it never submitted (issue #168, `CodeRabbit` round 1).
+    pub(super) fn peek_dirty(&self) -> DirtyDrain {
+        self.capture_dirty(false)
+    }
+
+    fn capture_dirty(&self, take: bool) -> DirtyDrain {
         let (
             revision,
             changes,
@@ -223,7 +242,11 @@ impl WorkspaceRuntime {
             let mut set = lock(&self.dirty_changes);
             (
                 self.dirty_revision.load(Ordering::Acquire),
-                std::mem::take(&mut set.entries),
+                if take {
+                    std::mem::take(&mut set.entries)
+                } else {
+                    set.entries.clone()
+                },
                 set.overflow,
                 set.narrow_jobs_since_full,
                 set.last_full_scan,

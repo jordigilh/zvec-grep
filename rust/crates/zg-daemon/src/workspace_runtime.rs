@@ -624,21 +624,19 @@ impl WorkspaceRuntimeManager {
             // `index_template` normalizes both sides, and `submit_tracked`
             // recomputes `full` from the RAW options, so such a request
             // still runs as a full job with no covered epoch. Every other
-            // shape keeps today's probe-then-Rescan flow.
-            let drain = runtime.drain_dirty();
+            // shape keeps today's probe-then-Rescan flow. The set is only
+            // PEEKED here: a probe-then-Rescan flow (or an aborted caller)
+            // never removes entries, so nothing can be lost before a narrow
+            // job actually takes them (issue #168, CodeRabbit round 1).
+            let peek = runtime.peek_dirty();
             let narrow = *lock(&runtime.index_template) == index_template(&options)
                 && !carries_embedding_override(&options)
-                && drain.narrow_eligible();
-            let captured = CapturedDrain {
-                revision: drain.revision,
-                covered_epoch: narrow.then_some(drain.epoch),
-            };
-            // Error exits below must not lose the drained entries (issue
-            // #168): early returns are safe — a probe that proves clean
-            // means storage already reflects them — but a probe or submit
-            // ERROR leaves no covering job, so the entries go back.
-            let drained_changes = (!drain.changes.is_empty()).then(|| drain.changes.clone());
-            if narrow {
+                && peek.narrow_eligible();
+            let mut drained_changes = None;
+            let captured = if narrow {
+                let drain = runtime.drain_dirty();
+                let captured = drain.captured(true);
+                drained_changes = (!drain.changes.is_empty()).then(|| drain.changes.clone());
                 runtime.invalidate_status();
                 options.changes = drain.changes;
                 debug!(
@@ -646,18 +644,9 @@ impl WorkspaceRuntimeManager {
                     changes = options.changes.len(),
                     "strict refresh submits the watcher dirty set"
                 );
+                captured
             } else {
-                let proven = match self.prove_clean_reconciliation(&root, &runtime).await {
-                    Ok(proven) => proven,
-                    Err(error) => {
-                        if let Some(changes) = drained_changes
-                            && !changes.is_empty()
-                        {
-                            runtime.restore_dirty(changes);
-                        }
-                        return Err(error);
-                    }
-                };
+                let proven = self.prove_clean_reconciliation(&root, &runtime).await?;
                 if proven.is_some_and(|proven| proven) {
                     return Ok(scheduled);
                 }
@@ -669,7 +658,11 @@ impl WorkspaceRuntimeManager {
                 }
                 runtime.invalidate_status();
                 options.changes = vec![IndexChange::Rescan];
-            }
+                CapturedDrain {
+                    revision: peek.revision,
+                    covered_epoch: None,
+                }
+            };
             // A waiting strict search outranks queued background reindexing
             // across roots: its job takes the next free running slot.
             let submitted = match runtime.submit_tracked(
@@ -681,7 +674,7 @@ impl WorkspaceRuntimeManager {
             ) {
                 Ok(submitted) => submitted,
                 Err(error) => {
-                    if let Some(changes) = drained_changes
+                    if let Some(changes) = drained_changes.take()
                         && !changes.is_empty()
                     {
                         runtime.restore_dirty(changes);
@@ -695,7 +688,7 @@ impl WorkspaceRuntimeManager {
             // of losing the delta (issue #168).
             if submitted.reused
                 && !submitted.carried
-                && let Some(changes) = drained_changes
+                && let Some(changes) = drained_changes.take()
                 && !changes.is_empty()
             {
                 runtime.restore_dirty(changes);
