@@ -47,7 +47,7 @@ use zg_transport_mcp::{
 };
 
 mod freshness;
-use freshness::Freshness;
+use freshness::{CapturedDrain, DirtySet, Freshness};
 
 #[derive(Clone)]
 pub(crate) struct WorkspaceRuntimeManager {
@@ -78,6 +78,10 @@ struct WorkspaceRuntime {
     /// Watcher batches that marked the workspace dirty, with a summary in the
     /// logs — the observability the #157 incident lacked.
     watcher_batches: AtomicU64,
+    /// The watcher's dirty set (issue #168): the paths marked dirty since the
+    /// last draining job, drained into would-be-full index submits so
+    /// per-job cost is O(edits) with a bounded periodic full scan.
+    dirty_changes: Mutex<DirtySet>,
     freshness: Mutex<Freshness>,
     refresh: tokio::sync::Mutex<()>,
 }
@@ -309,6 +313,10 @@ impl WorkspaceRuntimeManager {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "strict admission, dirty-set drain, and wait reconciliation stay linear"
+    )]
     pub(crate) async fn submit_index(
         &self,
         mut options: IndexOptions,
@@ -336,10 +344,73 @@ impl WorkspaceRuntimeManager {
         let runtime = self.runtime(canonical_root.clone(), &options)?;
         let reconfigure = options.reset_paths || options.scan != ScanRulesUpdate::default();
         let template = index_template(&options);
-        runtime.require_reconciliation();
+        // An implicit refresh with no explicit scope on a watched, debt-free
+        // root drains the watcher's dirty set instead of rescanning the tree
+        // (issue #168): per-job cost O(edits), with the bounded periodic full
+        // scan still owed by the dirty-set accounting. A request that keeps
+        // the runtime's index template unchanged (no rule, rebuild, or
+        // selection change) also keeps the reconciliation state intact: the
+        // job either covers the watcher-accounted delta (narrow) or scans
+        // the whole tree (full), both strictly stronger than the probe it
+        // replaces. Explicit-change, rebuild, and selection requests keep
+        // today's full-scan semantics and reconciliation debt.
+        let implicit = is_implicit_index(&options);
+        let template_matches =
+            *lock(&runtime.index_template) == template && !carries_embedding_override(&options);
+        let captured = (implicit && template_matches)
+            .then(|| runtime.plan_implicit_drain(&mut options))
+            .flatten();
+        // A drained scope always reaches a job (merge, followup, or new arm)
+        // and claims the CAPTURED drain revision — never the later live
+        // load: a batch received after the drain keeps a higher revision
+        // for its entries and no job of this submit. A non-drained scope
+        // claims the submit-time revision only when the scheduler carried
+        // it; a dropped scope must not advance indexed_revision at all
+        // (issue #168, rounds 3-4).
+        let drained_revision = captured.as_ref().map(|captured| captured.revision);
+        if !(implicit && template_matches) {
+            runtime.require_reconciliation();
+        }
         let target_revision = runtime.dirty_revision.load(Ordering::Acquire);
-        let submitted =
-            runtime.submit_tracked(&self.inner.scheduler, options, JobReason::Manual, false)?;
+        // A failed submit must not lose the drained delta (issue #168): the
+        // queue rejection already armed the repair debt; the restored
+        // entries let the next flush or submit carry them again. The same
+        // clone restores the scope if the scheduler drops it into a job
+        // that cannot carry it (carried=false).
+        let drained_changes = captured.is_some().then(|| options.changes.clone());
+        let submitted = match runtime.submit_tracked(
+            &self.inner.scheduler,
+            options,
+            JobReason::Manual,
+            false,
+            captured,
+        ) {
+            Ok(submitted) => submitted,
+            Err(error) => {
+                if let Some(changes) = drained_changes
+                    && !changes.is_empty()
+                {
+                    runtime.restore_dirty(changes);
+                }
+                return Err(error.into());
+            }
+        };
+        let scope_carried = submitted.carried || !submitted.reused;
+        let claimed_revision = match drained_revision {
+            // A drained scope that reached no job must not advance
+            // indexed_revision: put its entries back so the next flush
+            // retries them (issue #168, OCR round 3).
+            Some(revision) if scope_carried => Some(revision),
+            Some(_) => {
+                if let Some(changes) = drained_changes
+                    && !changes.is_empty()
+                {
+                    runtime.restore_dirty(changes);
+                }
+                None
+            }
+            None => scope_carried.then_some(target_revision),
+        };
         {
             let manager = self.clone();
             let job_id = submitted.job.id;
@@ -356,7 +427,7 @@ impl WorkspaceRuntimeManager {
                         .on_index_succeeded(
                             Arc::clone(&activity),
                             completed.job,
-                            target_revision,
+                            claimed_revision,
                             template,
                             reconfigure,
                         )
@@ -383,7 +454,7 @@ impl WorkspaceRuntimeManager {
                 .on_index_succeeded(
                     Arc::clone(&runtime),
                     completed.job.clone(),
-                    target_revision,
+                    claimed_revision,
                     template,
                     reconfigure,
                 )
@@ -544,29 +615,95 @@ impl WorkspaceRuntimeManager {
                 }
                 continue;
             }
-            if let Some(proven) = self.prove_clean_reconciliation(&root, &runtime).await?
-                && proven
-            {
-                return Ok(scheduled);
+            // A watched, debt-free root whose dirty set explains the staleness
+            // skips the O(repo) probe and the full rescan (issue #168): the
+            // narrow job drains the set at a captured revision. The request
+            // must keep the runtime's index template — a foreign template
+            // cannot reconcile the corpus with a narrow delta. The gate is
+            // blind to scan/rebuild/reset differences by construction:
+            // `index_template` normalizes both sides, and `submit_tracked`
+            // recomputes `full` from the RAW options, so such a request
+            // still runs as a full job with no covered epoch. Every other
+            // shape keeps today's probe-then-Rescan flow. The set is only
+            // PEEKED here: a probe-then-Rescan flow (or an aborted caller)
+            // never removes entries, so nothing can be lost before a narrow
+            // job actually takes them (issue #168, CodeRabbit round 1).
+            let peek = runtime.peek_dirty();
+            let mut narrow = *lock(&runtime.index_template) == index_template(&options)
+                && !carries_embedding_override(&options)
+                && peek.narrow_eligible();
+            let mut drained_changes = None;
+            let mut captured: Option<CapturedDrain> = None;
+            if narrow {
+                let drain = runtime.drain_dirty();
+                if drain.changes.is_empty() {
+                    // A racing submit drained the set between peek and
+                    // drain: that job carries the entries, so fall back to
+                    // the probe path instead of submitting an empty scope
+                    // that submit_tracked would treat as a full scan
+                    // (CodeRabbit round 2).
+                    narrow = false;
+                } else {
+                    captured = Some(drain.captured(true));
+                    drained_changes = Some(drain.changes.clone());
+                    runtime.invalidate_status();
+                    options.changes = drain.changes;
+                    debug!(
+                        root = %runtime.canonical_root.display(),
+                        changes = options.changes.len(),
+                        "strict refresh submits the watcher dirty set"
+                    );
+                }
             }
-            // A watcher event raced the read-only probe. Reconcile the
-            // captured disk state once instead of retrying the probe in a
-            // tight loop while the workspace is changing.
-            if runtime.is_reconciled() {
-                return Ok(scheduled);
+            if !narrow {
+                let proven = self.prove_clean_reconciliation(&root, &runtime).await?;
+                if proven.is_some_and(|proven| proven) {
+                    return Ok(scheduled);
+                }
+                // A watcher event raced the read-only probe. Reconcile the
+                // captured disk state once instead of retrying the probe in a
+                // tight loop while the workspace is changing.
+                if runtime.is_reconciled() {
+                    return Ok(scheduled);
+                }
+                runtime.invalidate_status();
+                options.changes = vec![IndexChange::Rescan];
+                captured = Some(CapturedDrain {
+                    revision: peek.revision,
+                    covered_epoch: None,
+                });
             }
-            runtime.invalidate_status();
-            options.changes = vec![IndexChange::Rescan];
+            let captured = captured.expect("either branch captures the drain revision");
             // A waiting strict search outranks queued background reindexing
             // across roots: its job takes the next free running slot.
-            let submitted = runtime
-                .submit_tracked(
-                    &self.inner.scheduler,
-                    options.clone(),
-                    JobReason::Watch,
-                    wait,
-                )
-                .map_err(|error| WorkspaceRuntimeError::from(error).into_engine_error())?;
+            let submitted = match runtime.submit_tracked(
+                &self.inner.scheduler,
+                options.clone(),
+                JobReason::Watch,
+                wait,
+                Some(captured),
+            ) {
+                Ok(submitted) => submitted,
+                Err(error) => {
+                    if let Some(changes) = drained_changes.take()
+                        && !changes.is_empty()
+                    {
+                        runtime.restore_dirty(changes);
+                    }
+                    return Err(WorkspaceRuntimeError::from(error).into_engine_error());
+                }
+            };
+            // Defense-in-depth: a scheduler arm that drops the scope without
+            // carrying it (carried=false) must give the entries back — the
+            // loop below re-probes and the next flush retries them instead
+            // of losing the delta (issue #168).
+            if submitted.reused
+                && !submitted.carried
+                && let Some(changes) = drained_changes.take()
+                && !changes.is_empty()
+            {
+                runtime.restore_dirty(changes);
+            }
             let captured_generation = runtime.job_has_full_reconciliation_proof(submitted.job.id)
                 || (submitted.job.reason == JobReason::Watch
                     && !runtime.needs_reconciliation_probe());
@@ -892,6 +1029,7 @@ impl WorkspaceRuntimeManager {
                 dirty_revision: AtomicU64::new(1),
                 indexed_revision: AtomicU64::new(0),
                 watcher_batches: AtomicU64::new(0),
+                dirty_changes: Mutex::new(DirtySet::default()),
                 freshness: Mutex::new(Freshness::default()),
                 refresh: tokio::sync::Mutex::new(()),
             })
@@ -926,16 +1064,22 @@ impl WorkspaceRuntimeManager {
         &self,
         runtime: Arc<WorkspaceRuntime>,
         job: IndexJobSnapshot,
-        revision: u64,
+        // The dirty revision this submit's scope covers, or `None` when the
+        // scheduler dropped the request into a narrower active job: the
+        // reused job's own proof drives `indexed_revision` then, and a
+        // dropped scope must not advance it (issue #168, round-3 blocker).
+        revision: Option<u64>,
         template: IndexOptions,
         reconfigure: bool,
     ) -> Result<(), WorkspaceRuntimeError> {
         let Some(_activity) = RuntimeActivity::begin(&runtime, false) else {
             return Ok(());
         };
-        runtime
-            .indexed_revision
-            .fetch_max(revision, Ordering::AcqRel);
+        if let Some(revision) = revision {
+            runtime
+                .indexed_revision
+                .fetch_max(revision, Ordering::AcqRel);
+        }
         let result = if reconfigure {
             self.configure_watcher(Arc::clone(&runtime), Some((job.id, template)))
                 .await
@@ -1523,9 +1667,10 @@ async fn watch_loop(
                 submit_watch_batch(
                     &inner,
                     &runtime,
-                    std::mem::take(&mut pending),
+                    &pending,
                     activity.take(),
                 );
+                pending.clear();
                 quiet_deadline = None;
                 window_started = None;
                 continue;
@@ -1552,9 +1697,10 @@ async fn watch_loop(
                     submit_watch_batch(
                         &inner,
                         &runtime,
-                        std::mem::take(&mut pending),
+                        &pending,
                         activity.take(),
                     );
+                    pending.clear();
                 }
                 quiet_deadline = None;
                 window_started = None;
@@ -1587,9 +1733,12 @@ async fn watch_loop(
         }
         // Dirty accounting happens at receipt, before the debounce window:
         // a strict search's clean-reconciliation probe can never prove
-        // fresh over changes still sitting in the buffer.
+        // fresh over changes still sitting in the buffer. The revision and
+        // the dirty set advance under one lock (issue #168): a draining
+        // submit sees both or neither.
         runtime.invalidate_status();
-        runtime.dirty_revision.fetch_add(1, Ordering::AcqRel);
+        let mapped: Vec<IndexChange> = batch.changes.iter().cloned().map(map_change).collect();
+        let dirty_revision = runtime.record_watcher_batch(&mapped);
         let batches = runtime.watcher_batches.fetch_add(1, Ordering::Relaxed) + 1;
         debug!(
             root = %runtime.canonical_root.display(),
@@ -1597,12 +1746,10 @@ async fn watch_loop(
             first = ?batch.changes.first(),
             batches,
             pending_before = pending.len(),
-            dirty_revision = runtime.dirty_revision.load(Ordering::Acquire),
+            dirty_revision,
             "watcher batch marked the workspace dirty"
         );
-        for change in batch.changes {
-            pending.push(map_change(change));
-        }
+        pending.extend(mapped);
         if pending.contains(&IndexChange::Rescan) {
             runtime.require_reconciliation();
         }
@@ -1626,12 +1773,14 @@ async fn watch_loop(
 fn submit_watch_batch(
     inner: &Arc<RuntimeManagerInner>,
     runtime: &Arc<WorkspaceRuntime>,
-    changes: Vec<IndexChange>,
+    changes: &[IndexChange],
     activity: Option<RuntimeActivity>,
 ) {
     // The debounce invariant is quiet_deadline Some => pending non-empty,
-    // so every flush arrives with changes; a regression that opened a
-    // window on an empty buffer would silently drop the activity guard.
+    // so every flush arrives with changes. The set may still be empty when a
+    // racing strict or implicit submit already drained these receipts into
+    // its own job — that submit's continuation keeps the runtime alive, so
+    // this flush can return without submitting or holding the activity guard.
     debug_assert!(
         !changes.is_empty(),
         "a debounced flush must carry at least one buffered change"
@@ -1648,11 +1797,50 @@ fn submit_watch_batch(
     options.on_progress = None;
     options.root = Some(runtime.canonical_root.clone());
     options.rebuild = false;
-    options.changes = changes;
-    let Ok(submitted) = runtime.submit_tracked(&inner.scheduler, options, JobReason::Watch, false)
-    else {
+    // The debounced buffer and the runtime dirty set hold the same receipts;
+    // the set is the drain of record (issue #168), so a strict refresh
+    // racing this flush can neither double-submit nor lose an entry. A
+    // racing drain that already took the entries leaves this flush with
+    // nothing to submit.
+    let drain = runtime.drain_dirty();
+    let full_scan_owed = drain.full_scan_owed();
+    if full_scan_owed {
+        options.changes = vec![IndexChange::Rescan];
+    } else if drain.changes.is_empty() {
+        return;
+    } else {
+        options.changes.clone_from(&drain.changes);
+    }
+    let captured = drain.captured(!full_scan_owed);
+    // A rejected flush must not lose the receipts either (issue #168): the
+    // repair debt is armed, and the restored entries let the next flush
+    // retry them. Only the path entries are restored — a Rescan escalation
+    // is a scope, not an entry.
+    let drained_changes = (!drain.changes.is_empty()).then(|| drain.changes.clone());
+    let Ok(submitted) = runtime.submit_tracked(
+        &inner.scheduler,
+        options,
+        JobReason::Watch,
+        false,
+        Some(captured),
+    ) else {
+        if let Some(changes) = drained_changes
+            && !changes.is_empty()
+        {
+            runtime.restore_dirty(changes);
+        }
         return;
     };
+    // Defense-in-depth: a scheduler arm that drops the scope without
+    // carrying it (carried=false) must give the entries back — the next
+    // flush retries them instead of losing the delta (issue #168).
+    if submitted.reused
+        && !submitted.carried
+        && let Some(changes) = drained_changes
+        && !changes.is_empty()
+    {
+        runtime.restore_dirty(changes);
+    }
     let scheduler = inner.scheduler.clone();
     let manager = WorkspaceRuntimeManager {
         inner: Arc::clone(inner),
@@ -1722,6 +1910,24 @@ fn index_template(options: &IndexOptions) -> IndexOptions {
     template
 }
 
+/// An implicit index request (issue #168): no explicit change scope, no
+/// rebuild, no selection update — the gateway's dominant call shape, where
+/// the watcher's dirty set can replace the O(repo) discovery scan.
+fn is_implicit_index(options: &IndexOptions) -> bool {
+    options.changes.is_empty()
+        && !options.rebuild
+        && !options.reset_paths
+        && options.scan == ScanRulesUpdate::default()
+}
+
+/// A one-operation embedding override can never append to the live
+/// generation as a narrow job: the engine's per-batch identity enforcement
+/// would fail it (`index_template` deliberately clears `embedding`, so the
+/// template gate alone is blind to it). Narrow gates refuse such requests
+/// (issue #168).
+fn carries_embedding_override(options: &IndexOptions) -> bool {
+    options.embedding.is_some()
+}
 fn map_change(change: WorkspaceChange) -> IndexChange {
     match change {
         WorkspaceChange::Upsert(path) => IndexChange::Upsert(path),

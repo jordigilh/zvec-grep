@@ -1324,3 +1324,748 @@ async fn strict_wait_returns_after_the_captured_generation_during_watcher_churn(
     manager.shutdown_all().await.expect("shutdown");
     assert_eq!(closes.load(Ordering::Acquire), 1);
 }
+
+/// A runtime handle with the watcher active and the root reconciled, plus the
+/// index options used to build it. Shared preamble for the dirty-set cells
+/// (issue #168).
+async fn reconciled_root(
+    executor: Arc<dyn IndexExecutor>,
+) -> (
+    WorkspaceRuntimeManager,
+    mpsc::Sender<WorkspaceChangeBatch>,
+    std::path::PathBuf,
+    IndexOptions,
+    tempfile::TempDir,
+) {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let (manager, sender) = fixture(executor.clone());
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    assert!(
+        manager
+            .refresh_index(options.clone(), true)
+            .await
+            .expect("initial full refresh")
+    );
+    // The initial refresh is a full scan (strict Rescan path); cells index
+    // executor calls from there. Activate the watcher the way a real runtime
+    // does: a watcher-observed change flushed into a narrow job.
+    deliver(
+        &manager,
+        &sender,
+        &root,
+        WorkspaceChange::Upsert("watcher-activation.rs".into()),
+    )
+    .await;
+    assert!(
+        manager
+            .runtime(root.clone(), &options)
+            .expect("runtime")
+            .watcher_active()
+    );
+    assert!(
+        manager
+            .runtime(root.clone(), &options)
+            .expect("runtime")
+            .is_reconciled(),
+        "the narrow watch job reconciles the root"
+    );
+    (manager, sender, root, options, workspace)
+}
+
+#[tokio::test]
+async fn implicit_manual_index_drains_the_watcher_dirty_set() {
+    let executor = Arc::new(RecordingExecutor::default());
+    let (manager, _sender, root, options, _workspace) = reconciled_root(executor.clone()).await;
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    // Watcher-observed receipts that no job has drained yet: an implicit
+    // index (the gateway's dominant call shape) must pay O(edits), not an
+    // O(repo) rescan.
+    runtime.record_watcher_batch(&[
+        IndexChange::Upsert("edited/a.rs".into()),
+        IndexChange::Upsert("edited/b.rs".into()),
+    ]);
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("implicit index");
+    assert_eq!(
+        executor.calls.lock().expect("calls")[2].changes,
+        [
+            IndexChange::Upsert("edited/a.rs".into()),
+            IndexChange::Upsert("edited/b.rs".into()),
+        ],
+        "the implicit job carries exactly the dirty set"
+    );
+    assert!(
+        manager
+            .runtime(root.clone(), &options)
+            .expect("runtime")
+            .is_reconciled(),
+        "the covered narrow job reconciles without a full scan"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn explicit_manual_changes_are_never_drained_or_merged_with_the_dirty_set() {
+    let executor = Arc::new(RecordingExecutor::default());
+    let (manager, _sender, root, options, _workspace) = reconciled_root(executor.clone()).await;
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    runtime.record_watcher_batch(&[IndexChange::Upsert("watcher/a.rs".into())]);
+    let mut explicit = options.clone();
+    explicit.changes = vec![IndexChange::Upsert("explicit.rs".into())];
+    manager
+        .submit_index(explicit, true)
+        .await
+        .expect("explicit");
+    assert_eq!(
+        executor.calls.lock().expect("calls")[2].changes,
+        [IndexChange::Upsert("explicit.rs".into())],
+        "an explicit scope is passed through untouched, never widened"
+    );
+    // The dirty set was not consumed by the explicit request.
+    let drained = runtime.drain_dirty();
+    assert_eq!(
+        drained.changes,
+        [IndexChange::Upsert("watcher/a.rs".into())],
+        "the watcher dirty set survives an explicit request"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn strict_refresh_drains_the_dirty_set_instead_of_a_full_rescan() {
+    let executor = Arc::new(RecordingExecutor::default());
+    let (manager, _sender, root, options, _workspace) = reconciled_root(executor.clone()).await;
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    runtime.record_watcher_batch(&[IndexChange::Upsert("raced/edit.rs".into())]);
+    assert!(
+        manager
+            .refresh_index(options.clone(), true)
+            .await
+            .expect("strict refresh")
+    );
+    assert_eq!(
+        executor.calls.lock().expect("calls")[2].changes,
+        [IndexChange::Upsert("raced/edit.rs".into())],
+        "the strict refresh submits the dirty set, not a rescan"
+    );
+    assert!(
+        manager
+            .runtime(root.clone(), &options)
+            .expect("runtime")
+            .is_reconciled()
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn strict_refresh_rescans_when_the_watcher_missed_the_change() {
+    let executor = Arc::new(RecordingExecutor::default());
+    let (manager, _sender, _root, options, _workspace) = reconciled_root(executor.clone()).await;
+    // The persisted status goes stale with an empty dirty set: a change the
+    // watcher never observed. The trust boundary must hold — a full rescan,
+    // never a narrow job or a clean serve.
+    *executor.probe.lock().expect("probe should be writable") = Some(false);
+    assert!(
+        manager
+            .refresh_index(options.clone(), true)
+            .await
+            .expect("missed-change repair")
+    );
+    assert_eq!(
+        executor.calls.lock().expect("calls")[2].changes,
+        [IndexChange::Rescan]
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn dirty_set_overflow_degrades_to_a_full_scan_until_one_completes() {
+    let executor = Arc::new(RecordingExecutor::default());
+    let (manager, _sender, root, options, _workspace) = reconciled_root(executor.clone()).await;
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    // A delta past the cap cannot be represented as paths.
+    let storm: Vec<IndexChange> = (0..=1025)
+        .map(|index| IndexChange::Upsert(format!("storm/file-{index}.rs").into()))
+        .collect();
+    runtime.record_watcher_batch(&storm);
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("overflow submit");
+    assert!(
+        executor.calls.lock().expect("calls")[2].changes.is_empty(),
+        "an overflowed set degrades to a full scan (implicit empty changes)"
+    );
+    // After the full scan completes, the overflow debt is cleared and a later
+    // delta is narrow again.
+    runtime.record_watcher_batch(&[IndexChange::Upsert("after-storm.rs".into())]);
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("post-overflow submit");
+    assert_eq!(
+        executor.calls.lock().expect("calls")[3].changes,
+        [IndexChange::Upsert("after-storm.rs".into())]
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn periodic_full_scan_is_owed_after_k_narrow_jobs() {
+    let executor = Arc::new(RecordingExecutor::default());
+    let (manager, _sender, root, options, _workspace) = reconciled_root(executor.clone()).await;
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    runtime.set_full_scan_thresholds_for_tests(2, Duration::from_mins(15)); // The activation job already completed one narrow scan, so one more
+    // narrow submit stays within the budget of two.
+    runtime.record_watcher_batch(&[IndexChange::Upsert("narrow-0.rs".into())]);
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("narrow submit");
+    assert_eq!(
+        executor.calls.lock().expect("calls")[2].changes,
+        [IndexChange::Upsert("narrow-0.rs".into())]
+    );
+    // Two successful narrow jobs (activation plus this one) have drawn down
+    // the budget: the next submit is a full scan even though the delta is
+    // one file.
+    runtime.record_watcher_batch(&[IndexChange::Upsert("verification.rs".into())]);
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("verification submit");
+    assert!(
+        executor.calls.lock().expect("calls")[3].changes.is_empty(),
+        "the K bound turns the third narrow submit into a full scan"
+    );
+    // The completed full scan clears the debt.
+    runtime.record_watcher_batch(&[IndexChange::Upsert("narrow-again.rs".into())]);
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("post-verification submit");
+    assert_eq!(
+        executor.calls.lock().expect("calls")[4].changes,
+        [IndexChange::Upsert("narrow-again.rs".into())]
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn periodic_full_scan_is_owed_after_the_time_bound() {
+    let executor = Arc::new(RecordingExecutor::default());
+    let (manager, _sender, root, options, _workspace) = reconciled_root(executor.clone()).await;
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    // A zero max age makes the periodic full scan owed immediately.
+    runtime.set_full_scan_thresholds_for_tests(25, Duration::ZERO);
+    runtime.record_watcher_batch(&[IndexChange::Upsert("aged.rs".into())]);
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("aged submit");
+    assert!(
+        executor.calls.lock().expect("calls")[2].changes.is_empty(),
+        "the T bound turns the submit into a full scan"
+    );
+    runtime.set_full_scan_thresholds_for_tests(25, Duration::from_mins(15));
+    runtime.record_watcher_batch(&[IndexChange::Upsert("fresh-window.rs".into())]);
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("fresh-window submit");
+    assert_eq!(
+        executor.calls.lock().expect("calls")[3].changes,
+        [IndexChange::Upsert("fresh-window.rs".into())]
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn watcher_restart_during_a_running_covered_job_keeps_the_probe_armed() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let (started, mut jobs) = mpsc::unbounded_channel();
+    let executor = Arc::new(GatedExecutor {
+        started,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let (manager, sender) = fixture(executor.clone());
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    // Initial full refresh, then watcher activation.
+    let first = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.refresh_index(options, true).await }
+    });
+    jobs.recv().await.expect("initial full refresh");
+    executor.release.add_permits(1);
+    assert!(first.await.expect("initial task").expect("initial refresh"));
+    sender
+        .send(WorkspaceChangeBatch {
+            changes: vec![WorkspaceChange::Upsert("activation.rs".into())],
+        })
+        .await
+        .expect("activation event");
+    manager.flush_watcher(&runtime).await.expect("flush");
+    jobs.recv().await.expect("activation narrow job");
+    executor.release.add_permits(1);
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert!(runtime.is_reconciled());
+    // A covered narrow job runs; the watcher dies while it is running.
+    runtime.record_watcher_batch(&[IndexChange::Upsert("covered.rs".into())]);
+    let narrow = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.submit_index(options, true).await }
+    });
+    let running = jobs.recv().await.expect("covered narrow job");
+    assert_eq!(running.changes, [IndexChange::Upsert("covered.rs".into())]);
+    manager.stop_watching(&root).await.expect("watcher stopped");
+    executor.release.add_permits(1);
+    narrow.await.expect("narrow task").expect("narrow submit");
+    assert!(
+        !runtime.is_reconciled(),
+        "restart debt disarms the covered proof: the probe stays armed"
+    );
+    // The repair must go through the full-scan branch, never a narrow drain.
+    let repair = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.refresh_index(options, true).await }
+    });
+    let rescan = tokio::time::timeout(Duration::from_secs(5), jobs.recv())
+        .await
+        .expect("the repair must run")
+        .expect("repair job");
+    assert!(
+        rescan.changes.contains(&IndexChange::Rescan),
+        "restart debt forces the full-scan branch"
+    );
+    executor.release.add_permits(1);
+    repair.await.expect("repair task").expect("repair refresh");
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn implicit_drains_reach_a_followup_behind_a_running_manual_job() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let (started, mut jobs) = mpsc::unbounded_channel();
+    let executor = Arc::new(GatedExecutor {
+        started,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let (manager, sender) = fixture(executor.clone());
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    let first = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.refresh_index(options, true).await }
+    });
+    jobs.recv().await.expect("initial full refresh");
+    executor.release.add_permits(1);
+    assert!(first.await.expect("initial task").expect("initial refresh"));
+    sender
+        .send(WorkspaceChangeBatch {
+            changes: vec![WorkspaceChange::Upsert("activation.rs".into())],
+        })
+        .await
+        .expect("activation event");
+    manager.flush_watcher(&runtime).await.expect("flush");
+    jobs.recv().await.expect("activation narrow job");
+    executor.release.add_permits(1);
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert!(runtime.is_reconciled());
+    // First implicit drain runs (gated); a second implicit drain arrives
+    // behind it. Its entries must reach a followup job — silently dropping
+    // them into the running Manual job would lose the delta and forge the
+    // revision proof (round-2 finding B1).
+    runtime.record_watcher_batch(&[IndexChange::Upsert("behind/a.rs".into())]);
+    let second = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.submit_index(options, false).await }
+    });
+    let running = jobs.recv().await.expect("first implicit drain");
+    assert_eq!(running.changes, [IndexChange::Upsert("behind/a.rs".into())]);
+    runtime.record_watcher_batch(&[IndexChange::Upsert("behind/b.rs".into())]);
+    let third = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.submit_index(options, false).await }
+    });
+    executor.release.add_permits(1);
+    second.await.expect("second task").expect("second submit");
+    let followup = tokio::time::timeout(Duration::from_secs(5), jobs.recv())
+        .await
+        .expect("the followup must carry the second drain")
+        .expect("followup job");
+    assert_eq!(
+        followup.changes,
+        [IndexChange::Upsert("behind/b.rs".into())]
+    );
+    executor.release.add_permits(1);
+    third.await.expect("third task").expect("third submit");
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert!(
+        runtime.is_reconciled(),
+        "both drains are covered and the root reconciles"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn failed_batch_debt_forces_the_full_branch_and_keeps_the_set() {
+    let executor = Arc::new(RecordingExecutor::default());
+    let (manager, sender, root, options, _workspace) = reconciled_root(executor.clone()).await;
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    // A failed watch batch leaves repair debt with the watcher still active.
+    executor.fail.store(true, Ordering::Release);
+    sender
+        .send(WorkspaceChangeBatch {
+            changes: vec![WorkspaceChange::Upsert("failed.rs".into())],
+        })
+        .await
+        .expect("failed event");
+    manager.flush_watcher(&runtime).await.expect("flush");
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    executor.fail.store(false, Ordering::Release);
+    // The debt must push the implicit submit off the narrow branch even
+    // though the dirty set is non-empty, and the set must survive the
+    // ineligible request.
+    runtime.record_watcher_batch(&[IndexChange::Upsert("later.rs".into())]);
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("debt submit");
+    assert!(
+        executor.calls.lock().expect("calls")[3].changes.is_empty(),
+        "repair debt forces the full branch despite a non-empty dirty set"
+    );
+    // The restore half of this shape (entries kept while the full job runs)
+    // is pinned by an_ineligible_full_submit_keeps_the_set_until_it_completes,
+    // which can observe mid-flight; here the synchronous RecordingExecutor
+    // would only re-observe the completion-time clearing.
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn an_ineligible_full_submit_keeps_the_set_until_it_completes() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let (started, mut jobs) = mpsc::unbounded_channel();
+    let executor = Arc::new(GatedExecutor {
+        started,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let (manager, sender) = fixture(executor.clone());
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    let first = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.refresh_index(options, true).await }
+    });
+    jobs.recv().await.expect("initial full refresh");
+    executor.release.add_permits(1);
+    assert!(first.await.expect("initial task").expect("initial refresh"));
+    sender
+        .send(WorkspaceChangeBatch {
+            changes: vec![WorkspaceChange::Upsert("activation.rs".into())],
+        })
+        .await
+        .expect("activation event");
+    manager.flush_watcher(&runtime).await.expect("flush");
+    jobs.recv().await.expect("activation narrow job");
+    executor.release.add_permits(1);
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert!(runtime.is_reconciled());
+    // A zero K budget makes every implicit submit owe a full scan. While the
+    // full job runs, the drained entries must sit in the set (restored, not
+    // consumed) so a dropped submit cannot lose them; completion clears them.
+    runtime.set_full_scan_thresholds_for_tests(0, Duration::from_mins(15));
+    runtime.record_watcher_batch(&[IndexChange::Upsert("owed.rs".into())]);
+    let submit = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.submit_index(options, true).await }
+    });
+    let full = jobs.recv().await.expect("owed full scan");
+    assert!(
+        full.changes.is_empty(),
+        "the owed periodic full scan is a whole-tree job"
+    );
+    let midflight = runtime.drain_dirty();
+    assert_eq!(
+        midflight.changes,
+        [IndexChange::Upsert("owed.rs".into())],
+        "an ineligible request restores the dirty set while the full job runs"
+    );
+    // Put the entries back so the completion-time clear below is observable
+    // rather than self-fulfilling.
+    runtime.restore_dirty_for_tests(midflight.changes);
+    executor.release.add_permits(1);
+    submit.await.expect("submit task").expect("owed submit");
+    let settled = runtime.drain_dirty();
+    assert!(
+        settled.changes.is_empty(),
+        "the completed full scan covers the restored entries and clears the set"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn a_full_scope_submit_never_forges_a_full_proof_on_a_queued_narrow_job() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let other = tempdir().expect("other workspace");
+    let other_root = other.path().canonicalize().expect("other root");
+    let (started, mut jobs) = mpsc::unbounded_channel();
+    let executor = Arc::new(GatedExecutor {
+        started,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    // One slot: a gated job on another root keeps our root's jobs QUEUED.
+    let (manager, sender) = fixture_with(
+        executor.clone(),
+        SchedulerConfig {
+            concurrency: 1,
+            ..SchedulerConfig::default()
+        },
+    );
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    // Reconcile our root and activate its watcher while the slot is free.
+    let first = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.refresh_index(options, true).await }
+    });
+    jobs.recv().await.expect("initial full refresh");
+    executor.release.add_permits(1);
+    assert!(first.await.expect("initial task").expect("initial refresh"));
+    sender
+        .send(WorkspaceChangeBatch {
+            changes: vec![WorkspaceChange::Upsert("activation.rs".into())],
+        })
+        .await
+        .expect("activation event");
+    manager.flush_watcher(&runtime).await.expect("flush");
+    jobs.recv().await.expect("activation narrow job");
+    executor.release.add_permits(1);
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert!(runtime.is_reconciled());
+    // Occupy the single slot with another root's refresh, then queue a
+    // narrow implicit drain on our root.
+    let blocker = tokio::spawn({
+        let manager = manager.clone();
+        let options = IndexOptions {
+            root: Some(other_root.clone()),
+            ..IndexOptions::default()
+        };
+        async move { manager.refresh_index(options, true).await }
+    });
+    jobs.recv().await.expect("blocking job");
+    runtime.record_watcher_batch(&[IndexChange::Upsert("queued/a.rs".into())]);
+    manager
+        .submit_index(options.clone(), false)
+        .await
+        .expect("queued narrow submit");
+    // A zero K budget makes the next implicit submit a full-scope request.
+    // It reuses the QUEUED narrow job, and the reuse must NOT forge a full
+    // proof: the queued job stays narrow, the restored entries stay in the
+    // set, and the periodic full-scan debt survives (round-3 blocker).
+    runtime.set_full_scan_thresholds_for_tests(0, Duration::from_mins(15));
+    runtime.record_watcher_batch(&[IndexChange::Upsert("owed/b.rs".into())]);
+    manager
+        .submit_index(options.clone(), false)
+        .await
+        .expect("full-scope submit");
+    executor.release.add_permits(1);
+    blocker
+        .await
+        .expect("blocker task")
+        .expect("blocker refresh");
+    let narrow = jobs.recv().await.expect("the queued narrow job runs");
+    assert_eq!(
+        narrow.changes,
+        [IndexChange::Upsert("queued/a.rs".into())],
+        "the reused job stays narrow; the dropped full scope never upgrades it"
+    );
+    executor.release.add_permits(1);
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert!(
+        !runtime.is_reconciled(),
+        "the dropped full scope must not reconcile the root"
+    );
+    let drained = runtime.drain_dirty();
+    assert_eq!(
+        drained.changes,
+        [IndexChange::Upsert("owed/b.rs".into())],
+        "the restored entries survive; no full scan ever covered them"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn a_probe_path_refresh_never_consumes_the_dirty_set() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let (started, mut jobs) = mpsc::unbounded_channel();
+    let executor = Arc::new(GatedExecutor {
+        started,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let (manager, sender) = fixture(executor.clone());
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    let first = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.refresh_index(options, true).await }
+    });
+    jobs.recv().await.expect("initial full refresh");
+    executor.release.add_permits(1);
+    assert!(first.await.expect("initial task").expect("initial refresh"));
+    sender
+        .send(WorkspaceChangeBatch {
+            changes: vec![WorkspaceChange::Upsert("activation.rs".into())],
+        })
+        .await
+        .expect("activation event");
+    manager.flush_watcher(&runtime).await.expect("flush");
+    jobs.recv().await.expect("activation narrow job");
+    executor.release.add_permits(1);
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert!(runtime.is_reconciled());
+    // Watcher-missed staleness with pending receipts under repair debt: the
+    // probe-then-Rescan flow must PEEK, not consume — an aborted caller (or
+    // a probe that errors) cannot lose entries it never submitted
+    // (CodeRabbit round 1). The debt forces the non-narrow branch;
+    // GatedExecutor's default probe reports "not proven", forcing the
+    // Rescan submit.
+    runtime.require_reconciliation();
+    runtime.record_watcher_batch(&[IndexChange::Upsert("missed.rs".into())]);
+    let refresh = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.refresh_index(options, true).await }
+    });
+    let rescan = jobs.recv().await.expect("the missed-change rescan");
+    assert!(rescan.changes.contains(&IndexChange::Rescan));
+    let midflight = runtime.peek_dirty();
+    assert_eq!(
+        midflight.changes,
+        [IndexChange::Upsert("missed.rs".into())],
+        "the probe path leaves the dirty set intact mid-flight"
+    );
+    executor.release.add_permits(1);
+    refresh.await.expect("refresh task").expect("missed repair");
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn receipts_under_overflow_keep_the_full_scan_debt_armed() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let (started, mut jobs) = mpsc::unbounded_channel();
+    let executor = Arc::new(GatedExecutor {
+        started,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let (manager, sender) = fixture(executor.clone());
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    let first = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.refresh_index(options, true).await }
+    });
+    jobs.recv().await.expect("initial full refresh");
+    executor.release.add_permits(1);
+    assert!(first.await.expect("initial task").expect("initial refresh"));
+    sender
+        .send(WorkspaceChangeBatch {
+            changes: vec![WorkspaceChange::Upsert("activation.rs".into())],
+        })
+        .await
+        .expect("activation event");
+    manager.flush_watcher(&runtime).await.expect("flush");
+    jobs.recv().await.expect("activation narrow job");
+    executor.release.add_permits(1);
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert!(runtime.is_reconciled());
+    // An overflow forces a full scan; a receipt arriving while that scan
+    // runs must keep the overflow armed — the scan's proof cannot cover it
+    // (CodeRabbit round 1).
+    let storm: Vec<IndexChange> = (0..=1025)
+        .map(|index| IndexChange::Upsert(format!("storm/file-{index}.rs").into()))
+        .collect();
+    runtime.record_watcher_batch(&storm);
+    let owed = tokio::spawn({
+        let manager = manager.clone();
+        let options = options.clone();
+        async move { manager.submit_index(options, true).await }
+    });
+    jobs.recv().await.expect("the overflow full scan");
+    runtime.record_watcher_batch(&[IndexChange::Upsert("mid-scan.rs".into())]);
+    executor.release.add_permits(1);
+    owed.await.expect("owed task").expect("overflow submit");
+    runtime.settle_jobs(&manager.inner.scheduler, None).await;
+    assert!(
+        runtime.peek_dirty().overflow,
+        "a mid-scan receipt keeps the full-scan debt armed"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn a_first_ever_implicit_index_never_drains() {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let executor = Arc::new(RecordingExecutor::default());
+    let (manager, _sender) = fixture(executor.clone());
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    // No watcher, no reconciliation proof: receipts recorded white-box must
+    // never narrow the first implicit submit.
+    runtime.record_watcher_batch(&[IndexChange::Upsert("pre-watch.rs".into())]);
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("first implicit index");
+    assert!(
+        executor.calls.lock().expect("calls")[0].changes.is_empty(),
+        "a never-reconciled root takes the full-scan branch"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}

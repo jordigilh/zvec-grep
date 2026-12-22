@@ -79,6 +79,18 @@ pub(crate) struct IndexJobSnapshot {
 pub(crate) struct SubmitIndexJobResult {
     pub job: IndexJobSnapshot,
     pub reused: bool,
+    /// Whether the reused job actually carries (or, for a full-scope
+    /// request, covers) the submitted options: true for every merge and
+    /// followup arm and for reuse of an already-full job; false only when
+    /// the options were silently dropped into a narrower active job
+    /// (issue #168: the freshness proof must not claim a revision no job
+    /// will cover).
+    pub carried: bool,
+    /// Whether the reused job's executed scope is a whole-tree scan even
+    /// though this submit's own options were narrow (the `queued_full_manual`
+    /// skip): the proof must credit the periodic-debt reset a full scan
+    /// earns.
+    pub target_full: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -315,6 +327,10 @@ impl IndexJobScheduler {
         self.submit_with(canonical_root, options, reason, true)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "reuse, followup, and strict promotion arms stay linear per submit path"
+    )]
     fn submit_with(
         &self,
         canonical_root: PathBuf,
@@ -354,10 +370,25 @@ impl IndexJobScheduler {
                 || active_snapshot.reason == JobReason::Watch
                 || options.rebuild
                 || options.name.is_some()
-                || has_selection_update(&options);
+                || has_selection_update(&options)
+                // A request carrying an explicit change scope (issue #168's
+                // dirty-set drain, or a caller's explicit paths) must always
+                // reach a job: dropping it into an active Manual job would
+                // silently discard the delta it carries.
+                || !options.changes.is_empty();
             if needs_followup && active_snapshot.state == JobState::Queued {
+                // Skip only a Watch-path pure change scope landing on an
+                // already-full queued Manual job: the executing full scan
+                // covers those paths. Manual requests always merge so their
+                // runtime options are never silently dropped, and a request
+                // carrying rebuild, rename, or selection updates merges even
+                // on the Watch path — the active job's older rules would
+                // otherwise ignore them while `carried` claims coverage.
+                let incoming_is_pure_scope =
+                    !options.rebuild && options.name.is_none() && !has_selection_update(&options);
                 let queued_full_manual = active_snapshot.reason == JobReason::Manual
                     && reason == JobReason::Watch
+                    && incoming_is_pure_scope
                     && lock(&active.options)
                         .as_ref()
                         .is_some_and(|options| options.changes.is_empty());
@@ -367,9 +398,21 @@ impl IndexJobScheduler {
                 if reason == JobReason::Manual {
                     lock(&active.snapshot).reason = JobReason::Manual;
                 }
+                // Whether the executing job is a whole-tree scan AFTER the
+                // merge/skip: a skip keeps the full job, and a narrow scope
+                // merged into a full job is discarded by merge_options'
+                // full_scan rule — both run a whole-tree scan the proof
+                // must credit (issue #168).
+                let target_full = lock(&active.options)
+                    .as_ref()
+                    .is_some_and(|options| options.changes.is_empty());
                 return Ok(SubmitIndexJobResult {
                     job: lock(&active.snapshot).clone(),
                     reused: true,
+                    // Merged into the queued job, or the skip left a full job
+                    // that covers any pure submitted scope.
+                    carried: true,
+                    target_full,
                 });
             }
             if needs_followup {
@@ -382,9 +425,23 @@ impl IndexJobScheduler {
                     if reason == JobReason::Manual {
                         lock(&followup.snapshot).reason = JobReason::Manual;
                     }
+                    let followup_snapshot = lock(&followup.snapshot).clone();
                     return Ok(SubmitIndexJobResult {
-                        job: lock(&followup.snapshot).clone(),
+                        job: followup_snapshot.clone(),
                         reused: true,
+                        // A followup found in followup_by_root is always
+                        // Queued (finish_job_locked removes it before its
+                        // worker strand spawns), so the merge above always
+                        // lands on live options and the scope is carried.
+                        // The state check is defense-in-depth: a future
+                        // followup that starts running while still mapped
+                        // would have taken its options, making the merge a
+                        // no-op — carried=false keeps the proof from
+                        // claiming a scope no job will cover (issue #168).
+                        carried: followup_snapshot.state == JobState::Queued,
+                        target_full: lock(&followup.options)
+                            .as_ref()
+                            .is_some_and(|options| options.changes.is_empty()),
                     });
                 }
                 self.reserve_slot(strict)?;
@@ -395,11 +452,25 @@ impl IndexJobScheduler {
                 return Ok(SubmitIndexJobResult {
                     job: snapshot,
                     reused: true,
+                    carried: true,
+                    target_full: false,
                 });
             }
+            // The options are dropped into an active Manual job. A
+            // full-scope request is covered only when that job is itself
+            // full-scope; a narrow active job carries no such coverage and
+            // the caller's proof must not claim one (issue #168). A RUNNING
+            // active job has already taken its options (`None` here), and
+            // `is_some_and` on `None` yields false — carried=false,
+            // conservative (issue #168).
+            let dropped_into_full = lock(&active.options)
+                .as_ref()
+                .is_some_and(|active| active.changes.is_empty());
             return Ok(SubmitIndexJobResult {
                 job: active_snapshot,
                 reused: true,
+                carried: dropped_into_full,
+                target_full: dropped_into_full,
             });
         }
 
@@ -421,6 +492,8 @@ impl IndexJobScheduler {
         Ok(SubmitIndexJobResult {
             job: snapshot,
             reused: false,
+            carried: true,
+            target_full: false,
         })
     }
 
