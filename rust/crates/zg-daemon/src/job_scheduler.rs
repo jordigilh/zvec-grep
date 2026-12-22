@@ -86,6 +86,11 @@ pub(crate) struct SubmitIndexJobResult {
     /// (issue #168: the freshness proof must not claim a revision no job
     /// will cover).
     pub carried: bool,
+    /// Whether the reused job's executed scope is a whole-tree scan even
+    /// though this submit's own options were narrow (the `queued_full_manual`
+    /// skip): the proof must credit the periodic-debt reset a full scan
+    /// earns.
+    pub target_full: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -372,8 +377,16 @@ impl IndexJobScheduler {
                 // silently discard the delta it carries.
                 || !options.changes.is_empty();
             if needs_followup && active_snapshot.state == JobState::Queued {
+                // Skip only a pure change scope landing on an already-full
+                // queued Manual job: the executing full scan covers those
+                // paths. A request carrying rebuild, rename, or selection
+                // updates must merge — the active job's older rules would
+                // otherwise silently ignore them while `carried` claims
+                // coverage.
+                let incoming_is_pure_scope =
+                    !options.rebuild && options.name.is_none() && !has_selection_update(&options);
                 let queued_full_manual = active_snapshot.reason == JobReason::Manual
-                    && reason == JobReason::Watch
+                    && incoming_is_pure_scope
                     && lock(&active.options)
                         .as_ref()
                         .is_some_and(|options| options.changes.is_empty());
@@ -387,8 +400,12 @@ impl IndexJobScheduler {
                     job: lock(&active.snapshot).clone(),
                     reused: true,
                     // Merged into the queued job, or the skip left a full job
-                    // that covers any submitted scope.
+                    // that covers any pure submitted scope.
                     carried: true,
+                    // The skip target executes a whole-tree scan: the proof
+                    // must credit it as full even though this submit's own
+                    // options were narrow (issue #168).
+                    target_full: queued_full_manual,
                 });
             }
             if needs_followup {
@@ -405,6 +422,7 @@ impl IndexJobScheduler {
                         job: lock(&followup.snapshot).clone(),
                         reused: true,
                         carried: true,
+                        target_full: false,
                     });
                 }
                 self.reserve_slot(strict)?;
@@ -416,6 +434,7 @@ impl IndexJobScheduler {
                     job: snapshot,
                     reused: true,
                     carried: true,
+                    target_full: false,
                 });
             }
             // The options are dropped into an active Manual job. A
@@ -429,6 +448,7 @@ impl IndexJobScheduler {
                 job: active_snapshot,
                 reused: true,
                 carried: dropped_into_full,
+                target_full: dropped_into_full,
             });
         }
 
@@ -451,6 +471,7 @@ impl IndexJobScheduler {
             job: snapshot,
             reused: false,
             carried: true,
+            target_full: false,
         })
     }
 

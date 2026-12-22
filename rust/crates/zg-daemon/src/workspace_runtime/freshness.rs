@@ -43,9 +43,10 @@ pub(super) struct DirtySet {
     overflow_revision: u64,
     /// Successful narrow jobs since the last completed full scan.
     narrow_jobs_since_full: u32,
-    /// When the last full scan completed. `None` until one has; a watcher
-    /// only starts after a successful first index, so this is always `Some`
-    /// before a drain can be narrow-eligible.
+    /// When the last full scan completed. `None` until one has; the watch
+    /// path can drain narrow before any tracked full job has run (an
+    /// explicit narrow index may start the watcher), so `None` counts as
+    /// not owed and the K counter carries the bound instead.
     last_full_scan: Option<std::time::Instant>,
     full_scan_job_interval: u32,
     full_scan_max_age: std::time::Duration,
@@ -89,7 +90,10 @@ pub(super) struct DirtyDrain {
 
 impl DirtyDrain {
     /// A full scan is owed when the set overflowed or the bounded periodic
-    /// verification is due (issue #168).
+    /// verification is due (issue #168). `last_full_scan: None` counts as
+    /// not owed: the watch path may drain narrow before any tracked full
+    /// job has run (an explicit narrow index can start the watcher), and
+    /// the K counter still bounds that root's narrow-job streak.
     pub(super) fn full_scan_owed(&self) -> bool {
         self.overflow
             || self.narrow_jobs_since_full >= self.full_scan_job_interval
@@ -100,7 +104,14 @@ impl DirtyDrain {
 
     /// Every trust condition for a watcher-covered narrow job holds: an
     /// active watcher, no repair debt, a non-empty set that still represents
-    /// the delta, and no periodic full scan owed.
+    /// the delta, and no periodic full scan owed. This predicate gates the
+    /// two would-be-full REPAIR submits (implicit Manual index, strict
+    /// refresh); the watch flush intentionally checks only
+    /// [`Self::full_scan_owed`]; the watcher is itself the submitter there,
+    /// and a debt-carrying root withholds the covered epoch, so a narrow
+    /// watch job can never falsely reconcile — repair stays owed to the
+    /// strict path (pinned by `a_successful_narrow_job_does_not_cover_an_
+    /// earlier_failed_batch`).
     pub(super) fn narrow_eligible(&self) -> bool {
         self.watcher_active
             && self.probe_clean
@@ -253,10 +264,7 @@ impl WorkspaceRuntime {
             // The set is restored, not consumed: a full submit can itself be
             // dropped by scheduler reuse, and the watch flush must still be
             // able to carry these entries to a followup job.
-            let mut set = lock(&self.dirty_changes);
-            if !set.overflow {
-                set.entries.extend(drain.changes);
-            }
+            self.restore_dirty(drain.changes);
             return None;
         }
         options.changes.clone_from(&drain.changes);
@@ -289,15 +297,28 @@ impl WorkspaceRuntime {
         self.watcher_active.load(Ordering::Acquire)
     }
 
-    /// Puts entries back into the dirty set without advancing the revision,
-    /// so a cell can observe a mid-flight drain and still test the
-    /// completion-time clearing.
+    /// Puts drained entries back into the dirty set without advancing the
+    /// revision: a submit that errors (queue full, closed) must not lose
+    /// the delta it drained (issue #168). Entries already re-recorded by a
+    /// racing receipt keep their own, higher revisions; the cap is enforced
+    /// so a restored set still degrades to a full scan when it can no
+    /// longer represent the delta.
+    pub(super) fn restore_dirty(&self, entries: Vec<IndexChange>) {
+        let mut set = lock(&self.dirty_changes);
+        if set.overflow {
+            return;
+        }
+        set.entries.extend(entries);
+        if set.entries.len() > DIRTY_SET_CAP {
+            set.overflow = true;
+            set.overflow_revision = self.dirty_revision.load(Ordering::Acquire);
+            set.entries.clear();
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn restore_dirty_for_tests(&self, entries: Vec<IndexChange>) {
-        let mut set = lock(&self.dirty_changes);
-        if !set.overflow {
-            set.entries.extend(entries);
-        }
+        self.restore_dirty(entries);
     }
 
     /// Accept a disk freshness probe for the revision observed after the
@@ -395,7 +416,10 @@ impl WorkspaceRuntime {
             proof.revision = proof.revision.max(revision);
             proof.full_epoch = proof.full_epoch.max(full_epoch);
             proof.covered_epoch = proof.covered_epoch.max(covered_epoch);
-            proof.full |= full;
+            // The skip-merge-into-full arm executes a whole-tree scan: the
+            // proof must credit the full scan even though this submit's own
+            // options were narrow (issue #168).
+            proof.full |= full || submitted.target_full;
         }
         Ok(submitted)
     }

@@ -371,13 +371,27 @@ impl WorkspaceRuntimeManager {
             runtime.require_reconciliation();
         }
         let target_revision = runtime.dirty_revision.load(Ordering::Acquire);
-        let submitted = runtime.submit_tracked(
+        // A failed submit must not lose the drained delta (issue #168): the
+        // queue rejection already armed the repair debt; the restored
+        // entries let the next flush or submit carry them again.
+        let drained_changes = captured.is_some().then(|| options.changes.clone());
+        let submitted = match runtime.submit_tracked(
             &self.inner.scheduler,
             options,
             JobReason::Manual,
             false,
             captured,
-        )?;
+        ) {
+            Ok(submitted) => submitted,
+            Err(error) => {
+                if let Some(changes) = drained_changes
+                    && !changes.is_empty()
+                {
+                    runtime.restore_dirty(changes);
+                }
+                return Err(error.into());
+            }
+        };
         let claimed_revision = drained_revision
             .or_else(|| (submitted.carried || !submitted.reused).then_some(target_revision));
         {
@@ -601,6 +615,11 @@ impl WorkspaceRuntimeManager {
                 revision: drain.revision,
                 covered_epoch: narrow.then_some(drain.epoch),
             };
+            // Error exits below must not lose the drained entries (issue
+            // #168): early returns are safe — a probe that proves clean
+            // means storage already reflects them — but a probe or submit
+            // ERROR leaves no covering job, so the entries go back.
+            let drained_changes = (!drain.changes.is_empty()).then(|| drain.changes.clone());
             if narrow {
                 runtime.invalidate_status();
                 options.changes = drain.changes;
@@ -610,9 +629,18 @@ impl WorkspaceRuntimeManager {
                     "strict refresh submits the watcher dirty set"
                 );
             } else {
-                if let Some(proven) = self.prove_clean_reconciliation(&root, &runtime).await?
-                    && proven
-                {
+                let proven = match self.prove_clean_reconciliation(&root, &runtime).await {
+                    Ok(proven) => proven,
+                    Err(error) => {
+                        if let Some(changes) = drained_changes
+                            && !changes.is_empty()
+                        {
+                            runtime.restore_dirty(changes);
+                        }
+                        return Err(error);
+                    }
+                };
+                if proven.is_some_and(|proven| proven) {
                     return Ok(scheduled);
                 }
                 // A watcher event raced the read-only probe. Reconcile the
@@ -626,15 +654,23 @@ impl WorkspaceRuntimeManager {
             }
             // A waiting strict search outranks queued background reindexing
             // across roots: its job takes the next free running slot.
-            let submitted = runtime
-                .submit_tracked(
-                    &self.inner.scheduler,
-                    options.clone(),
-                    JobReason::Watch,
-                    wait,
-                    Some(captured),
-                )
-                .map_err(|error| WorkspaceRuntimeError::from(error).into_engine_error())?;
+            let submitted = match runtime.submit_tracked(
+                &self.inner.scheduler,
+                options.clone(),
+                JobReason::Watch,
+                wait,
+                Some(captured),
+            ) {
+                Ok(submitted) => submitted,
+                Err(error) => {
+                    if let Some(changes) = drained_changes
+                        && !changes.is_empty()
+                    {
+                        runtime.restore_dirty(changes);
+                    }
+                    return Err(WorkspaceRuntimeError::from(error).into_engine_error());
+                }
+            };
             let captured_generation = runtime.job_has_full_reconciliation_proof(submitted.job.id)
                 || (submitted.job.reason == JobReason::Watch
                     && !runtime.needs_reconciliation_probe());
@@ -1743,6 +1779,11 @@ fn submit_watch_batch(
         options.changes.clone_from(&drain.changes);
     }
     let captured = drain.captured(!full_scan_owed);
+    // A rejected flush must not lose the receipts either (issue #168): the
+    // repair debt is armed, and the restored entries let the next flush
+    // retry them. Only the path entries are restored — a Rescan escalation
+    // is a scope, not an entry.
+    let drained_changes = (!drain.changes.is_empty()).then(|| drain.changes.clone());
     let Ok(submitted) = runtime.submit_tracked(
         &inner.scheduler,
         options,
@@ -1750,6 +1791,11 @@ fn submit_watch_batch(
         false,
         Some(captured),
     ) else {
+        if let Some(changes) = drained_changes
+            && !changes.is_empty()
+        {
+            runtime.restore_dirty(changes);
+        }
         return;
     };
     let scheduler = inner.scheduler.clone();
