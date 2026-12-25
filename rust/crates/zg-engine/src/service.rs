@@ -105,6 +105,22 @@ impl EngineService {
         self.indexing.info(options).await
     }
 
+    /// Compares the workspace against its persisted manifest and returns the
+    /// pending delta as workspace-relative paths (issue #171).
+    ///
+    /// # Errors
+    ///
+    /// Returns an engine error when the manifest requires a rebuild, or the
+    /// status comparison fails.
+    pub(crate) async fn probe_workspace_delta(
+        &self,
+        root: Option<&std::path::Path>,
+        signal: Option<tokio_util::sync::CancellationToken>,
+    ) -> Result<crate::api::index::options::WorkspaceDeltaProbe, EngineError> {
+        self.ensure_open()?;
+        self.indexing.probe_workspace_delta(root, signal).await
+    }
+
     /// Drops the persisted workspace index.
     ///
     /// # Errors

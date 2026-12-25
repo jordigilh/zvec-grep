@@ -13,8 +13,8 @@ use crate::{
     EngineError,
     api::{
         index::{
-            IndexOptions, IndexResult, options::EmbeddingModelSpec, result::SeedRelation,
-            result::SeedReport,
+            IndexOptions, IndexResult, options::EmbeddingModelSpec,
+            options::WorkspaceDeltaProbe, result::SeedRelation, result::SeedReport,
         },
         info::{
             InfoOptions, InfoResult,
@@ -50,8 +50,8 @@ use crate::{
 };
 
 use super::pipeline::{
-    IndexEmbeddingRuntime, IndexingContext, RunIdentityObservation, get_workspace_index_status,
-    index_workspace_observing,
+    IndexEmbeddingRuntime, IndexingContext, RunIdentityObservation, WorkspaceDelta,
+    get_workspace_index_status, index_workspace_observing, workspace_index_delta,
 };
 
 const DEFAULT_LOCAL_EMBEDDING: &str = "local/gte-modernbert-base";
@@ -1114,6 +1114,56 @@ impl WorkspaceIndexService {
             || status.files_deleted > 0
             || status.files_pending > 0
             || status.files_failed > 0)
+    }
+
+    /// Compares the workspace against its persisted manifest and returns the
+    /// pending delta as workspace-relative paths (issue #171), so a caller can
+    /// seed an incremental job instead of re-baselining the whole tree.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error when the manifest requires a rebuild, and
+    /// connection, scan, or lock errors from the status comparison.
+    pub(crate) async fn probe_workspace_delta(
+        &self,
+        root: Option<&Path>,
+        signal: Option<tokio_util::sync::CancellationToken>,
+    ) -> Result<WorkspaceDeltaProbe, EngineError> {
+        let requested_root = resolve_root(root)?;
+        let Some(location) = find_nearest_workspace(&requested_root)? else {
+            return Ok(WorkspaceDeltaProbe::NotSeedable);
+        };
+        // Distinct lock name and a signal-aware wait: a cancelled caller must
+        // never hang behind a running index write lock (issue #171).
+        let wait = LockWait::new(signal.as_ref(), None)?;
+        let _lock = wait
+            .acquire(&location.home, LockMode::Read, "probe")
+            .await?;
+        let manifest = match inspect_workspace_manifest(&location.home)? {
+            ManifestState::Current(manifest) => manifest,
+            ManifestState::Missing => return Ok(WorkspaceDeltaProbe::NotSeedable),
+            ManifestState::RebuildRequired { reason, .. } => {
+                return Err(EngineError::storage_failure(format!(
+                    "{reason}; rebuild the index with `zg --index --rebuild`"
+                )));
+            }
+        };
+        if !is_indexed(&manifest) || manifest.workspace.index == IndexState::Disabled {
+            return Ok(WorkspaceDeltaProbe::NotSeedable);
+        }
+        let storage = IndexStore::open(WorkspaceIndexStorageOptions::ReadOnly {
+            storage_path: manifest.storage_home(),
+        })?;
+        let delta =
+            workspace_index_delta(&manifest.workspace, &storage, &self.scanner, signal).await;
+        let close = storage.close();
+        let WorkspaceDelta { changes, .. } = delta?;
+        close?;
+        if changes.is_empty() {
+            Ok(WorkspaceDeltaProbe::Ready)
+        } else {
+            Ok(WorkspaceDeltaProbe::Stale(changes))
+        }
     }
 
     pub(crate) async fn info(&self, options: InfoOptions) -> Result<InfoResult, EngineError> {

@@ -104,6 +104,21 @@ impl ZvecGrep {
             .map_err(|error| error.report_here())
     }
 
+    /// Compares the workspace against its persisted index manifest and
+    /// returns the pending delta as workspace-relative paths (issue #171):
+    /// the caller can seed an incremental index job instead of
+    /// re-baselining the whole tree after a restart.
+    pub async fn probe_workspace_delta(
+        &self,
+        root: Option<&std::path::Path>,
+        signal: Option<tokio_util::sync::CancellationToken>,
+    ) -> EngineResult<crate::api::index::options::WorkspaceDeltaProbe> {
+        self.service
+            .probe_workspace_delta(root, signal)
+            .await
+            .map_err(|error| error.report_here())
+    }
+
     /// Watches a workspace using its saved, resolved file selection.
     /// The caller owns the returned session and schedules incremental indexing.
     pub async fn watch_workspace(

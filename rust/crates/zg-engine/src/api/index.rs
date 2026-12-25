@@ -204,6 +204,25 @@ pub mod options {
         Rescan,
     }
 
+    /// Result of comparing the workspace against its persisted index
+    /// manifest (issue #171). The delta paths are workspace-relative and
+    /// carry the same semantics as watcher-observed
+    /// [`WorkspaceChange`]s, so a caller may seed them into an
+    /// incremental index job instead of re-baselining the whole tree.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub enum WorkspaceDeltaProbe {
+        /// The index exists and nothing is pending: the workspace matches
+        /// the manifest.
+        Ready,
+        /// The index exists, is compatible, and the pending delta is
+        /// representable as workspace-relative paths (added, modified,
+        /// pending, and deleted files).
+        Stale(Vec<WorkspaceChange>),
+        /// No seedable manifest: missing, unbuilt, or disabled — the
+        /// caller must fall back to a full scan.
+        NotSeedable,
+    }
+
     pub use crate::domain::model::Device;
 
     #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

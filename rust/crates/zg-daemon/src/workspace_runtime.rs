@@ -22,7 +22,7 @@ use zg_engine::{
         context::{ContextOptions, ContextResult, options::RefreshPolicy},
         index::{
             IndexOptions, IndexResult,
-            options::{ScanRulesUpdate, WorkspaceChange as IndexChange},
+            options::{ScanRulesUpdate, WorkspaceChange as IndexChange, WorkspaceDeltaProbe},
         },
         info::{
             InfoOptions, InfoResult,
@@ -224,16 +224,18 @@ impl IndexExecutor for ZvecGrepIndexExecutor {
         }
     }
 
-    async fn probe_freshness(&self, root: &Path) -> Result<Option<bool>, EngineError> {
-        let info = self
+    async fn probe_freshness(
+        &self,
+        root: &Path,
+        signal: Option<CancellationToken>,
+    ) -> Result<Option<WorkspaceDeltaProbe>, EngineError> {
+        // Rebuild-required manifests surface as the engine's hard error
+        // here, preserving the info probe's ensure_compatible semantics.
+        let probe = self
             .engine
-            .info(InfoOptions {
-                root: Some(root.to_path_buf()),
-                include_status: true,
-            })
+            .probe_workspace_delta(Some(root), signal)
             .await?;
-        info.compatibility.ensure_compatible()?;
-        Ok(Some(matches!(info.index_status(), IndexStatus::Ready)))
+        Ok(Some(probe))
     }
 
     async fn drop_index(&self, options: InfoOptions) -> Result<bool, EngineError> {
@@ -605,7 +607,9 @@ impl WorkspaceRuntimeManager {
                 if captured_generation {
                     return Ok(scheduled);
                 }
-                if let Some(proven) = self.prove_clean_reconciliation(&root, &runtime).await?
+                if let Some(proven) = self
+                    .prove_clean_reconciliation(&root, &runtime, options.signal.clone())
+                    .await?
                     && proven
                 {
                     return Ok(scheduled);
@@ -656,7 +660,9 @@ impl WorkspaceRuntimeManager {
                 }
             }
             if !narrow {
-                let proven = self.prove_clean_reconciliation(&root, &runtime).await?;
+                let proven = self
+                    .prove_clean_reconciliation(&root, &runtime, options.signal.clone())
+                    .await?;
                 if proven.is_some_and(|proven| proven) {
                     return Ok(scheduled);
                 }
@@ -819,9 +825,15 @@ impl WorkspaceRuntimeManager {
         &self,
         root: &Path,
         runtime: &WorkspaceRuntime,
+        signal: Option<CancellationToken>,
     ) -> Result<Option<bool>, EngineError> {
-        let Some(ready) = self.inner.executor.probe_freshness(root).await? else {
-            return Ok(None);
+        // Stale and NotSeedable probes both mean "not ready": the pending
+        // delta (issue #171) is handled by the seeding path, never trusted
+        // as clean here.
+        let ready = match self.inner.executor.probe_freshness(root, signal).await? {
+            None => return Ok(None),
+            Some(WorkspaceDeltaProbe::Ready) => true,
+            Some(WorkspaceDeltaProbe::Stale(_) | WorkspaceDeltaProbe::NotSeedable) => false,
         };
         if !ready {
             // A resident watcher can miss an external notification (for
@@ -2004,9 +2016,13 @@ mod tests {
     use async_trait::async_trait;
     use tempfile::tempdir;
     use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
     use zg_engine::{
         EngineError,
-        api::index::{IndexOptions, IndexResult, options::WorkspaceChange as IndexChange},
+        api::index::{
+            IndexOptions, IndexResult, options::WorkspaceChange as IndexChange,
+            options::WorkspaceDeltaProbe,
+        },
         api::info::InfoOptions,
     };
     use zg_host_native::{
@@ -2023,7 +2039,7 @@ mod tests {
         calls: Mutex<Vec<IndexOptions>>,
         drops: AtomicUsize,
         fail: AtomicBool,
-        probe: Mutex<Option<bool>>,
+        probe: Mutex<Option<WorkspaceDeltaProbe>>,
     }
 
     struct FailingExecutor;
@@ -2051,8 +2067,9 @@ mod tests {
         async fn probe_freshness(
             &self,
             _root: &std::path::Path,
-        ) -> Result<Option<bool>, EngineError> {
-            Ok(*self.probe.lock().expect("probe should be readable"))
+            _signal: Option<CancellationToken>,
+        ) -> Result<Option<WorkspaceDeltaProbe>, EngineError> {
+            Ok(self.probe.lock().expect("probe should be readable").clone())
         }
 
         async fn drop_index(&self, _options: InfoOptions) -> Result<bool, EngineError> {

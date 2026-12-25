@@ -1,5 +1,6 @@
 use super::*;
 use crate::job_scheduler::{JobReason, JobState};
+use zg_engine::api::index::options::WorkspaceDeltaProbe;
 
 fn fixture(
     executor: Arc<dyn IndexExecutor>,
@@ -103,7 +104,7 @@ async fn a_clean_persisted_index_is_proven_without_submitting_a_rescan() {
     let workspace = tempdir().expect("workspace");
     let root = workspace.path().canonicalize().expect("root");
     let executor = Arc::new(RecordingExecutor::default());
-    *executor.probe.lock().expect("probe should be writable") = Some(true);
+    *executor.probe.lock().expect("probe should be writable") = Some(WorkspaceDeltaProbe::Ready);
     let (manager, _sender) = fixture(executor.clone());
     let options = IndexOptions {
         root: Some(root),
@@ -132,7 +133,8 @@ async fn a_stale_probe_submits_one_full_diff_refresh() {
     let workspace = tempdir().expect("workspace");
     let root = workspace.path().canonicalize().expect("root");
     let executor = Arc::new(RecordingExecutor::default());
-    *executor.probe.lock().expect("probe should be writable") = Some(false);
+    *executor.probe.lock().expect("probe should be writable") =
+        Some(WorkspaceDeltaProbe::NotSeedable);
     let (manager, _sender) = fixture(executor.clone());
     let options = IndexOptions {
         root: Some(root),
@@ -157,7 +159,7 @@ async fn resident_refresh_rechecks_persisted_status_before_reusing_clean_proof()
     let workspace = tempdir().expect("workspace");
     let root = workspace.path().canonicalize().expect("root");
     let executor = Arc::new(RecordingExecutor::default());
-    *executor.probe.lock().expect("probe should be writable") = Some(true);
+    *executor.probe.lock().expect("probe should be writable") = Some(WorkspaceDeltaProbe::Ready);
     let (manager, _sender) = fixture(executor.clone());
     let options = IndexOptions {
         root: Some(root),
@@ -170,7 +172,8 @@ async fn resident_refresh_rechecks_persisted_status_before_reusing_clean_proof()
             .await
             .expect("initial clean proof")
     );
-    *executor.probe.lock().expect("probe should be writable") = Some(false);
+    *executor.probe.lock().expect("probe should be writable") =
+        Some(WorkspaceDeltaProbe::NotSeedable);
     assert!(
         manager
             .refresh_index(options, true)
@@ -1470,7 +1473,8 @@ async fn strict_refresh_rescans_when_the_watcher_missed_the_change() {
     // The persisted status goes stale with an empty dirty set: a change the
     // watcher never observed. The trust boundary must hold — a full rescan,
     // never a narrow job or a clean serve.
-    *executor.probe.lock().expect("probe should be writable") = Some(false);
+    *executor.probe.lock().expect("probe should be writable") =
+        Some(WorkspaceDeltaProbe::NotSeedable);
     assert!(
         manager
             .refresh_index(options.clone(), true)

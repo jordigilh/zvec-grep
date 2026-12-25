@@ -284,12 +284,21 @@ pub(crate) async fn index_workspace_observing(
     Ok(result)
 }
 
-pub(crate) async fn get_workspace_index_status(
+/// The manifest comparison behind a status scan (issue #171): the counts
+/// `info` reports, plus the workspace-relative delta paths. The paths carry
+/// the same semantics as watcher-observed changes, so a caller may seed them
+/// into a scoped index job instead of re-baselining the whole tree.
+pub(crate) struct WorkspaceDelta {
+    pub(crate) stats: IndexStats,
+    pub(crate) changes: Vec<WorkspaceChange>,
+}
+
+pub(crate) async fn workspace_index_delta(
     workspace_index: &Workspace,
     storage: &dyn IndexStorage,
     scanner: &dyn WorkspaceScannerPort,
     signal: Option<CancellationToken>,
-) -> Result<IndexStats, EngineError> {
+) -> Result<WorkspaceDelta, EngineError> {
     let stored_files = storage.list_files()?;
     let control = task_control(signal);
     let snapshot = scanner
@@ -316,7 +325,7 @@ pub(crate) async fn get_workspace_index_status(
         .filter(|file| file.index_status.is_indexed())
         .collect::<Vec<_>>();
 
-    Ok(IndexStats {
+    let stats = IndexStats {
         files_scanned: diff.files_scanned,
         files_stored: stored_files.len(),
         files_indexed: indexed_files.len(),
@@ -348,7 +357,34 @@ pub(crate) async fn get_workspace_index_status(
         files_modified: diff.modified,
         files_deleted: diff.deleted.len(),
         files_unchanged: diff.unchanged,
-    })
+    };
+    // The delta paths mirror what a full index pass would repair: every
+    // candidate (added, modified, pending) becomes an upsert, every stored
+    // record missing from the scan becomes a delete.
+    let mut changes = diff
+        .candidates
+        .iter()
+        .map(|candidate| {
+            WorkspaceChange::Upsert(candidate.scanned.relative_path.to_path_buf())
+        })
+        .collect::<Vec<_>>();
+    changes.extend(
+        diff.deleted
+            .iter()
+            .map(|file| WorkspaceChange::Delete(file.relative_path.to_path_buf())),
+    );
+    Ok(WorkspaceDelta { stats, changes })
+}
+
+pub(crate) async fn get_workspace_index_status(
+    workspace_index: &Workspace,
+    storage: &dyn IndexStorage,
+    scanner: &dyn WorkspaceScannerPort,
+    signal: Option<CancellationToken>,
+) -> Result<IndexStats, EngineError> {
+    Ok(workspace_index_delta(workspace_index, storage, scanner, signal)
+        .await?
+        .stats)
 }
 
 #[derive(Clone, Copy)]
@@ -653,7 +689,11 @@ async fn resolve_status_modifications(
     diff: &mut DiffPlan,
 ) -> Result<(), EngineError> {
     let mut same_content = 0;
-    for candidate in &diff.candidates {
+    // Same-content candidates must leave the delta path list, not just the
+    // counts (issue #171): an mtime-only touch would otherwise seed a
+    // pointless upsert. Non-modified candidates keep their slot.
+    let mut keep = vec![true; diff.candidates.len()];
+    for (index, candidate) in diff.candidates.iter().enumerate() {
         if candidate.kind != CandidateKind::Modified || candidate.scanned.detection_error.is_some()
         {
             continue;
@@ -665,10 +705,18 @@ async fn resolve_status_modifications(
                 && existing.snapshot.content_hash.as_deref() == Some(hash.as_str())
         }) {
             same_content += 1;
+            keep[index] = false;
         }
     }
     diff.modified = diff.modified.saturating_sub(same_content);
     diff.unchanged += same_content;
+    let mut kept = Vec::with_capacity(diff.candidates.len());
+    for (candidate, keep_candidate) in diff.candidates.drain(..).zip(keep) {
+        if keep_candidate {
+            kept.push(candidate);
+        }
+    }
+    diff.candidates = kept;
     Ok(())
 }
 
