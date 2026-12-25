@@ -1488,6 +1488,274 @@ async fn strict_refresh_rescans_when_the_watcher_missed_the_change() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
+/// A restart-shaped runtime (issue #171): a fresh manager over a workspace
+/// this daemon never indexed — the dirty set starts empty and the watcher
+/// activates only through the request under test.
+async fn cold_root(
+    executor: Arc<dyn IndexExecutor>,
+) -> (
+    WorkspaceRuntimeManager,
+    mpsc::Sender<WorkspaceChangeBatch>,
+    std::path::PathBuf,
+    IndexOptions,
+    tempfile::TempDir,
+) {
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let (manager, sender) = fixture(executor);
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    (manager, sender, root, options, workspace)
+}
+
+fn stage_probe(executor: &RecordingExecutor, probe: WorkspaceDeltaProbe) {
+    *executor.probe.lock().expect("probe should be writable") = Some(probe);
+}
+
+/// The issue #171 defect cell: after a restart with a valid manifest and one
+/// changed file, the first strict refresh must submit the manifest delta,
+/// never a whole-tree re-baseline.
+#[tokio::test]
+async fn cold_seed_changed_files_submit_the_manifest_delta_not_a_rescan() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/edited.rs".into())]),
+    );
+    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone()).await;
+    assert!(
+        manager
+            .refresh_index(options.clone(), true)
+            .await
+            .expect("cold refresh")
+    );
+    let calls = executor.calls.lock().expect("calls");
+    assert_eq!(calls.len(), 1, "one job serves the cold refresh");
+    assert_eq!(
+        calls[0].changes,
+        [IndexChange::Upsert("gap/edited.rs".into())],
+        "the seeded manifest delta replaces the O(repo) re-baseline"
+    );
+    drop(calls);
+    assert!(
+        manager
+            .runtime(root.clone(), &options)
+            .expect("runtime")
+            .is_reconciled(),
+        "the seeded narrow job reconciles the cold root"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// A cold root whose manifest matches disk probes Ready: the refresh
+/// reconciles without queueing any job (no fabricated work).
+#[tokio::test]
+async fn cold_seed_unchanged_files_submit_no_job() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(&executor, WorkspaceDeltaProbe::Ready);
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone()).await;
+    let scheduled = manager
+        .refresh_index(options.clone(), true)
+        .await
+        .expect("clean cold refresh");
+    assert!(!scheduled, "a matching manifest schedules no job");
+    assert!(
+        executor.calls.lock().expect("calls").is_empty(),
+        "a matching manifest queues no job"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// A missing or unbuilt manifest is not seedable: the first-index path keeps
+/// today's full-scan semantics.
+#[tokio::test]
+async fn cold_seed_missing_manifest_falls_back_to_full_scan() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(&executor, WorkspaceDeltaProbe::NotSeedable);
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone()).await;
+    assert!(
+        manager
+            .refresh_index(options.clone(), true)
+            .await
+            .expect("first-index refresh")
+    );
+    assert_eq!(
+        executor.calls.lock().expect("calls")[0].changes,
+        [IndexChange::Rescan],
+        "an unseedable manifest keeps the full-scan fallback"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// A delta past the dirty-set cap cannot be represented as paths: the set
+/// overflows and the next submit degrades to a full scan.
+#[tokio::test]
+async fn cold_seed_delta_overflows_to_a_full_scan() {
+    let executor = Arc::new(RecordingExecutor::default());
+    let storm: Vec<IndexChange> = (0..=1025)
+        .map(|index| IndexChange::Upsert(format!("gap/file-{index}.rs").into()))
+        .collect();
+    stage_probe(&executor, WorkspaceDeltaProbe::Stale(storm));
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone()).await;
+    assert!(
+        manager
+            .refresh_index(options.clone(), true)
+            .await
+            .expect("overflow refresh")
+    );
+    assert_eq!(
+        executor.calls.lock().expect("calls")[0].changes,
+        [IndexChange::Rescan],
+        "an unrepresentable delta degrades to a full scan"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// The gateway's dominant cold-start shape: an implicit manual index on a
+/// restart-shaped runtime must seed the delta and pay O(edits), not O(repo).
+#[tokio::test]
+async fn cold_seed_implicit_manual_index_seeds_and_stays_narrow() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone()).await;
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("implicit cold index");
+    assert_eq!(
+        executor.calls.lock().expect("calls")[0].changes,
+        [IndexChange::Upsert("gap/a.rs".into())],
+        "the implicit cold start seeds the manifest delta"
+    );
+    assert!(
+        manager
+            .runtime(root.clone(), &options)
+            .expect("runtime")
+            .watcher_active(),
+        "the seed activates the watcher before the narrow drain"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// A watcher that cannot start must not fail the implicit cold index: the
+/// seed is skipped and today's full-scan submit runs unchanged.
+#[tokio::test]
+async fn cold_seed_implicit_seed_degrades_when_the_watcher_cannot_start() {
+    struct FailingWatcherFactory;
+    #[async_trait]
+    impl WorkspaceWatcherFactoryPort for FailingWatcherFactory {
+        async fn watch(
+            &self,
+            _request: &WatchRequest,
+            _control: &TaskControl,
+        ) -> Result<Arc<dyn WorkspaceWatchSessionPort>, HostError> {
+            Err(HostError::storage_failure(
+                "watcher-fixture",
+                "the fixture refuses to watch".to_owned(),
+            ))
+        }
+    }
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let manager = WorkspaceRuntimeManager::new(
+        executor.clone(),
+        Arc::new(FailingWatcherFactory),
+        SchedulerConfig::default(),
+    );
+    let options = IndexOptions {
+        root: Some(root.clone()),
+        ..IndexOptions::default()
+    };
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("implicit index despite the failing watcher");
+    assert!(
+        executor.calls.lock().expect("calls")[0]
+            .changes
+            .is_empty(),
+        "the failed seed degrades to today's full-scan scope"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// Watcher receipts racing the seed union into one narrow job: the seed
+/// never loses or duplicates an observed change.
+#[tokio::test]
+async fn cold_seed_watcher_event_racing_the_seed_unions_into_one_job() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone()).await;
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    runtime.record_watcher_batch(&[IndexChange::Upsert("watch/b.rs".into())]);
+    assert!(
+        manager
+            .refresh_index(options.clone(), true)
+            .await
+            .expect("raced refresh")
+    );
+    let changes = executor.calls.lock().expect("calls")[0].changes.clone();
+    assert_eq!(
+        changes.len(),
+        2,
+        "the seeded delta and the watcher receipts drain into one narrow job: {changes:?}"
+    );
+    assert!(
+        changes.contains(&IndexChange::Upsert("gap/a.rs".into()))
+            && changes.contains(&IndexChange::Upsert("watch/b.rs".into())),
+        "both the seeded delta and the watcher receipt reach the job: {changes:?}"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// A template-mismatched strict refresh must terminate: the seed runs once,
+/// the narrow gate stays closed, and the loop submits the full job instead
+/// of spinning on the probe.
+#[tokio::test]
+async fn cold_seed_template_mismatched_strict_refresh_terminates() {
+    use zg_engine::api::index::options::EmbeddingModelSpec;
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone()).await;
+    let mut foreign = options.clone();
+    foreign.embedding = Some(EmbeddingModelSpec {
+        reference: "local/other-model".into(),
+        revision: None,
+        cache_dir: None,
+        endpoint: None,
+        device: zg_engine::api::index::options::Device::Cpu,
+    });
+    assert!(
+        manager
+            .refresh_index(foreign, true)
+            .await
+            .expect("mismatched refresh"),
+        "the loop terminates with a submitted job"
+    );
+    assert_eq!(
+        executor.calls.lock().expect("calls")[0].changes,
+        [IndexChange::Rescan],
+        "a foreign template keeps the full-scan path"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
 #[tokio::test]
 async fn dirty_set_overflow_degrades_to_a_full_scan_until_one_completes() {
     let executor = Arc::new(RecordingExecutor::default());
