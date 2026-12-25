@@ -359,67 +359,10 @@ impl WorkspaceRuntimeManager {
         let implicit = is_implicit_index(&options);
         let template_matches =
             *lock(&runtime.index_template) == template && !carries_embedding_override(&options);
-        // Cold-start seed (issue #171): a fresh runtime's empty dirty set
-        // would turn the gateway's dominant implicit request into an O(repo)
-        // re-baseline; the manifest delta seeds the set so the request pays
-        // O(edits) through the same #169 drain below. Best effort by
-        // contract: every failure (probe, watcher, barrier) degrades to
-        // today's full-scan submit, and a watcher is only started once the
-        // first probe proves the root seedable — a failed first index must
-        // not leave a watcher behind. The second probe, after activation,
-        // keeps the delta exact: a change landing between the first scan
-        // and watcher activation is captured by the second, never lost.
-        if implicit
-            && template_matches
-            && runtime.needs_reconciliation_probe()
-            && runtime.peek_dirty().changes.is_empty()
-        {
-            let seedable = match self
-                .inner
-                .executor
-                .probe_freshness(&canonical_root, options.signal.clone())
-                .await
-            {
-                Ok(Some(WorkspaceDeltaProbe::Stale(changes))) => !changes.is_empty(),
-                Ok(_) => false,
-                Err(error) => {
-                    warn!(
-                        %error,
-                        root = %runtime.canonical_root.display(),
-                        "cold-start seed probe failed; falling back to a full scan"
-                    );
-                    false
-                }
-            };
-            if seedable
-                && self.ensure_watching(Arc::clone(&runtime)).await.is_ok()
-                && self.flush_watcher(&runtime).await.is_ok()
-            {
-                match self
-                    .inner
-                    .executor
-                    .probe_freshness(&canonical_root, options.signal.clone())
-                    .await
-                {
-                    Ok(Some(WorkspaceDeltaProbe::Stale(changes))) if !changes.is_empty() => {
-                        if runtime.seed_manifest_delta(&changes) {
-                            debug!(
-                                root = %runtime.canonical_root.display(),
-                                changes = changes.len(),
-                                "implicit index seeded the cold-start manifest delta"
-                            );
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        warn!(
-                            %error,
-                            root = %runtime.canonical_root.display(),
-                            "cold-start seed re-probe failed; falling back to a full scan"
-                        );
-                    }
-                }
-            }
+        // Cold-start seed (issue #171); see `seed_cold_start_delta`.
+        if implicit && template_matches {
+            self.seed_cold_start_delta(&runtime, &canonical_root, options.signal.clone())
+                .await;
         }
         let captured = (implicit && template_matches)
             .then(|| runtime.plan_implicit_drain(&mut options))
@@ -542,6 +485,74 @@ impl WorkspaceRuntimeManager {
                 .await;
         }
         Ok(submission(completed, submitted.reused))
+    }
+
+    /// Cold-start seed for an implicit index request (issue #171): a fresh
+    /// runtime's empty dirty set would turn the gateway's dominant implicit
+    /// request into an O(repo) re-baseline; the manifest delta seeds the set
+    /// so the request pays O(edits) through the #169 drain. Best effort by
+    /// contract: every failure (probe, watcher, barrier) degrades to today's
+    /// full-scan submit. A watcher is only started once the first probe
+    /// proves the root seedable — a failed first index must not leave a
+    /// watcher behind — and the second probe, after activation, keeps the
+    /// delta exact: a change landing between the first scan and watcher
+    /// activation is captured by the second, never lost.
+    async fn seed_cold_start_delta(
+        &self,
+        runtime: &Arc<WorkspaceRuntime>,
+        canonical_root: &Path,
+        signal: Option<CancellationToken>,
+    ) {
+        if !runtime.needs_reconciliation_probe() || !runtime.peek_dirty().changes.is_empty() {
+            return;
+        }
+        let seedable = match self
+            .inner
+            .executor
+            .probe_freshness(canonical_root, signal.clone())
+            .await
+        {
+            Ok(Some(WorkspaceDeltaProbe::Stale(changes))) => !changes.is_empty(),
+            Ok(_) => false,
+            Err(error) => {
+                warn!(
+                    %error,
+                    root = %runtime.canonical_root.display(),
+                    "cold-start seed probe failed; falling back to a full scan"
+                );
+                false
+            }
+        };
+        if !seedable
+            || self.ensure_watching(Arc::clone(runtime)).await.is_err()
+            || self.flush_watcher(runtime).await.is_err()
+        {
+            return;
+        }
+        match self
+            .inner
+            .executor
+            .probe_freshness(canonical_root, signal)
+            .await
+        {
+            Ok(Some(WorkspaceDeltaProbe::Stale(changes))) if !changes.is_empty() => {
+                if runtime.seed_manifest_delta(&changes) {
+                    debug!(
+                        root = %runtime.canonical_root.display(),
+                        changes = changes.len(),
+                        "implicit index seeded the cold-start manifest delta"
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                warn!(
+                    %error,
+                    root = %runtime.canonical_root.display(),
+                    "cold-start seed re-probe failed; falling back to a full scan"
+                );
+            }
+        }
     }
 
     /// Returns whether refresh work was scheduled or is already in flight.
