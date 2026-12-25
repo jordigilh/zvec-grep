@@ -364,9 +364,7 @@ pub(crate) async fn workspace_index_delta(
     let mut changes = diff
         .candidates
         .iter()
-        .map(|candidate| {
-            WorkspaceChange::Upsert(candidate.scanned.relative_path.to_path_buf())
-        })
+        .map(|candidate| WorkspaceChange::Upsert(candidate.scanned.relative_path.to_path_buf()))
         .collect::<Vec<_>>();
     changes.extend(
         diff.deleted
@@ -382,9 +380,11 @@ pub(crate) async fn get_workspace_index_status(
     scanner: &dyn WorkspaceScannerPort,
     signal: Option<CancellationToken>,
 ) -> Result<IndexStats, EngineError> {
-    Ok(workspace_index_delta(workspace_index, storage, scanner, signal)
-        .await?
-        .stats)
+    Ok(
+        workspace_index_delta(workspace_index, storage, scanner, signal)
+            .await?
+            .stats,
+    )
 }
 
 #[derive(Clone, Copy)]

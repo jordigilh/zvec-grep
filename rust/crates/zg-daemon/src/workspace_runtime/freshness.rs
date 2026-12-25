@@ -314,6 +314,33 @@ impl WorkspaceRuntime {
         lock(&self.freshness).probe_required
     }
 
+    /// Seeds a cold-start manifest delta into the dirty set (issue #171).
+    /// The entries take exactly the path watcher batches do — same lock,
+    /// same revision bump, same cap/overflow degradation — and the
+    /// whole-tree probe that produced them counts as the last full scan
+    /// (`complete_reconciliation_probe`'s precedent), with one difference:
+    /// the seeded entries stay pending, because they ARE the debt. Lock
+    /// order mirrors that precedent: dirty lock, released; freshness lock,
+    /// released; dirty lock again — never nested.
+    pub(super) fn seed_manifest_delta(&self, changes: &[IndexChange]) -> bool {
+        if changes.is_empty() {
+            return false;
+        }
+        self.record_watcher_batch(changes);
+        {
+            let mut state = lock(&self.freshness);
+            state.probe_required = false;
+            state.reconciled_epoch = state.required_epoch;
+        }
+        {
+            let mut dirty = lock(&self.dirty_changes);
+            dirty.last_full_scan = Some(std::time::Instant::now());
+            dirty.narrow_jobs_since_full = 0;
+        }
+        self.invalidate_status();
+        true
+    }
+
     /// Whether a watcher session is currently active for this root.
     #[cfg(test)]
     pub(super) fn watcher_active(&self) -> bool {

@@ -359,6 +359,68 @@ impl WorkspaceRuntimeManager {
         let implicit = is_implicit_index(&options);
         let template_matches =
             *lock(&runtime.index_template) == template && !carries_embedding_override(&options);
+        // Cold-start seed (issue #171): a fresh runtime's empty dirty set
+        // would turn the gateway's dominant implicit request into an O(repo)
+        // re-baseline; the manifest delta seeds the set so the request pays
+        // O(edits) through the same #169 drain below. Best effort by
+        // contract: every failure (probe, watcher, barrier) degrades to
+        // today's full-scan submit, and a watcher is only started once the
+        // first probe proves the root seedable — a failed first index must
+        // not leave a watcher behind. The second probe, after activation,
+        // keeps the delta exact: a change landing between the first scan
+        // and watcher activation is captured by the second, never lost.
+        if implicit
+            && template_matches
+            && runtime.needs_reconciliation_probe()
+            && runtime.peek_dirty().changes.is_empty()
+        {
+            let seedable = match self
+                .inner
+                .executor
+                .probe_freshness(&canonical_root, options.signal.clone())
+                .await
+            {
+                Ok(Some(WorkspaceDeltaProbe::Stale(changes))) => !changes.is_empty(),
+                Ok(_) => false,
+                Err(error) => {
+                    warn!(
+                        %error,
+                        root = %runtime.canonical_root.display(),
+                        "cold-start seed probe failed; falling back to a full scan"
+                    );
+                    false
+                }
+            };
+            if seedable
+                && self.ensure_watching(Arc::clone(&runtime)).await.is_ok()
+                && self.flush_watcher(&runtime).await.is_ok()
+            {
+                match self
+                    .inner
+                    .executor
+                    .probe_freshness(&canonical_root, options.signal.clone())
+                    .await
+                {
+                    Ok(Some(WorkspaceDeltaProbe::Stale(changes))) if !changes.is_empty() => {
+                        if runtime.seed_manifest_delta(&changes) {
+                            debug!(
+                                root = %runtime.canonical_root.display(),
+                                changes = changes.len(),
+                                "implicit index seeded the cold-start manifest delta"
+                            );
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        warn!(
+                            %error,
+                            root = %runtime.canonical_root.display(),
+                            "cold-start seed re-probe failed; falling back to a full scan"
+                        );
+                    }
+                }
+            }
+        }
         let captured = (implicit && template_matches)
             .then(|| runtime.plan_implicit_drain(&mut options))
             .flatten();
@@ -660,11 +722,58 @@ impl WorkspaceRuntimeManager {
                 }
             }
             if !narrow {
-                let proven = self
-                    .prove_clean_reconciliation(&root, &runtime, options.signal.clone())
-                    .await?;
-                if proven.is_some_and(|proven| proven) {
-                    return Ok(scheduled);
+                // Cold-start seed (issue #171): with repair debt outstanding,
+                // one probe either reconciles the root (Ready) or seeds the
+                // manifest delta into the dirty set so the loop re-enters the
+                // narrow gate instead of re-baselining the whole tree. The
+                // seed gate (probe debt) guarantees every cycle either
+                // submits a job or returns — a spent gate keeps today's
+                // probe-then-Rescan flow.
+                if runtime.needs_reconciliation_probe() {
+                    match self
+                        .inner
+                        .executor
+                        .probe_freshness(&root, options.signal.clone())
+                        .await?
+                    {
+                        Some(WorkspaceDeltaProbe::Stale(changes))
+                            if !changes.is_empty() && runtime.seed_manifest_delta(&changes) =>
+                        {
+                            debug!(
+                                root = %runtime.canonical_root.display(),
+                                changes = changes.len(),
+                                "strict refresh seeded the cold-start manifest delta"
+                            );
+                            continue;
+                        }
+                        Some(WorkspaceDeltaProbe::Ready) => {
+                            // Today's clean-probe flow, without a second
+                            // scan: the status scan and the watcher barrier
+                            // form one proof.
+                            self.flush_watcher(&runtime).await?;
+                            let observed_revision = runtime.dirty_revision.load(Ordering::Acquire);
+                            if runtime.complete_reconciliation_probe(observed_revision)
+                                && runtime.is_reconciled()
+                            {
+                                return Ok(scheduled);
+                            }
+                        }
+                        Some(WorkspaceDeltaProbe::Stale(_) | WorkspaceDeltaProbe::NotSeedable) => {
+                            // A resident watcher can miss an external
+                            // notification; never let the in-memory revision
+                            // proof turn a persisted stale status into a
+                            // false clean result.
+                            runtime.require_reconciliation();
+                        }
+                        None => {}
+                    }
+                } else {
+                    let proven = self
+                        .prove_clean_reconciliation(&root, &runtime, options.signal.clone())
+                        .await?;
+                    if proven.is_some_and(|proven| proven) {
+                        return Ok(scheduled);
+                    }
                 }
                 // A watcher event raced the read-only probe. Reconcile the
                 // captured disk state once instead of retrying the probe in a

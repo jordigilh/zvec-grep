@@ -13,8 +13,8 @@ use crate::{
     EngineError,
     api::{
         index::{
-            IndexOptions, IndexResult, options::EmbeddingModelSpec,
-            options::WorkspaceDeltaProbe, result::SeedRelation, result::SeedReport,
+            IndexOptions, IndexResult, options::EmbeddingModelSpec, options::WorkspaceDeltaProbe,
+            result::SeedRelation, result::SeedReport,
         },
         info::{
             InfoOptions, InfoResult,
@@ -4271,12 +4271,10 @@ mod tests {
         let directory = tempdir().expect("workspace");
         let root = std::fs::canonicalize(directory.path()).expect("root");
         let service = WorkspaceIndexService::with_test_registry();
-        assert!(
-            matches!(
-                service.probe_workspace_delta(Some(&root), None).await,
-                Ok(WorkspaceDeltaProbe::NotSeedable)
-            )
-        );
+        assert!(matches!(
+            service.probe_workspace_delta(Some(&root), None).await,
+            Ok(WorkspaceDeltaProbe::NotSeedable)
+        ));
     }
 
     #[tokio::test]

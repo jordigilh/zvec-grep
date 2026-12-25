@@ -1491,7 +1491,7 @@ async fn strict_refresh_rescans_when_the_watcher_missed_the_change() {
 /// A restart-shaped runtime (issue #171): a fresh manager over a workspace
 /// this daemon never indexed — the dirty set starts empty and the watcher
 /// activates only through the request under test.
-async fn cold_root(
+fn cold_root(
     executor: Arc<dyn IndexExecutor>,
 ) -> (
     WorkspaceRuntimeManager,
@@ -1524,21 +1524,22 @@ async fn cold_seed_changed_files_submit_the_manifest_delta_not_a_rescan() {
         &executor,
         WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/edited.rs".into())]),
     );
-    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone()).await;
+    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
     assert!(
         manager
             .refresh_index(options.clone(), true)
             .await
             .expect("cold refresh")
     );
-    let calls = executor.calls.lock().expect("calls");
-    assert_eq!(calls.len(), 1, "one job serves the cold refresh");
-    assert_eq!(
-        calls[0].changes,
-        [IndexChange::Upsert("gap/edited.rs".into())],
-        "the seeded manifest delta replaces the O(repo) re-baseline"
-    );
-    drop(calls);
+    {
+        let calls = executor.calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1, "one job serves the cold refresh");
+        assert_eq!(
+            calls[0].changes,
+            [IndexChange::Upsert("gap/edited.rs".into())],
+            "the seeded manifest delta replaces the O(repo) re-baseline"
+        );
+    }
     assert!(
         manager
             .runtime(root.clone(), &options)
@@ -1548,14 +1549,13 @@ async fn cold_seed_changed_files_submit_the_manifest_delta_not_a_rescan() {
     );
     manager.shutdown_all().await.expect("shutdown");
 }
-
 /// A cold root whose manifest matches disk probes Ready: the refresh
 /// reconciles without queueing any job (no fabricated work).
 #[tokio::test]
 async fn cold_seed_unchanged_files_submit_no_job() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(&executor, WorkspaceDeltaProbe::Ready);
-    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone()).await;
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
     let scheduled = manager
         .refresh_index(options.clone(), true)
         .await
@@ -1574,7 +1574,7 @@ async fn cold_seed_unchanged_files_submit_no_job() {
 async fn cold_seed_missing_manifest_falls_back_to_full_scan() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(&executor, WorkspaceDeltaProbe::NotSeedable);
-    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone()).await;
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
     assert!(
         manager
             .refresh_index(options.clone(), true)
@@ -1598,7 +1598,7 @@ async fn cold_seed_delta_overflows_to_a_full_scan() {
         .map(|index| IndexChange::Upsert(format!("gap/file-{index}.rs").into()))
         .collect();
     stage_probe(&executor, WorkspaceDeltaProbe::Stale(storm));
-    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone()).await;
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
     assert!(
         manager
             .refresh_index(options.clone(), true)
@@ -1622,7 +1622,7 @@ async fn cold_seed_implicit_manual_index_seeds_and_stays_narrow() {
         &executor,
         WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
-    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone()).await;
+    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
     manager
         .submit_index(options.clone(), true)
         .await
@@ -1681,9 +1681,7 @@ async fn cold_seed_implicit_seed_degrades_when_the_watcher_cannot_start() {
         .await
         .expect("implicit index despite the failing watcher");
     assert!(
-        executor.calls.lock().expect("calls")[0]
-            .changes
-            .is_empty(),
+        executor.calls.lock().expect("calls")[0].changes.is_empty(),
         "the failed seed degrades to today's full-scan scope"
     );
     manager.shutdown_all().await.expect("shutdown");
@@ -1698,7 +1696,7 @@ async fn cold_seed_watcher_event_racing_the_seed_unions_into_one_job() {
         &executor,
         WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
-    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone()).await;
+    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
     let runtime = manager.runtime(root.clone(), &options).expect("runtime");
     runtime.record_watcher_batch(&[IndexChange::Upsert("watch/b.rs".into())]);
     assert!(
@@ -1732,7 +1730,7 @@ async fn cold_seed_template_mismatched_strict_refresh_terminates() {
         &executor,
         WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
-    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone()).await;
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
     let mut foreign = options.clone();
     foreign.embedding = Some(EmbeddingModelSpec {
         reference: "local/other-model".into(),

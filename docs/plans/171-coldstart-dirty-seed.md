@@ -124,18 +124,25 @@ Hook sites (both are would-be-full REPAIR submits — the exact surfaces
   The post-wait site (line 608) keeps today's bool `prove_clean_reconciliation`
   semantics (`Stale`/`NotSeedable` ⇒ not-ready); it never seeds — the `!narrow`
   branch converges there in one extra pass at worst.
-- **Implicit `submit_index`** (workspace_runtime.rs:357-362), R1-3: when
-  `implicit && template_matches` and the set is empty and
-  `needs_reconciliation_probe()`: best-effort seed — `ensure_watching`, then
-  `flush_watcher`, then the probe. **Every failure degrades to today's
-  full-scan submit** (warn + fall through): watcher-unsupported roots keep
-  today's latency and success semantics; only the seed is skipped. R1-1
-  trade-off, accepted: the inline read-only scan replaces a queued O(repo)
-  job and runs at most once per debt epoch per runtime; the caller's signal
-  bounds it for wait=true callers. R2-F1 residual, accepted and documented:
-  a wait=false implicit cold-start pays one inline scan per restart per root
-  (today it returns in O(1) with a queued O(repo) job) — bounded, and the
-  queue-drain win dominates on multi-runtime hosts.
+- **Implicit `submit_index`** (workspace_runtime.rs:357-362), R1-3, revised
+  during implementation: when `implicit && template_matches` and the set is
+  empty and `needs_reconciliation_probe()`, probe FIRST — the watcher is
+  only started once the probe proves the root seedable, because
+  `failed_index_keeps_the_runtime_visible_without_starting_a_watcher` pins
+  that a failed first index must not leave a watcher behind. On a seedable
+  probe: `ensure_watching` + `flush_watcher`, then a SECOND probe — the
+  seeded delta must reflect disk state after the watcher covers the tree, so
+  a change landing between the first scan and activation is captured by the
+  second, never lost. **Every failure degrades to today's full-scan submit**
+  (warn + fall through). R1-1 trade-off, accepted: the inline read-only
+  scans (two on the seed path, once per debt epoch per runtime) replace a
+  queued O(repo) job; the caller's signal bounds them for wait=true callers.
+  R2-F1 residual, accepted and documented: a wait=false implicit cold-start
+  pays the scans inline per restart per root — bounded, and the queue-drain
+  win dominates on multi-runtime hosts.
+  The strict path keeps its single probe: `refresh_index` already activates
+  the watcher at loop top, before the branch's probe, so the scan is
+  already post-barrier there.
 - R2-F5: the port reshape touches exactly one overriding fake
   (`RecordingExecutor`, probe field `Mutex<Option<bool>>` → the new probe
   type) and five post-construction mutation sites in
