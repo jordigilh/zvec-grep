@@ -34,6 +34,10 @@ const FULL_SCAN_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(15
 /// so per-job cost is O(edits), with the periodic full-scan debt tracked here.
 pub(super) struct DirtySet {
     entries: Vec<IndexChange>,
+    /// Membership index for `entries` (issue #171): O(1) duplicate checks
+    /// instead of a linear scan per change. Kept in lockstep with `entries`
+    /// by the encapsulated mutation methods below — never mutated directly.
+    seen: std::collections::HashSet<IndexChange>,
     /// The set cannot represent the pending delta (cap exceeded or a Rescan
     /// change observed); the next submit is a full scan.
     overflow: bool,
@@ -56,6 +60,7 @@ impl Default for DirtySet {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            seen: std::collections::HashSet::new(),
             overflow: false,
             overflow_revision: 0,
             narrow_jobs_since_full: 0,
@@ -63,6 +68,52 @@ impl Default for DirtySet {
             full_scan_job_interval: FULL_SCAN_JOB_INTERVAL,
             full_scan_max_age: FULL_SCAN_MAX_AGE,
         }
+    }
+}
+
+impl DirtySet {
+    /// Appends one change, skipping duplicates (issue #171). Returns true
+    /// when the append overflowed the cap (entries cleared, overflow armed;
+    /// the caller owns `overflow_revision`).
+    fn append_entry(&mut self, change: &IndexChange) -> bool {
+        if self.seen.insert(change.clone()) {
+            self.entries.push(change.clone());
+        }
+        if self.entries.len() > DIRTY_SET_CAP {
+            self.overflow = true;
+            self.clear_entries();
+            return true;
+        }
+        false
+    }
+
+    /// Clears the entries and their membership index together — the ONLY
+    /// clear path, so the Vec and the set can never desync (issue #171).
+    fn clear_entries(&mut self) {
+        self.entries.clear();
+        self.seen.clear();
+    }
+
+    /// Takes the entries and clears the membership index together — the
+    /// ONLY drain path, so a restore racing new receipts dedups correctly
+    /// (issue #171).
+    fn take_entries(&mut self) -> Vec<IndexChange> {
+        self.seen.clear();
+        std::mem::take(&mut self.entries)
+    }
+
+    /// Restores drained entries, skipping duplicates against current
+    /// receipts (issue #171). Returns true when the restore overflowed the
+    /// cap.
+    fn restore_entries(&mut self, entries: Vec<IndexChange>) -> bool {
+        let mut overflowed = false;
+        for change in entries {
+            if self.append_entry(&change) {
+                overflowed = true;
+                break;
+            }
+        }
+        overflowed
     }
 }
 
@@ -140,6 +191,10 @@ pub(super) struct Freshness {
     required_epoch: u64,
     reconciled_epoch: u64,
     probe_required: bool,
+    /// The dirty revision of the last recorded seed (issue #171): a Watch
+    /// job submitted before this revision cannot cover the seeded delta, so
+    /// the strict join must not treat it as a captured generation.
+    last_seed_revision: u64,
     jobs: HashMap<Uuid, Proof>,
 }
 
@@ -163,6 +218,7 @@ impl Default for Freshness {
             required_epoch: 1,
             reconciled_epoch: 0,
             probe_required: true,
+            last_seed_revision: 0,
             jobs: HashMap::new(),
         }
     }
@@ -174,6 +230,14 @@ impl WorkspaceRuntime {
         state.required_epoch += 1;
         state.probe_required = true;
         self.invalidate_status();
+    }
+
+    /// Appends one change under a pre-acquired dirty-set lock, skipping
+    /// duplicates (issue #171). Returns true when the append overflowed the
+    /// cap (entries cleared, overflow armed; the caller owns
+    /// `overflow_revision`).
+    fn append_entry_locked(set: &mut DirtySet, change: &IndexChange) -> bool {
+        set.append_entry(change)
     }
 
     /// Records a watcher batch's changes at the exact instant the dirty
@@ -191,7 +255,7 @@ impl WorkspaceRuntime {
                 // full scan even after that job completes.
                 set.overflow = true;
                 set.overflow_revision = set.overflow_revision.max(revision);
-                set.entries.clear();
+                set.clear_entries();
                 continue;
             }
             if set.overflow {
@@ -204,11 +268,8 @@ impl WorkspaceRuntime {
                 set.overflow_revision = set.overflow_revision.max(revision);
                 continue;
             }
-            set.entries.push(change.clone());
-            if set.entries.len() > DIRTY_SET_CAP {
-                set.overflow = true;
+            if Self::append_entry_locked(&mut set, change) {
                 set.overflow_revision = revision;
-                set.entries.clear();
             }
         }
         revision
@@ -243,7 +304,7 @@ impl WorkspaceRuntime {
             (
                 self.dirty_revision.load(Ordering::Acquire),
                 if take {
-                    std::mem::take(&mut set.entries)
+                    set.take_entries()
                 } else {
                     set.entries.clone()
                 },
@@ -314,6 +375,83 @@ impl WorkspaceRuntime {
         lock(&self.freshness).probe_required
     }
 
+    /// The seed gate and the epoch it covers, read atomically under one
+    /// freshness-lock take (issue #171): a debt bump landing between the
+    /// gate and the capture must not be absorbed by a seed carrying a
+    /// stale epoch.
+    pub(super) fn freshness_gate(&self) -> (bool, u64) {
+        let state = lock(&self.freshness);
+        (state.probe_required, state.required_epoch)
+    }
+
+    /// Seeds a cold-start manifest delta into the dirty set (issue #171).
+    /// The entries take exactly the path watcher batches do — same lock,
+    /// same revision bump, same cap/overflow discipline — and the
+    /// whole-tree probe that produced them counts as the last full scan
+    /// (`complete_reconciliation_probe`'s precedent), with one difference:
+    /// the seeded entries stay pending, because they ARE the debt. The
+    /// epoch check, the record, and the marks share one freshness hold
+    /// with the dirty lock nested inside (the
+    /// `complete_reconciliation_probe` order): a debt bump landing between
+    /// the probe and this call rejects the seed — nothing recorded, no
+    /// marks — instead of absorbing newer debt. A seed landing in — or
+    /// overflowing — the set skips the marks entirely: an overflowed set
+    /// owes a full scan and must never read debt-free. The seeding flag
+    /// admits one recorder at a time: a concurrent seed of the same cold
+    /// root skips instead of double-counting toward the cap.
+    pub(super) fn seed_manifest_delta(&self, changes: &[IndexChange], expected_epoch: u64) -> bool {
+        if changes.is_empty() {
+            return false;
+        }
+        if self
+            .seeding
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            // A concurrent seed of the same cold root holds the recorder
+            // slot: this caller skips (nothing double-recorded), and the
+            // caller's next peek will see the twin's entries once its
+            // critical section ends (issue #171).
+            return false;
+        }
+        let recorded;
+        {
+            let mut state = lock(&self.freshness);
+            if state.required_epoch != expected_epoch {
+                self.seeding.store(false, Ordering::Release);
+                return false;
+            }
+            // One dirty hold spans the overflow check, the record, and the
+            // marks, so no Rescan batch can raise overflow between them
+            // (issue #171).
+            let mut dirty = lock(&self.dirty_changes);
+            if dirty.overflow {
+                recorded = false;
+            } else {
+                let revision = self.dirty_revision.fetch_add(1, Ordering::AcqRel) + 1;
+                let mut overflowed = false;
+                for change in changes {
+                    if Self::append_entry_locked(&mut dirty, change) {
+                        dirty.overflow_revision = revision;
+                        overflowed = true;
+                        break;
+                    }
+                }
+                recorded = !overflowed;
+                if recorded {
+                    state.probe_required = false;
+                    state.reconciled_epoch = state.required_epoch;
+                    state.last_seed_revision = revision;
+                    dirty.last_full_scan = Some(std::time::Instant::now());
+                    dirty.narrow_jobs_since_full = 0;
+                }
+            }
+        }
+        self.seeding.store(false, Ordering::Release);
+        self.invalidate_status();
+        recorded
+    }
+
     /// Whether a watcher session is currently active for this root.
     #[cfg(test)]
     pub(super) fn watcher_active(&self) -> bool {
@@ -323,19 +461,18 @@ impl WorkspaceRuntime {
     /// Puts drained entries back into the dirty set without advancing the
     /// revision: a submit that errors (queue full, closed) must not lose
     /// the delta it drained (issue #168). Entries already re-recorded by a
-    /// racing receipt keep their own, higher revisions; the cap is enforced
-    /// so a restored set still degrades to a full scan when it can no
-    /// longer represent the delta.
+    /// racing receipt keep their own, higher revisions; duplicates are
+    /// skipped so a restored delta never double-counts toward the cap
+    /// (issue #171); the cap is enforced so a restored set still degrades
+    /// to a full scan when it can no longer represent the delta.
     pub(super) fn restore_dirty(&self, entries: Vec<IndexChange>) {
         let mut set = lock(&self.dirty_changes);
         if set.overflow {
             return;
         }
-        set.entries.extend(entries);
-        if set.entries.len() > DIRTY_SET_CAP {
+        if set.restore_entries(entries) {
             set.overflow = true;
             set.overflow_revision = self.dirty_revision.load(Ordering::Acquire);
-            set.entries.clear();
         }
     }
 
@@ -344,14 +481,32 @@ impl WorkspaceRuntime {
         self.restore_dirty(entries);
     }
 
+    /// Test hold on the seeding flag (issue #171): pins the contention skip —
+    /// a held flag must make the seed degrade to today's full-scan submit.
+    #[cfg(test)]
+    pub(super) fn hold_seeding_for_tests(&self) -> bool {
+        self.seeding.swap(true, Ordering::AcqRel)
+    }
+
     /// Accept a disk freshness probe for the revision observed after the
-    /// watcher barrier. A notification racing the probe invalidates it.
-    pub(super) fn complete_reconciliation_probe(&self, observed_revision: u64) -> bool {
+    /// watcher barrier. A notification racing the probe invalidates it, and
+    /// so does repair debt that landed after the probe's scan began: the
+    /// expected epoch is verified under the same lock that updates the
+    /// reconciliation state, so a concurrent bump can never be cleared by
+    /// this completion (issue #171).
+    pub(super) fn complete_reconciliation_probe(
+        &self,
+        observed_revision: u64,
+        expected_epoch: u64,
+    ) -> bool {
         if self.dirty_revision.load(Ordering::Acquire) != observed_revision {
             return false;
         }
         let mut state = lock(&self.freshness);
         if self.dirty_revision.load(Ordering::Acquire) != observed_revision {
+            return false;
+        }
+        if state.required_epoch != expected_epoch {
             return false;
         }
         state.probe_required = false;
@@ -370,7 +525,7 @@ impl WorkspaceRuntime {
                 dirty.overflow = false;
             }
             if self.dirty_revision.load(Ordering::Acquire) <= observed_revision {
-                dirty.entries.clear();
+                dirty.clear_entries();
             }
         }
         self.invalidate_status();
@@ -392,6 +547,18 @@ impl WorkspaceRuntime {
             .jobs
             .get(&id)
             .is_some_and(|proof| proof.full_epoch.is_some())
+    }
+
+    /// Whether the tracked job's proof covers the last recorded seed
+    /// (issue #171): a Watch job submitted before the seed's revision
+    /// cannot cover the seeded delta, so the strict join must not treat it
+    /// as a captured generation.
+    pub(super) fn job_covers_last_seed(&self, id: Uuid) -> bool {
+        let state = lock(&self.freshness);
+        state
+            .jobs
+            .get(&id)
+            .is_some_and(|proof| proof.revision >= state.last_seed_revision)
     }
 
     pub(super) fn submit_tracked(
@@ -503,7 +670,7 @@ impl WorkspaceRuntime {
                 // submit revision; entries received while it ran stay for the
                 // next job (their revisions are higher).
                 if self.dirty_revision.load(Ordering::Acquire) <= proof.revision {
-                    dirty.entries.clear();
+                    dirty.clear_entries();
                 }
             } else {
                 dirty.narrow_jobs_since_full = dirty.narrow_jobs_since_full.saturating_add(1);

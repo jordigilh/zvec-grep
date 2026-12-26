@@ -13,8 +13,8 @@ use crate::{
     EngineError,
     api::{
         index::{
-            IndexOptions, IndexResult, options::EmbeddingModelSpec, result::SeedRelation,
-            result::SeedReport,
+            IndexOptions, IndexResult, options::EmbeddingModelSpec, options::WorkspaceDeltaProbe,
+            result::SeedRelation, result::SeedReport,
         },
         info::{
             InfoOptions, InfoResult,
@@ -50,8 +50,8 @@ use crate::{
 };
 
 use super::pipeline::{
-    IndexEmbeddingRuntime, IndexingContext, RunIdentityObservation, get_workspace_index_status,
-    index_workspace_observing,
+    IndexEmbeddingRuntime, IndexingContext, RunIdentityObservation, WorkspaceDelta,
+    get_workspace_index_status, index_workspace_observing, workspace_index_delta,
 };
 
 const DEFAULT_LOCAL_EMBEDDING: &str = "local/gte-modernbert-base";
@@ -1114,6 +1114,76 @@ impl WorkspaceIndexService {
             || status.files_deleted > 0
             || status.files_pending > 0
             || status.files_failed > 0)
+    }
+
+    /// Compares the workspace against its persisted manifest and returns the
+    /// pending delta as workspace-relative paths (issue #171), so a caller can
+    /// seed an incremental job instead of re-baselining the whole tree.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error when the manifest requires a rebuild, and
+    /// connection, scan, or lock errors from the status comparison.
+    pub(crate) async fn probe_workspace_delta(
+        &self,
+        root: Option<&Path>,
+        signal: Option<tokio_util::sync::CancellationToken>,
+        lock_timeout_ms: Option<u64>,
+    ) -> Result<WorkspaceDeltaProbe, EngineError> {
+        let requested_root = resolve_root(root)?;
+        // Resolve the workspace the way SEARCH does — the nearest enclosing
+        // manifest (issue #171): the clean-proof must match what serving
+        // reads, and the delta carries the resolved root so a caller only
+        // seeds it into a job that indexes that same root.
+        let Some(location) = find_nearest_workspace(&requested_root)? else {
+            return Ok(WorkspaceDeltaProbe::NotSeedable);
+        };
+        // A signal-aware wait so a cancelled caller never hangs behind a
+        // running index write lock; the caller's lock budget bounds the
+        // wait, with Some(0) acting as a non-blocking admission check. The
+        // lock name is diagnostics only (issue #171).
+        let wait = LockWait::new(signal.as_ref(), lock_timeout_ms)?;
+        let _lock = wait
+            .acquire(&location.home, LockMode::Read, "probe")
+            .await?;
+        let manifest = match inspect_workspace_manifest(&location.home)? {
+            ManifestState::Current(manifest) => manifest,
+            ManifestState::Missing => return Ok(WorkspaceDeltaProbe::NotSeedable),
+            ManifestState::RebuildRequired { reason, .. } => {
+                return Err(EngineError::storage_failure(format!(
+                    "{reason}; rebuild the index with `zg --index --rebuild`"
+                )));
+            }
+        };
+        if !is_indexed(&manifest) || manifest.workspace.index == IndexState::Disabled {
+            return Ok(WorkspaceDeltaProbe::NotSeedable);
+        }
+        // Mirror info's `indexed = metadata_indexed && storage_exists`: a
+        // Current manifest whose storage directory was deleted is not
+        // seedable — the caller must rebuild it, not hard-fail (issue #171).
+        if !IndexStore::exists(&manifest.storage_home())? {
+            return Ok(WorkspaceDeltaProbe::NotSeedable);
+        }
+        let storage = IndexStore::open(WorkspaceIndexStorageOptions::ReadOnly {
+            storage_path: manifest.storage_home(),
+        })?;
+        let delta =
+            workspace_index_delta(&manifest.workspace, &storage, &self.scanner, signal, true).await;
+        let close = storage.close();
+        // Both results are checked; when both fail, the scan error takes
+        // precedence (issue #171).
+        let WorkspaceDelta { changes, .. } = match (delta, close) {
+            (Ok(delta), Ok(())) => delta,
+            (Err(error), _) | (_, Err(error)) => return Err(error),
+        };
+        if changes.is_empty() {
+            Ok(WorkspaceDeltaProbe::Ready)
+        } else {
+            Ok(WorkspaceDeltaProbe::Stale {
+                changes,
+                root: location.root,
+            })
+        }
     }
 
     pub(crate) async fn info(&self, options: InfoOptions) -> Result<InfoResult, EngineError> {
@@ -4103,6 +4173,211 @@ mod tests {
             Some(true),
             "the refused run commits no fallback vectors"
         );
+        manager.close();
+    }
+
+    /// The delta probe reports exactly the paths a full index pass would
+    /// repair (issue #171): upserts for added and modified files, deletes for
+    /// stored files missing from the scan, `Ready` when nothing is pending,
+    /// and `NotSeedable` without a manifest anywhere above the root. The
+    /// probe resolves the workspace the way search does, so a subdirectory
+    /// reports its parent's delta under the parent's root. An mtime-only
+    /// touch with identical content leaves the path list.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario spans index, root and subdirectory probes, repairs, and an mtime check"
+    )]
+    #[tokio::test]
+    async fn probe_workspace_delta_reports_the_manifest_delta_paths() {
+        use crate::api::index::options::{WorkspaceChange, WorkspaceDeltaProbe};
+        let directory = tempdir().expect("workspace");
+        let root = std::fs::canonicalize(directory.path()).expect("root");
+        std::fs::create_dir_all(root.join("sub")).expect("subdir");
+        std::fs::write(root.join("sub/a.txt"), "orchard vines and orchard rows").expect("a");
+        std::fs::write(root.join("sub/c.txt"), "gone after the first index").expect("c");
+        let manager = {
+            let embeds = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let fallback_after = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX));
+            ModelRuntimeManager::with_factory(move |_reference, _options, _compute| {
+                Ok(std::sync::Arc::new(MidRunFallbackStub {
+                    info: crate::domain::model::EmbeddingModelInfo {
+                        model: crate::domain::model::ModelInfo {
+                            provider: "local".into(),
+                            name: "potion-code-16m-v2".into(),
+                            endpoint: None,
+                        },
+                        dimension: 8,
+                        metric: crate::domain::model::Metric::Cosine,
+                        max_batch_size: 32,
+                        max_input_tokens: Some(64),
+                        max_image_bytes: None,
+                        backend: Some("stub-gpu".into()),
+                        dtype: Some("q8".into()),
+                    },
+                    embeds: std::sync::Arc::clone(&embeds),
+                    fallback_after: std::sync::Arc::clone(&fallback_after),
+                }))
+            })
+        };
+        let service = WorkspaceIndexService::with_test_registry();
+        service
+            .index(&manager, empty_index_options(&root))
+            .await
+            .expect("initial index");
+        assert!(
+            matches!(
+                service.probe_workspace_delta(Some(&root), None, None).await,
+                Ok(WorkspaceDeltaProbe::Ready)
+            ),
+            "a freshly indexed workspace reports no delta"
+        );
+
+        std::fs::write(root.join("sub/a.txt"), "orchard rows extended").expect("modify a");
+        std::fs::write(root.join("sub/b.txt"), "a brand new file").expect("add b");
+        std::fs::remove_file(root.join("sub/c.txt")).expect("delete c");
+        let probe = service
+            .probe_workspace_delta(Some(&root), None, None)
+            .await
+            .expect("delta probe");
+        let WorkspaceDeltaProbe::Stale {
+            changes,
+            root: resolved,
+        } = probe
+        else {
+            panic!("the changed workspace must report a stale delta");
+        };
+        assert_eq!(
+            changes,
+            [
+                WorkspaceChange::Upsert(PathBuf::from("sub/a.txt")),
+                WorkspaceChange::Upsert(PathBuf::from("sub/b.txt")),
+                WorkspaceChange::Delete(PathBuf::from("sub/c.txt")),
+            ],
+            "the delta carries the added, modified, and deleted paths, workspace-relative"
+        );
+        assert_eq!(
+            resolved, root,
+            "the delta's root is the resolved workspace, which is the request root itself"
+        );
+
+        // A subdirectory resolves to the PARENT workspace — the way search
+        // does — with the parent's delta and the parent's root, so the
+        // clean-proof matches what serving reads while a caller can see the
+        // root mismatch and refuse to seed a child-rooted job (issue #171).
+        let probe = service
+            .probe_workspace_delta(Some(&root.join("sub")), None, None)
+            .await
+            .expect("subdirectory delta probe");
+        let WorkspaceDeltaProbe::Stale {
+            changes,
+            root: resolved,
+        } = probe
+        else {
+            panic!("the subdirectory probe must report the parent's stale delta");
+        };
+        assert_eq!(
+            changes,
+            [
+                WorkspaceChange::Upsert(PathBuf::from("sub/a.txt")),
+                WorkspaceChange::Upsert(PathBuf::from("sub/b.txt")),
+                WorkspaceChange::Delete(PathBuf::from("sub/c.txt")),
+            ],
+            "a subdirectory probe reports the parent's delta, parent-relative"
+        );
+        assert_eq!(
+            resolved, root,
+            "a subdirectory probe reports the parent workspace's root"
+        );
+
+        service
+            .index(&manager, empty_index_options(&root))
+            .await
+            .expect("repair index");
+        assert!(
+            matches!(
+                service.probe_workspace_delta(Some(&root), None, None).await,
+                Ok(WorkspaceDeltaProbe::Ready)
+            ),
+            "the repaired workspace reports no delta again"
+        );
+
+        // An mtime-only modification: rewriting identical bytes bumps the
+        // mtime but the content hash still matches the manifest, so the
+        // delta path list stays empty (the counts path already dropped it).
+        std::fs::write(root.join("sub/a.txt"), "orchard rows extended").expect("mtime-only touch");
+        let probe = service
+            .probe_workspace_delta(Some(&root), None, None)
+            .await
+            .expect("delta probe");
+        assert!(
+            matches!(probe, WorkspaceDeltaProbe::Ready),
+            "an mtime-only touch with identical content leaves the delta empty"
+        );
+        manager.close();
+    }
+
+    /// A root with no workspace manifest is not seedable: the caller must
+    /// fall back to a full scan (issue #171).
+    #[tokio::test]
+    async fn probe_workspace_delta_is_not_seedable_without_a_manifest() {
+        use crate::api::index::options::WorkspaceDeltaProbe;
+        let directory = tempdir().expect("workspace");
+        let root = std::fs::canonicalize(directory.path()).expect("root");
+        let service = WorkspaceIndexService::with_test_registry();
+        assert!(matches!(
+            service.probe_workspace_delta(Some(&root), None, None).await,
+            Ok(WorkspaceDeltaProbe::NotSeedable)
+        ));
+    }
+
+    /// A Current manifest whose storage directory was deleted is not
+    /// seedable either: the probe mirrors `info`'s
+    /// `indexed = metadata_indexed && storage_exists` derivation, so the
+    /// strict path keeps its self-healing rescan instead of a hard error
+    /// (issue #171).
+    #[tokio::test]
+    async fn probe_workspace_delta_is_not_seedable_without_storage() {
+        use crate::api::index::options::WorkspaceDeltaProbe;
+        let directory = tempdir().expect("workspace");
+        let root = std::fs::canonicalize(directory.path()).expect("root");
+        std::fs::write(root.join("notes.txt"), "orchard vines and orchard rows").expect("source");
+        let manager = {
+            let embeds = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let fallback_after = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX));
+            ModelRuntimeManager::with_factory(move |_reference, _options, _compute| {
+                Ok(std::sync::Arc::new(MidRunFallbackStub {
+                    info: crate::domain::model::EmbeddingModelInfo {
+                        model: crate::domain::model::ModelInfo {
+                            provider: "local".into(),
+                            name: "potion-code-16m-v2".into(),
+                            endpoint: None,
+                        },
+                        dimension: 8,
+                        metric: crate::domain::model::Metric::Cosine,
+                        max_batch_size: 32,
+                        max_input_tokens: Some(64),
+                        max_image_bytes: None,
+                        backend: Some("stub-gpu".into()),
+                        dtype: Some("q8".into()),
+                    },
+                    embeds: std::sync::Arc::clone(&embeds),
+                    fallback_after: std::sync::Arc::clone(&fallback_after),
+                }))
+            })
+        };
+        let service = WorkspaceIndexService::with_test_registry();
+        service
+            .index(&manager, empty_index_options(&root))
+            .await
+            .expect("initial index");
+        let manifest = super::read_workspace_manifest(&root.join(".zvec-grep"))
+            .expect("manifest")
+            .expect("active");
+        std::fs::remove_dir_all(manifest.storage_home()).expect("delete storage");
+        assert!(matches!(
+            service.probe_workspace_delta(Some(&root), None, None).await,
+            Ok(WorkspaceDeltaProbe::NotSeedable)
+        ));
         manager.close();
     }
 

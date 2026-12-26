@@ -194,7 +194,7 @@ pub mod options {
     }
 
     /// A normalized filesystem change relative to the workspace root.
-    #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
     #[serde(rename_all = "snake_case", tag = "kind", content = "path")]
     pub enum WorkspaceChange {
         Upsert(PathBuf),
@@ -202,6 +202,29 @@ pub mod options {
         RescanDirectory(PathBuf),
         DeletePrefix(PathBuf),
         Rescan,
+    }
+
+    /// Result of comparing the workspace against its persisted index
+    /// manifest (issue #171). The probe resolves the workspace the way
+    /// SEARCH does (nearest enclosing manifest), and the delta paths are
+    /// relative to that resolved workspace's root — a caller may seed
+    /// them into an incremental index job only when `root` equals the
+    /// root that job will index.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub enum WorkspaceDeltaProbe {
+        /// The resolved workspace exists and nothing is pending.
+        Ready,
+        /// The resolved workspace exists, is compatible, and the pending
+        /// delta is representable as workspace-relative paths (added,
+        /// modified, pending, and deleted files), with the resolved
+        /// workspace's root.
+        Stale {
+            changes: Vec<WorkspaceChange>,
+            root: PathBuf,
+        },
+        /// No seedable manifest anywhere above the root: missing, unbuilt,
+        /// or disabled — the caller must fall back to a full scan.
+        NotSeedable,
     }
 
     pub use crate::domain::model::Device;
