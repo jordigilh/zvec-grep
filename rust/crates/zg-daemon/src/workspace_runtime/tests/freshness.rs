@@ -1829,6 +1829,83 @@ async fn cold_seed_strict_contended_seed_maps_to_today_rescan() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
+/// The caller's lock budget reaches the probe (issue #171): a wait=true
+/// submit passes its configured admission budget, and a wait=false submit
+/// passes a non-blocking check so a busy workspace lock cannot stall a
+/// background submission.
+#[tokio::test]
+async fn cold_seed_probe_receives_the_callers_lock_budget() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    let (manager, _sender, _root, mut options, _workspace) = cold_root(executor.clone());
+    options.lock_timeout_ms = Some(123);
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("wait=true implicit index");
+    {
+        let budgets = executor.probe_budgets.lock().expect("budgets");
+        assert!(
+            budgets.iter().all(|budget| *budget == Some(123)),
+            "a wait=true caller's budget reaches every probe: {budgets:?}"
+        );
+    }
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
+    manager
+        .submit_index(options.clone(), false)
+        .await
+        .expect("wait=false implicit index");
+    {
+        let budgets = executor.probe_budgets.lock().expect("budgets");
+        assert!(
+            budgets.iter().all(|budget| *budget == Some(0)),
+            "a wait=false caller probes non-blockingly: {budgets:?}"
+        );
+    }
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// A debt bump landing between the seed probe and the seed must reject it
+/// (issue #171): nothing recorded, no marks, the flag released — and a
+/// later seed at the fresh epoch still works.
+#[tokio::test]
+async fn cold_seed_rejects_a_seed_over_a_bumped_epoch() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    let (_, stale_epoch) = runtime.freshness_gate();
+    // The debt bumps while the probe's scan is in flight.
+    runtime.require_reconciliation();
+    assert!(
+        !runtime.seed_manifest_delta(&[IndexChange::Upsert("gap/a.rs".into())], stale_epoch),
+        "a seed carrying the pre-bump epoch must be rejected"
+    );
+    assert!(
+        runtime.peek_dirty().changes.is_empty(),
+        "a rejected seed records nothing"
+    );
+    assert!(
+        !runtime.hold_seeding_for_tests(),
+        "the rejection released the seeding flag (this hold reports it was clear)"
+    );
+    let (probe_required, fresh_epoch) = runtime.freshness_gate();
+    assert!(probe_required, "the bumped debt stays armed");
+    assert!(fresh_epoch > stale_epoch);
+    manager.shutdown_all().await.expect("shutdown");
+}
+
 /// The strict seed's trust condition: a dead watcher or an empty delta must
 /// both fall back to today's rescan (issue #171).
 #[test]

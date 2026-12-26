@@ -1128,6 +1128,7 @@ impl WorkspaceIndexService {
         &self,
         root: Option<&Path>,
         signal: Option<tokio_util::sync::CancellationToken>,
+        lock_timeout_ms: Option<u64>,
     ) -> Result<WorkspaceDeltaProbe, EngineError> {
         let requested_root = resolve_root(root)?;
         // Resolve the workspace EXACTLY as the index job does (issue #171):
@@ -1137,9 +1138,10 @@ impl WorkspaceIndexService {
         // seeding parent-relative paths into a child-rooted job.
         let location = workspace_index_location(&requested_root)?;
         // A signal-aware wait so a cancelled caller never hangs behind a
-        // running index write lock; the lock name is diagnostics only
-        // (issue #171).
-        let wait = LockWait::new(signal.as_ref(), None)?;
+        // running index write lock; the caller's lock budget bounds the
+        // wait, with Some(0) acting as a non-blocking admission check. The
+        // lock name is diagnostics only (issue #171).
+        let wait = LockWait::new(signal.as_ref(), lock_timeout_ms)?;
         let _lock = wait
             .acquire(&location.home, LockMode::Read, "probe")
             .await?;
@@ -4212,7 +4214,7 @@ mod tests {
             .expect("initial index");
         assert!(
             matches!(
-                service.probe_workspace_delta(Some(&root), None).await,
+                service.probe_workspace_delta(Some(&root), None, None).await,
                 Ok(WorkspaceDeltaProbe::Ready)
             ),
             "a freshly indexed workspace reports no delta"
@@ -4222,7 +4224,7 @@ mod tests {
         std::fs::write(root.join("sub/b.txt"), "a brand new file").expect("add b");
         std::fs::remove_file(root.join("sub/c.txt")).expect("delete c");
         let probe = service
-            .probe_workspace_delta(Some(&root), None)
+            .probe_workspace_delta(Some(&root), None, None)
             .await
             .expect("delta probe");
         let WorkspaceDeltaProbe::Stale(changes) = probe else {
@@ -4245,7 +4247,7 @@ mod tests {
         assert!(
             matches!(
                 service
-                    .probe_workspace_delta(Some(&root.join("sub")), None)
+                    .probe_workspace_delta(Some(&root.join("sub")), None, None)
                     .await,
                 Ok(WorkspaceDeltaProbe::NotSeedable)
             ),
@@ -4258,7 +4260,7 @@ mod tests {
             .expect("repair index");
         assert!(
             matches!(
-                service.probe_workspace_delta(Some(&root), None).await,
+                service.probe_workspace_delta(Some(&root), None, None).await,
                 Ok(WorkspaceDeltaProbe::Ready)
             ),
             "the repaired workspace reports no delta again"
@@ -4269,7 +4271,7 @@ mod tests {
         // delta path list stays empty (the counts path already dropped it).
         std::fs::write(root.join("sub/a.txt"), "orchard rows extended").expect("mtime-only touch");
         let probe = service
-            .probe_workspace_delta(Some(&root), None)
+            .probe_workspace_delta(Some(&root), None, None)
             .await
             .expect("delta probe");
         assert!(
@@ -4288,7 +4290,7 @@ mod tests {
         let root = std::fs::canonicalize(directory.path()).expect("root");
         let service = WorkspaceIndexService::with_test_registry();
         assert!(matches!(
-            service.probe_workspace_delta(Some(&root), None).await,
+            service.probe_workspace_delta(Some(&root), None, None).await,
             Ok(WorkspaceDeltaProbe::NotSeedable)
         ));
     }
@@ -4338,7 +4340,7 @@ mod tests {
             .expect("active");
         std::fs::remove_dir_all(manifest.storage_home()).expect("delete storage");
         assert!(matches!(
-            service.probe_workspace_delta(Some(&root), None).await,
+            service.probe_workspace_delta(Some(&root), None, None).await,
             Ok(WorkspaceDeltaProbe::NotSeedable)
         ));
         manager.close();

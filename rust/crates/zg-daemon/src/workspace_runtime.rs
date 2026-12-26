@@ -234,12 +234,13 @@ impl IndexExecutor for ZvecGrepIndexExecutor {
         &self,
         root: &Path,
         signal: Option<CancellationToken>,
+        lock_timeout_ms: Option<u64>,
     ) -> Result<Option<WorkspaceDeltaProbe>, EngineError> {
         // Rebuild-required manifests surface as the engine's hard error
         // here, preserving the info probe's ensure_compatible semantics.
         let probe = self
             .engine
-            .probe_workspace_delta(Some(root), signal)
+            .probe_workspace_delta(Some(root), signal, lock_timeout_ms)
             .await?;
         Ok(Some(probe))
     }
@@ -365,10 +366,22 @@ impl WorkspaceRuntimeManager {
         let implicit = is_implicit_index(&options);
         let template_matches =
             *lock(&runtime.index_template) == template && !carries_embedding_override(&options);
-        // Cold-start seed (issue #171); see `seed_cold_start_delta`.
+        // Cold-start seed (issue #171); see `seed_cold_start_delta`. A
+        // wait=false caller must never block on the seed probe: its lock
+        // budget is a non-blocking admission check.
         if implicit && template_matches {
-            self.seed_cold_start_delta(&runtime, &canonical_root, options.signal.clone())
-                .await;
+            let seed_budget = if wait {
+                options.lock_timeout_ms
+            } else {
+                Some(0)
+            };
+            self.seed_cold_start_delta(
+                &runtime,
+                &canonical_root,
+                options.signal.clone(),
+                seed_budget,
+            )
+            .await;
         }
         let captured = (implicit && template_matches)
             .then(|| runtime.plan_implicit_drain(&mut options))
@@ -508,14 +521,19 @@ impl WorkspaceRuntimeManager {
         runtime: &Arc<WorkspaceRuntime>,
         canonical_root: &Path,
         signal: Option<CancellationToken>,
+        lock_timeout_ms: Option<u64>,
     ) {
-        if !runtime.needs_reconciliation_probe() || !runtime.peek_dirty().changes.is_empty() {
+        // The gate and its epoch are captured atomically (issue #171): a
+        // debt bump between gate and probe must reject the seed, never be
+        // absorbed by it.
+        let (probe_required, _) = runtime.freshness_gate();
+        if !probe_required || !runtime.peek_dirty().changes.is_empty() {
             return;
         }
         let seedable = match self
             .inner
             .executor
-            .probe_freshness(canonical_root, signal.clone())
+            .probe_freshness(canonical_root, signal.clone(), lock_timeout_ms)
             .await
         {
             Ok(Some(WorkspaceDeltaProbe::Stale(changes))) => !changes.is_empty(),
@@ -548,14 +566,19 @@ impl WorkspaceRuntimeManager {
             );
             return;
         }
+        // The seed covers exactly the second probe's post-barrier scan, so
+        // the epoch is captured here — after watcher activation, which
+        // legitimately arms fresh-watcher debt (configure_watcher), not
+        // before the first probe (issue #171).
+        let (_, expected_epoch) = runtime.freshness_gate();
         match self
             .inner
             .executor
-            .probe_freshness(canonical_root, signal)
+            .probe_freshness(canonical_root, signal, lock_timeout_ms)
             .await
         {
             Ok(Some(WorkspaceDeltaProbe::Stale(changes))) if !changes.is_empty() => {
-                if runtime.seed_manifest_delta(&changes) {
+                if runtime.seed_manifest_delta(&changes, expected_epoch) {
                     debug!(
                         root = %runtime.canonical_root.display(),
                         changes = changes.len(),
@@ -700,7 +723,12 @@ impl WorkspaceRuntimeManager {
                     return Ok(scheduled);
                 }
                 if let Some(proven) = self
-                    .prove_clean_reconciliation(&root, &runtime, options.signal.clone())
+                    .prove_clean_reconciliation(
+                        &root,
+                        &runtime,
+                        options.signal.clone(),
+                        options.lock_timeout_ms,
+                    )
                     .await?
                     && proven
                 {
@@ -759,11 +787,15 @@ impl WorkspaceRuntimeManager {
                 // seed gate (probe debt) guarantees every cycle either
                 // submits a job or returns — a spent gate keeps today's
                 // probe-then-Rescan flow.
-                if runtime.needs_reconciliation_probe() {
+                // The gate and its epoch are captured atomically (issue
+                // #171): a debt bump between gate and probe must reject the
+                // seed, never be absorbed by it.
+                let (probe_required, expected_epoch) = runtime.freshness_gate();
+                if probe_required {
                     let probe = self
                         .inner
                         .executor
-                        .probe_freshness(&root, options.signal.clone())
+                        .probe_freshness(&root, options.signal.clone(), options.lock_timeout_ms)
                         .await?;
                     // The seed mutates state, so it runs in the arm body —
                     // never in a match guard, where a false guard would
@@ -775,7 +807,7 @@ impl WorkspaceRuntimeManager {
                             if strict_seed_admissible(
                                 runtime.watcher_active.load(Ordering::Acquire),
                                 &changes,
-                            ) && runtime.seed_manifest_delta(&changes)
+                            ) && runtime.seed_manifest_delta(&changes, expected_epoch)
                             {
                                 debug!(
                                     root = %runtime.canonical_root.display(),
@@ -813,7 +845,12 @@ impl WorkspaceRuntimeManager {
                     }
                 } else {
                     let proven = self
-                        .prove_clean_reconciliation(&root, &runtime, options.signal.clone())
+                        .prove_clean_reconciliation(
+                            &root,
+                            &runtime,
+                            options.signal.clone(),
+                            options.lock_timeout_ms,
+                        )
                         .await?;
                     if proven.is_some_and(|proven| proven) {
                         return Ok(scheduled);
@@ -979,11 +1016,17 @@ impl WorkspaceRuntimeManager {
         root: &Path,
         runtime: &WorkspaceRuntime,
         signal: Option<CancellationToken>,
+        lock_timeout_ms: Option<u64>,
     ) -> Result<Option<bool>, EngineError> {
         // Stale and NotSeedable probes both mean "not ready": the pending
         // delta (issue #171) is handled by the seeding path, never trusted
         // as clean here.
-        let ready = match self.inner.executor.probe_freshness(root, signal).await? {
+        let ready = match self
+            .inner
+            .executor
+            .probe_freshness(root, signal, lock_timeout_ms)
+            .await?
+        {
             None => return Ok(None),
             Some(WorkspaceDeltaProbe::Ready) => true,
             Some(WorkspaceDeltaProbe::Stale(_) | WorkspaceDeltaProbe::NotSeedable) => false,
@@ -2212,6 +2255,9 @@ mod tests {
         /// Probe failure switch: pins that strict refreshes propagate probe
         /// errors instead of swallowing them.
         fail_probe: AtomicBool,
+        /// Lock budgets the probe received, in call order (issue #171):
+        /// pins that the caller's admission budget reaches the probe.
+        probe_budgets: Mutex<Vec<Option<u64>>>,
     }
 
     struct FailingExecutor;
@@ -2240,10 +2286,15 @@ mod tests {
             &self,
             _root: &std::path::Path,
             _signal: Option<CancellationToken>,
+            lock_timeout_ms: Option<u64>,
         ) -> Result<Option<WorkspaceDeltaProbe>, EngineError> {
             if self.fail_probe.load(Ordering::Acquire) {
                 return Err(EngineError::internal("fixture probe failed"));
             }
+            self.probe_budgets
+                .lock()
+                .expect("probe budgets should be writable")
+                .push(lock_timeout_ms);
             // First call answers from the static field; the one-shot reply is
             // reserved for the SECOND call (the post-activation re-probe of
             // the cold-start seed), matching the production call order.

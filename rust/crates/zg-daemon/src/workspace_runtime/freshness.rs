@@ -320,17 +320,29 @@ impl WorkspaceRuntime {
         lock(&self.freshness).probe_required
     }
 
+    /// The seed gate and the epoch it covers, read atomically under one
+    /// freshness-lock take (issue #171): a debt bump landing between the
+    /// gate and the capture must not be absorbed by a seed carrying a
+    /// stale epoch.
+    pub(super) fn freshness_gate(&self) -> (bool, u64) {
+        let state = lock(&self.freshness);
+        (state.probe_required, state.required_epoch)
+    }
+
     /// Seeds a cold-start manifest delta into the dirty set (issue #171).
     /// The entries take exactly the path watcher batches do — same lock,
     /// same revision bump, same cap/overflow degradation — and the
     /// whole-tree probe that produced them counts as the last full scan
     /// (`complete_reconciliation_probe`'s precedent), with one difference:
-    /// the seeded entries stay pending, because they ARE the debt. Lock
-    /// order mirrors that precedent: dirty lock, released; freshness lock,
-    /// released; dirty lock again — never nested. The seeding flag admits
-    /// one recorder at a time: a concurrent seed of the same cold root
-    /// skips instead of double-counting toward the cap.
-    pub(super) fn seed_manifest_delta(&self, changes: &[IndexChange]) -> bool {
+    /// the seeded entries stay pending, because they ARE the debt. The
+    /// epoch check, the record, and the marks share one freshness hold with
+    /// the dirty lock nested inside (the `complete_reconciliation_probe`
+    /// order): a debt bump landing between the probe and this call rejects
+    /// the seed — nothing recorded, no marks — instead of absorbing newer
+    /// debt. The seeding flag admits one recorder at a time: a concurrent
+    /// seed of the same cold root skips instead of double-counting toward
+    /// the cap.
+    pub(super) fn seed_manifest_delta(&self, changes: &[IndexChange], expected_epoch: u64) -> bool {
         if changes.is_empty() {
             return false;
         }
@@ -341,13 +353,15 @@ impl WorkspaceRuntime {
         {
             return false;
         }
-        self.record_watcher_batch(changes);
         {
             let mut state = lock(&self.freshness);
+            if state.required_epoch != expected_epoch {
+                self.seeding.store(false, Ordering::Release);
+                return false;
+            }
+            self.record_watcher_batch(changes);
             state.probe_required = false;
             state.reconciled_epoch = state.required_epoch;
-        }
-        {
             let mut dirty = lock(&self.dirty_changes);
             dirty.last_full_scan = Some(std::time::Instant::now());
             dirty.narrow_jobs_since_full = 0;

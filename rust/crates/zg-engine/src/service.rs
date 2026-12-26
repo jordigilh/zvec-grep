@@ -116,9 +116,12 @@ impl EngineService {
         &self,
         root: Option<&std::path::Path>,
         signal: Option<tokio_util::sync::CancellationToken>,
+        lock_timeout_ms: Option<u64>,
     ) -> Result<crate::api::index::options::WorkspaceDeltaProbe, EngineError> {
         self.ensure_open()?;
-        self.indexing.probe_workspace_delta(root, signal).await
+        self.indexing
+            .probe_workspace_delta(root, signal, lock_timeout_ms)
+            .await
     }
 
     /// Drops the persisted workspace index.

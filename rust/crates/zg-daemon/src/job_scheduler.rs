@@ -39,11 +39,14 @@ pub(crate) trait IndexExecutor: Send + Sync {
     /// no seedable manifest exists so a refresh is required. Test and
     /// alternate executors may return `None` when they do not expose a probe;
     /// the daemon then retains its conservative full-reconciliation behavior.
-    /// The signal cancels the lock wait and the status scan.
+    /// The signal cancels the lock wait and the status scan; the lock budget
+    /// bounds the wait behind a busy workspace lock (a `Some(0)` budget is a
+    /// non-blocking admission check).
     async fn probe_freshness(
         &self,
         _root: &Path,
         _signal: Option<CancellationToken>,
+        _lock_timeout_ms: Option<u64>,
     ) -> Result<Option<WorkspaceDeltaProbe>, EngineError> {
         Ok(None)
     }

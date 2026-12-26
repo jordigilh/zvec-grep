@@ -164,6 +164,32 @@ receipt-backed rebuttal. The dedup O(n²) class (findings 2-3) is the one
 construct needing an owner-authorized waiver to close the gate
 mechanically.
 
+## Round 10 — CodeRabbit pass 1 (PR #172)
+
+Four findings, both fields triaged per the coderabbit-review-loop. Plan
+review (fresh subagent) amended the plan before implementation: the
+strict-branch probe is a fourth timeout call site; the epoch check must be
+atomic under one freshness hold with the dirty lock nested (the
+`complete_reconciliation_probe` order); the gate and epoch capture share
+one accessor read.
+
+| # | Finding | Disposition |
+|---|---------|-------------|
+| F1 minor | Seed probes use the 30s lock default, ignoring `options.lock_timeout_ms` | Fixed: the lock budget threads through the port into `LockWait::new` at all four call sites (implicit seed ×2, strict seed, prove_clean_reconciliation) |
+| F2 minor | A wait=false submission can block 30s in the seed probe behind a busy lock | Fixed: wait=false seed probes use `Some(0)` — a non-blocking admission check (verified: `LockWait::acquire` tries the lock before the deadline check); busy → warn + degrade to today's submit. Accepted residual: a degraded implicit submit keeps the debt armed, so busy-root cold submits warn per attempt |
+| F3 major | A `Ready` probe result is discarded; unchanged cold requests pay a second whole-tree scan | Deferred with receipt: the surgical fix requires a no-op submission contract in `submit_index`; CodeRabbit labels it Heavy lift; the strict path (the issue's primary scenario) already reconciles with no job. Follow-up issue filed |
+| F4 minor | The seed clears `probe_required` and reconciles the current epoch, absorbing debt that landed mid-probe | Fixed: both seed paths capture the epoch atomically with their gate (`freshness_gate`); `seed_manifest_delta(expected_epoch)` rejects under one freshness hold (dirty nested) when the epoch moved — nothing recorded, no marks, flag released. The implicit capture sits after watcher activation (which legitimately arms fresh-watcher debt) and before the second probe, so the seed covers exactly the post-barrier scan |
+
+Known sibling (R3, pre-existing #168 vintage, out of scope):
+`complete_reconciliation_probe` can absorb a mid-scan epoch bump on the
+strict `Ready` path the same way F4 describes; it re-checks `dirty_revision`
+under the lock but not `required_epoch`. Recorded for a follow-up.
+
+Cells: `cold_seed_probe_receives_the_callers_lock_budget` (123 for wait=true,
+Some(0) for wait=false at every probe),
+`cold_seed_rejects_a_seed_over_a_bumped_epoch` (rejection records nothing,
+releases the flag, keeps the debt armed).
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the
@@ -174,3 +200,9 @@ mechanically.
 - wait=false implicit cold-start pays the seed scans inline (once per restart
   per root) instead of queueing them — accepted trade-off; the queue-drain
   win dominates on multi-runtime hosts.
+- CodeRabbit F3 (double whole-tree scan on unchanged implicit cold requests)
+  is deferred to a follow-up issue: the fix needs a no-op submission
+  contract in `submit_index`.
+- `complete_reconciliation_probe` can absorb a mid-scan epoch bump on the
+  strict `Ready` path — a pre-existing #168-vintage sibling of CodeRabbit
+  F4, recorded for a follow-up.

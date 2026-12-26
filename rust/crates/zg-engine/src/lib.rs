@@ -112,9 +112,10 @@ impl ZvecGrep {
         &self,
         root: Option<&std::path::Path>,
         signal: Option<tokio_util::sync::CancellationToken>,
+        lock_timeout_ms: Option<u64>,
     ) -> EngineResult<crate::api::index::options::WorkspaceDeltaProbe> {
         self.service
-            .probe_workspace_delta(root, signal)
+            .probe_workspace_delta(root, signal, lock_timeout_ms)
             .await
             .map_err(|error| error.report_here())
     }
