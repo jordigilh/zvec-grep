@@ -20,8 +20,8 @@ the history.
 - `96edaac7` — fan-out fixes: fake rewire (second-call one-shot), the
   probe-first cell corrected to a failing job, boundary/contended-seed/
   storage-gate cells, doc corrections.
-- (round-5 commit) — implicit probe-error degrade + contended strict seed
-  cells, resolutions-record corrections.
+- `622dae89` — round 5: implicit probe-error degrade + contended strict
+  seed cells, resolutions-record corrections.
 
 ## Review rounds
 
