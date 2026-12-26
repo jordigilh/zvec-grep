@@ -301,6 +301,21 @@ is answered.
 | 5 | The strict arm's stale `!peek.full_scan_owed()` (2/4) | **Fixed**: removed — redundant since the seed's atomic check; the reviewers themselves called it redundant |
 | 6 | The probe takes the read lock before the manifest check, so an unseedable probe can wait behind a writer (1/4) | **Rebutted**: the lock-first order is the `info`/`workspace_needs_refresh` precedent (reading a torn manifest is the hazard the lock prevents); unseedable-by-no-workspace roots have no writers; the implicit seed probes with a zero budget; strict probes spend the caller's configured budget by design |
 
+## Round 20 — confirming ensemble (the exit-form pass)
+
+One more 4-run ensemble at the post-round-19 HEAD. Union: 2 clusters, down
+from 6 — the severity/class trend is terminal:
+
+| # | Cluster (corroboration) | Disposition |
+|---|------------------------|-------------|
+| 1 | The `has_active_root`→seed TOCTOU (1/4, medium) | Standing round-16 rebuttal: microsecond window; the airtight join-side fix changes #169's pinned generation-relative semantics — owner-gated |
+| 2 | The `append_entry_locked` extraction swapped the doc comments (1/4, low) | **Fixed**: an edit-discipline slip caught by the ensemble — each function carries its own contract doc now |
+
+Terminal state: the exit-pass ensemble and its confirming pass both
+reduced to receipt-backed constructs plus one process slip (fixed). The
+two standing rebuttals — the TOCTOU and the dedup O(n²) class — await
+owner disposition.
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the
