@@ -200,6 +200,15 @@ Three findings on the F1/F2/F4 fix batch:
 | 2 medium | The implicit seed probe runs with no job-busy check | Fixed: `has_active_root` guard skips the seed while the root's own job runs |
 | 3 medium | Round-7's job-consistent probe resolution regressed the subdir clean-proof (search resolves via the nearest parent, so a subdir request with a clean parent must reconcile, not build a child) | Fixed: the probe resolves like search again and reports the resolved root; the daemon seeds only when the resolved root equals the request root — `Stale { changes, root }`, pinned by `cold_seed_parent_resolved_delta_never_seeds_a_child_job` and the engine subdirectory cell |
 
+## Round 12 — OCR gate, probe-budget honesty
+
+Two findings on the pin-commit pass, both comment-behavior mismatches:
+
+| # | Finding | Disposition |
+|---|---------|-------------|
+| 1 low | Probe one's comment claimed a busy lock "skips the seed" while the code warned a failure on every busy cold submit | Fixed: busy locks (`RESOURCE_BUSY`) log at debug as the expected skip; only genuine probe errors warn |
+| 2 medium | The seed could spend the caller's full lock budget inline (wait=true) and the job spend it again — the double-spend class again | Fixed: the seed is uniformly opportunistic — both implicit probes use a zero budget regardless of wait mode, and the caller's budget belongs solely to the job's admission. The strict paths keep the synchronous caller's budget; the budget cell pins both contracts |
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the
