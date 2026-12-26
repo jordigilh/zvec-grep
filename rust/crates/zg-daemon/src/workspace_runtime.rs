@@ -539,9 +539,13 @@ impl WorkspaceRuntimeManager {
         let seedable = match self
             .inner
             .executor
-            .probe_freshness(canonical_root, signal.clone(), lock_timeout_ms)
+            .probe_freshness(canonical_root, signal.clone(), Some(0))
             .await
         {
+            // Probe one is a non-blocking admission check (issue #171): a
+            // busy workspace lock skips the seed — the caller's own job
+            // reconciles — and the two probes together can never spend more
+            // than one caller budget.
             Ok(Some(WorkspaceDeltaProbe::Stale { changes, root })) => {
                 // A parent-resolved delta must never seed into a
                 // child-rooted job (issue #171): only a delta for the

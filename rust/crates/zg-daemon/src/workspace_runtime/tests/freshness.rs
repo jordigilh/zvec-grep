@@ -1889,9 +1889,10 @@ async fn cold_seed_probe_receives_the_callers_lock_budget() {
         .expect("wait=true implicit index");
     {
         let budgets = executor.probe_budgets.lock().expect("budgets");
-        assert!(
-            budgets.iter().all(|budget| *budget == Some(123)),
-            "a wait=true caller's budget reaches every probe: {budgets:?}"
+        assert_eq!(
+            *budgets,
+            vec![Some(0), Some(123)],
+            "the admission probe is non-blocking and the seed probe carries the wait=true caller's budget"
         );
     }
     let executor = Arc::new(RecordingExecutor::default());
