@@ -739,7 +739,12 @@ impl WorkspaceRuntimeManager {
                     }
                 }
                 let captured_generation = runtime.job_has_full_reconciliation_proof(active.id)
-                    || (active.reason == JobReason::Watch && !runtime.needs_reconciliation_probe());
+                    || (active.reason == JobReason::Watch
+                        && !runtime.needs_reconciliation_probe()
+                        // A Watch job submitted before the last seed cannot
+                        // cover the seeded delta — joining it would serve
+                        // stale results (issue #171).
+                        && runtime.job_covers_last_seed(active.id));
                 let completed = self
                     .inner
                     .scheduler

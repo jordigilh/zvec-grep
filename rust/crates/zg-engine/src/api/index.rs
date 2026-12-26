@@ -194,7 +194,7 @@ pub mod options {
     }
 
     /// A normalized filesystem change relative to the workspace root.
-    #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
     #[serde(rename_all = "snake_case", tag = "kind", content = "path")]
     pub enum WorkspaceChange {
         Upsert(PathBuf),

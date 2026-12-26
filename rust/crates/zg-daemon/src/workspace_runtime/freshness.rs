@@ -34,6 +34,10 @@ const FULL_SCAN_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(15
 /// so per-job cost is O(edits), with the periodic full-scan debt tracked here.
 pub(super) struct DirtySet {
     entries: Vec<IndexChange>,
+    /// Membership index for `entries` (issue #171): O(1) duplicate checks
+    /// instead of a linear scan per change. Kept in lockstep with `entries`
+    /// by the encapsulated mutation methods below — never mutated directly.
+    seen: std::collections::HashSet<IndexChange>,
     /// The set cannot represent the pending delta (cap exceeded or a Rescan
     /// change observed); the next submit is a full scan.
     overflow: bool,
@@ -56,6 +60,7 @@ impl Default for DirtySet {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            seen: std::collections::HashSet::new(),
             overflow: false,
             overflow_revision: 0,
             narrow_jobs_since_full: 0,
@@ -63,6 +68,52 @@ impl Default for DirtySet {
             full_scan_job_interval: FULL_SCAN_JOB_INTERVAL,
             full_scan_max_age: FULL_SCAN_MAX_AGE,
         }
+    }
+}
+
+impl DirtySet {
+    /// Appends one change, skipping duplicates (issue #171). Returns true
+    /// when the append overflowed the cap (entries cleared, overflow armed;
+    /// the caller owns `overflow_revision`).
+    fn append_entry(&mut self, change: &IndexChange) -> bool {
+        if self.seen.insert(change.clone()) {
+            self.entries.push(change.clone());
+        }
+        if self.entries.len() > DIRTY_SET_CAP {
+            self.overflow = true;
+            self.clear_entries();
+            return true;
+        }
+        false
+    }
+
+    /// Clears the entries and their membership index together — the ONLY
+    /// clear path, so the Vec and the set can never desync (issue #171).
+    fn clear_entries(&mut self) {
+        self.entries.clear();
+        self.seen.clear();
+    }
+
+    /// Takes the entries and clears the membership index together — the
+    /// ONLY drain path, so a restore racing new receipts dedups correctly
+    /// (issue #171).
+    fn take_entries(&mut self) -> Vec<IndexChange> {
+        self.seen.clear();
+        std::mem::take(&mut self.entries)
+    }
+
+    /// Restores drained entries, skipping duplicates against current
+    /// receipts (issue #171). Returns true when the restore overflowed the
+    /// cap.
+    fn restore_entries(&mut self, entries: Vec<IndexChange>) -> bool {
+        let mut overflowed = false;
+        for change in entries {
+            if self.append_entry(&change) {
+                overflowed = true;
+                break;
+            }
+        }
+        overflowed
     }
 }
 
@@ -140,6 +191,10 @@ pub(super) struct Freshness {
     required_epoch: u64,
     reconciled_epoch: u64,
     probe_required: bool,
+    /// The dirty revision of the last recorded seed (issue #171): a Watch
+    /// job submitted before this revision cannot cover the seeded delta, so
+    /// the strict join must not treat it as a captured generation.
+    last_seed_revision: u64,
     jobs: HashMap<Uuid, Proof>,
 }
 
@@ -163,6 +218,7 @@ impl Default for Freshness {
             required_epoch: 1,
             reconciled_epoch: 0,
             probe_required: true,
+            last_seed_revision: 0,
             jobs: HashMap::new(),
         }
     }
@@ -181,15 +237,7 @@ impl WorkspaceRuntime {
     /// cap (entries cleared, overflow armed; the caller owns
     /// `overflow_revision`).
     fn append_entry_locked(set: &mut DirtySet, change: &IndexChange) -> bool {
-        if !set.entries.iter().any(|entry| entry == change) {
-            set.entries.push(change.clone());
-        }
-        if set.entries.len() > DIRTY_SET_CAP {
-            set.overflow = true;
-            set.entries.clear();
-            return true;
-        }
-        false
+        set.append_entry(change)
     }
 
     /// Records a watcher batch's changes at the exact instant the dirty
@@ -207,7 +255,7 @@ impl WorkspaceRuntime {
                 // full scan even after that job completes.
                 set.overflow = true;
                 set.overflow_revision = set.overflow_revision.max(revision);
-                set.entries.clear();
+                set.clear_entries();
                 continue;
             }
             if set.overflow {
@@ -256,7 +304,7 @@ impl WorkspaceRuntime {
             (
                 self.dirty_revision.load(Ordering::Acquire),
                 if take {
-                    std::mem::take(&mut set.entries)
+                    set.take_entries()
                 } else {
                     set.entries.clone()
                 },
@@ -389,6 +437,7 @@ impl WorkspaceRuntime {
                 if recorded {
                     state.probe_required = false;
                     state.reconciled_epoch = state.required_epoch;
+                    state.last_seed_revision = revision;
                     dirty.last_full_scan = Some(std::time::Instant::now());
                     dirty.narrow_jobs_since_full = 0;
                 }
@@ -417,15 +466,9 @@ impl WorkspaceRuntime {
         if set.overflow {
             return;
         }
-        for entry in entries {
-            if !set.entries.iter().any(|existing| existing == &entry) {
-                set.entries.push(entry);
-            }
-        }
-        if set.entries.len() > DIRTY_SET_CAP {
+        if set.restore_entries(entries) {
             set.overflow = true;
             set.overflow_revision = self.dirty_revision.load(Ordering::Acquire);
-            set.entries.clear();
         }
     }
 
@@ -478,7 +521,7 @@ impl WorkspaceRuntime {
                 dirty.overflow = false;
             }
             if self.dirty_revision.load(Ordering::Acquire) <= observed_revision {
-                dirty.entries.clear();
+                dirty.clear_entries();
             }
         }
         self.invalidate_status();
@@ -500,6 +543,18 @@ impl WorkspaceRuntime {
             .jobs
             .get(&id)
             .is_some_and(|proof| proof.full_epoch.is_some())
+    }
+
+    /// Whether the tracked job's proof covers the last recorded seed
+    /// (issue #171): a Watch job submitted before the seed's revision
+    /// cannot cover the seeded delta, so the strict join must not treat it
+    /// as a captured generation.
+    pub(super) fn job_covers_last_seed(&self, id: Uuid) -> bool {
+        let state = lock(&self.freshness);
+        state
+            .jobs
+            .get(&id)
+            .is_some_and(|proof| proof.revision >= state.last_seed_revision)
     }
 
     pub(super) fn submit_tracked(
@@ -611,7 +666,7 @@ impl WorkspaceRuntime {
                 // submit revision; entries received while it ran stay for the
                 // next job (their revisions are higher).
                 if self.dirty_revision.load(Ordering::Acquire) <= proof.revision {
-                    dirty.entries.clear();
+                    dirty.clear_entries();
                 }
             } else {
                 dirty.narrow_jobs_since_full = dirty.narrow_jobs_since_full.saturating_add(1);
