@@ -381,6 +381,13 @@ impl WorkspaceRuntime {
         self.restore_dirty(entries);
     }
 
+    /// Test hold on the seeding flag (issue #171): pins the contention skip —
+    /// a held flag must make the seed degrade to today's full-scan submit.
+    #[cfg(test)]
+    pub(super) fn hold_seeding_for_tests(&self) -> bool {
+        self.seeding.swap(true, Ordering::AcqRel)
+    }
+
     /// Accept a disk freshness probe for the revision observed after the
     /// watcher barrier. A notification racing the probe invalidates it.
     pub(super) fn complete_reconciliation_probe(&self, observed_revision: u64) -> bool {

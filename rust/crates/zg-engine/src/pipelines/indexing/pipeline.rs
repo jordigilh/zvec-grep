@@ -4234,10 +4234,10 @@ mod tests {
     }
 
     /// A stored not-indexed record the scan never sees (excluded by scan
-    /// rules, or deleted) lands in the delta's deleted set (issue #171): a
-    /// seeded narrow job — whose `include_unfinished` re-adds the record to
-    /// the scope — ends deleting it, the same terminal state a full scan
-    /// produces.
+    /// rules, or deleted) lands in the delta's deleted set — the mapping
+    /// half of the seeded-Delete convergence (issue #171). The seeded-job
+    /// integration half is deferred with receipt in
+    /// docs/resolutions/171-coldstart-dirty-seed.md.
     #[test]
     fn pending_stored_records_missing_from_the_scan_are_delta_deletes() {
         let stored = FileRecord {

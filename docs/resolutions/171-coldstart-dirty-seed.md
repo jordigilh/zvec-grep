@@ -14,6 +14,12 @@ the history.
   `seed_cold_start_delta` + `seed_manifest_delta`).
 - `6bf8fad4` — REFACTOR: extraction of the implicit hook into
   `seed_cold_start_delta` (behavior-identical, green under the full suite).
+- `c6256b75` — round-3 fixes (storage gate, seeding guard, warns, cells).
+- `d376b7a5` — saga fix: a review-round marker removed from an inline
+  comment.
+- (fan-out fix commit) — fake rewire (second-call one-shot), the
+  probe-first cell corrected to a failing job, boundary/contended-seed/
+  storage-gate cells, doc corrections.
 
 ## Review rounds
 
@@ -53,7 +59,35 @@ Findings and dispositions:
 |---|---------|-------------|
 | 1 | Deleted storage under a Current manifest made the strict path hard-fail where `info` self-healed | Fixed: `IndexStore::exists` gate → `NotSeedable` (mirror of `info`'s `indexed` derivation) |
 | 2 | Three plan-promised cells unpinned | Fixed: subdir-Stale path form, strict probe-error propagation, `compute_diff`-level excluded-pending delete; the seeded-job integration fixture deferred with receipt (reviewer code-walk confirmed `include_unfinished` convergence) |
-| 3 | Two-probe design undiscriminable (static fake) | Fixed: one-shot `next_probe` + window-capture cell + probe-first-ordering cell |
+| 3 | Two-probe design undiscriminable (static fake) | Fixed: one-shot `next_probe` (answered on the SECOND probe call — the first wiring answered it on the first call and was caught red by the round-4 fan-out) + window-capture cell + probe-first-ordering cell (corrected to a failing job so the only possible watcher is the seed hook's) |
+
+## Round 4 — pre-push fan-out + chained synthesis (fresh subagents, cumulative diff)
+
+Three parallel charters (async interleavings; data integrity/engine; test
+hygiene + stale prose). Findings and dispositions:
+
+| # | Charter | Finding | Disposition |
+|---|---------|---------|-------------|
+| A1 | async | `seeding` flag has no panic-safe reset | Accepted: window is unreachable (sync, poison-recovering, infallible), effect is perf-only, eviction self-heals |
+| A2 | async | CAS-loser's strict Rescan captures a pre-seed revision → one redundant followup narrow job | Accepted as conservative-correct follow-up |
+| A3 | async | Contended implicit seed is silent | Accepted as nit (debug-level polish) |
+| A4 | async | Watcher batch racing the seed double-counts toward the cap | Accepted: inherent to the shared record path, bounded degradation |
+| D1 | data | Probe errors on corrupt storage where `info` reports healthy | Accepted asymmetry: both surfaces end at the same full-scan fallback |
+| D2 | data | RebuildRequired is a hard Err (structured in `info`) | Accepted by design; pinned by `cold_seed_strict_probe_error_propagates` |
+| D3 | data | Lock-name comment implied the name provided exclusion | Fixed: comment and plan now state name-is-diagnostics |
+| D4 | data | One unreadable Modified file fails the whole probe → full scan | Accepted: availability asymmetry, terminal state preserved |
+| T1 | tests | `next_probe` wiring inverted — window cell failed, probe-first cell failed | Fixed: second-call one-shot via a probe-call counter |
+| T2 | tests | Window cell's assert re-locked a live MutexGuard (hang on failure) | Fixed: clone-then-assert with exact equality |
+| T3 | tests | Resolutions record missing `c6256b75`/`d376b7a5`; round-3 "verified green" was false for the two new cells | Fixed: this record corrected |
+| T4 | tests | Seeding guard, storage gate, and rebuild-required propagation unpinned | Fixed: `cold_seed_contended_seed_skips_instead_of_double_recording`, `probe_workspace_delta_is_not_seedable_without_storage`, plan row renamed to the landed strict-probe-error cell |
+| T5 | tests | Cap boundary (`>` vs `>=`) unpinned | Fixed: `cold_seed_delta_at_the_cap_stays_narrow` |
+| T6 | tests | Pipeline cell doc-comment claimed the untested job-outcome half | Fixed: comment claims only the compute_diff mapping, deferral cited |
+| T7 | tests | Plan §2.1 lock-name rationale drifted from the code comment | Fixed in plan |
+
+Gate note: the first full-workspace gate run was INVALID — `head -10`
+truncated the output pipeline and masked daemon-cell failures; the
+fan-out's own run caught them. All gate receipts below quote untruncated
+tails.
 | 4 | Concurrent seeds double-count toward `DIRTY_SET_CAP` | Fixed: `seeding` AtomicBool admits one recorder; contention skips (conservative Rescan) |
 | 5 | Watcher-start failures returned silently | Fixed: both points `warn!` |
 | 6 | `last_full_scan` stamped while entries pending | Accepted: same precedent as `complete_reconciliation_probe`, bounded, self-correcting |

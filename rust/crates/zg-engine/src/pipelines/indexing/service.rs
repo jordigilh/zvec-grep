@@ -1133,8 +1133,9 @@ impl WorkspaceIndexService {
         let Some(location) = find_nearest_workspace(&requested_root)? else {
             return Ok(WorkspaceDeltaProbe::NotSeedable);
         };
-        // Distinct lock name and a signal-aware wait: a cancelled caller must
-        // never hang behind a running index write lock (issue #171).
+        // A signal-aware wait so a cancelled caller never hangs behind a
+        // running index write lock; the lock name is diagnostics only
+        // (issue #171).
         let wait = LockWait::new(signal.as_ref(), None)?;
         let _lock = wait
             .acquire(&location.home, LockMode::Read, "probe")
@@ -4299,6 +4300,57 @@ mod tests {
             service.probe_workspace_delta(Some(&root), None).await,
             Ok(WorkspaceDeltaProbe::NotSeedable)
         ));
+    }
+
+    /// A Current manifest whose storage directory was deleted is not
+    /// seedable either: the probe mirrors `info`'s
+    /// `indexed = metadata_indexed && storage_exists` derivation, so the
+    /// strict path keeps its self-healing rescan instead of a hard error
+    /// (issue #171).
+    #[tokio::test]
+    async fn probe_workspace_delta_is_not_seedable_without_storage() {
+        use crate::api::index::options::WorkspaceDeltaProbe;
+        let directory = tempdir().expect("workspace");
+        let root = std::fs::canonicalize(directory.path()).expect("root");
+        std::fs::write(root.join("notes.txt"), "orchard vines and orchard rows").expect("source");
+        let manager = {
+            let embeds = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let fallback_after = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX));
+            ModelRuntimeManager::with_factory(move |_reference, _options, _compute| {
+                Ok(std::sync::Arc::new(MidRunFallbackStub {
+                    info: crate::domain::model::EmbeddingModelInfo {
+                        model: crate::domain::model::ModelInfo {
+                            provider: "local".into(),
+                            name: "potion-code-16m-v2".into(),
+                            endpoint: None,
+                        },
+                        dimension: 8,
+                        metric: crate::domain::model::Metric::Cosine,
+                        max_batch_size: 32,
+                        max_input_tokens: Some(64),
+                        max_image_bytes: None,
+                        backend: Some("stub-gpu".into()),
+                        dtype: Some("q8".into()),
+                    },
+                    embeds: std::sync::Arc::clone(&embeds),
+                    fallback_after: std::sync::Arc::clone(&fallback_after),
+                }))
+            })
+        };
+        let service = WorkspaceIndexService::with_test_registry();
+        service
+            .index(&manager, empty_index_options(&root))
+            .await
+            .expect("initial index");
+        let manifest = super::read_workspace_manifest(&root.join(".zvec-grep"))
+            .expect("manifest")
+            .expect("active");
+        std::fs::remove_dir_all(manifest.storage_home()).expect("delete storage");
+        assert!(matches!(
+            service.probe_workspace_delta(Some(&root), None).await,
+            Ok(WorkspaceDeltaProbe::NotSeedable)
+        ));
+        manager.close();
     }
 
     #[tokio::test]

@@ -74,7 +74,9 @@ pub enum WorkspaceDeltaProbe {
   storage directory was deleted maps to `NotSeedable` (mirroring `info`'s
   `indexed = metadata_indexed && storage_exists`), so the strict path keeps
   today's self-healing Rescan instead of hard-failing (post-impl review
-  finding 1).
+  finding 1). The lock name is diagnostics only (mutual exclusion comes from
+  the shared home lock); the signal-aware wait is what bounds a cancelled
+  caller.
 - Path form: workspace-relative `SourcePath`, the form `ChangeScope::
   from_changes` accepts directly (pipeline.rs:2328-2346).
 
@@ -210,7 +212,7 @@ Cell prefix: `cold_seed_*` (daemon), `delta_probe_*` (engine).
 | cold_seed_implicit_seed_degrades_when_the_watcher_cannot_start | `ensure_watching` fails ⇒ warn + today's full submit, no error (R1-3) | implicit submit newly failing on watcher-less roots | yes |
 | cold_seed_watcher_event_racing_the_seed_unions_into_one_job | seed + concurrent watcher batch ⇒ one narrow job carrying both | lost watcher receipts | yes |
 | cold_seed_template_mismatched_strict_refresh_terminates | foreign-template strict refresh + `Stale` probe ⇒ a job is submitted, no spin (R1-2) | livelock in the probe branch | yes |
-| cold_seed_rebuild_required_error_propagates | compatibility error ⇒ error, no job | seed masking a hard rebuild | guard |
+| cold_seed_rebuild_required_error_propagates | probe error (the RebuildRequired carrier) ⇒ strict refresh errors, never silently rescans — landed as `cold_seed_strict_probe_error_propagates`, which pins the same `?` propagation for every probe error class | swallowed engine errors | yes |
 | strict-priority + debounce suites | existing #165/#163 cells green | regression | suite |
 | delta_probe_paths_match_compute_diff | engine: added/modified/pending/deleted mapping, `Ready`, missing manifest | mapping defects | yes |
 | delta_probe_subdirectory_root_returns_workspace_relative_paths | probe a nested root ⇒ paths relative to the workspace root, job-processable (R1-5) | probe/job workspace-root skew | yes |

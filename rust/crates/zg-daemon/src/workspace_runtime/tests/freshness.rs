@@ -1590,7 +1590,8 @@ async fn cold_seed_missing_manifest_falls_back_to_full_scan() {
 }
 
 /// A delta past the dirty-set cap cannot be represented as paths: the set
-/// overflows and the next submit degrades to a full scan.
+/// overflows and the next submit degrades to a full scan. A delta at
+/// exactly the cap stays narrow.
 #[tokio::test]
 async fn cold_seed_delta_overflows_to_a_full_scan() {
     let executor = Arc::new(RecordingExecutor::default());
@@ -1609,6 +1610,54 @@ async fn cold_seed_delta_overflows_to_a_full_scan() {
         executor.calls.lock().expect("calls")[0].changes,
         [IndexChange::Rescan],
         "an unrepresentable delta degrades to a full scan"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// A delta at exactly the cap (1024 entries) stays representable: the
+/// boundary is `> cap`, not `>= cap`.
+#[tokio::test]
+async fn cold_seed_delta_at_the_cap_stays_narrow() {
+    let executor = Arc::new(RecordingExecutor::default());
+    let exact: Vec<IndexChange> = (0..1024)
+        .map(|index| IndexChange::Upsert(format!("gap/file-{index}.rs").into()))
+        .collect();
+    stage_probe(&executor, WorkspaceDeltaProbe::Stale(exact.clone()));
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
+    assert!(
+        manager
+            .refresh_index(options.clone(), true)
+            .await
+            .expect("boundary refresh")
+    );
+    assert_eq!(
+        executor.calls.lock().expect("calls")[0].changes.len(),
+        1024,
+        "a delta at exactly the cap drains narrowly"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// The seeding guard (issue #171): a held flag must make the contended seed
+/// skip and degrade to today's full-scan submit — never a second recording
+/// of the same delta.
+#[tokio::test]
+async fn cold_seed_contended_seed_skips_instead_of_double_recording() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    assert!(!runtime.hold_seeding_for_tests(), "the flag starts clear");
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("implicit index under contention");
+    assert!(
+        executor.calls.lock().expect("calls")[0].changes.is_empty(),
+        "a contended seed degrades to today's full-scan scope"
     );
     manager.shutdown_all().await.expect("shutdown");
 }
@@ -1632,18 +1681,22 @@ async fn cold_seed_implicit_window_changes_are_captured_by_the_second_probe() {
         .submit_index(options.clone(), true)
         .await
         .expect("implicit cold index");
+    let changes = executor.calls.lock().expect("calls")[0].changes.clone();
     assert_eq!(
-        executor.calls.lock().expect("calls")[0].changes.len(),
-        2,
-        "the seeded job carries the post-activation delta: {:?}",
-        executor.calls.lock().expect("calls")[0].changes
+        changes,
+        [
+            IndexChange::Upsert("gap/a.rs".into()),
+            IndexChange::Upsert("late/b.rs".into()),
+        ],
+        "the seeded job carries exactly the post-activation delta"
     );
     manager.shutdown_all().await.expect("shutdown");
 }
 
 /// Probe-first ordering (issue #171): an unseedable first probe must never
-/// start a watcher — a failed first index keeps today's no-watcher
-/// contract — and the second probe must never run.
+/// start a watcher, and the second probe must never run. The job is made
+/// to fail so the only possible watcher would be the seed hook's — a
+/// failed first index keeps today's no-watcher contract.
 #[tokio::test]
 async fn cold_seed_implicit_probe_first_never_starts_a_watcher() {
     let executor = Arc::new(RecordingExecutor::default());
@@ -1652,6 +1705,9 @@ async fn cold_seed_implicit_probe_first_never_starts_a_watcher() {
         Some(WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert(
             "gap/a.rs".into(),
         )]));
+    executor
+        .fail
+        .store(true, std::sync::atomic::Ordering::Release);
     let workspace = tempdir().expect("workspace");
     let root = workspace.path().canonicalize().expect("root");
     let (sender, receiver) = mpsc::channel(1);
@@ -1669,10 +1725,15 @@ async fn cold_seed_implicit_probe_first_never_starts_a_watcher() {
         root: Some(root),
         ..IndexOptions::default()
     };
-    manager
+    let failed = manager
         .submit_index(options.clone(), true)
         .await
-        .expect("implicit index without a seed");
+        .expect("failed job should remain inspectable");
+    assert_eq!(
+        failed.job.state,
+        crate::job_scheduler::JobState::Failed,
+        "the fixture job fails so no post-success watcher can start"
+    );
     assert!(
         watchers.watches.lock().expect("watches").is_empty(),
         "an unseedable probe must not start a watcher"

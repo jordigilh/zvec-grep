@@ -2180,10 +2180,12 @@ mod tests {
         drops: AtomicUsize,
         fail: AtomicBool,
         probe: Mutex<Option<WorkspaceDeltaProbe>>,
-        /// One-shot probe reply (issue #171): returned by the NEXT probe call
-        /// and cleared, so cells can discriminate the two probes of the
+        /// One-shot probe reply (issue #171): returned by the SECOND probe
+        /// call and cleared, so cells can discriminate the two probes of the
         /// implicit cold-start seed.
         next_probe: Mutex<Option<WorkspaceDeltaProbe>>,
+        /// Probe call counter backing `next_probe`'s second-call semantics.
+        probe_calls: AtomicUsize,
         /// Probe failure switch: pins that strict refreshes propagate probe
         /// errors instead of swallowing them.
         fail_probe: AtomicBool,
@@ -2219,14 +2221,18 @@ mod tests {
             if self.fail_probe.load(Ordering::Acquire) {
                 return Err(EngineError::internal("fixture probe failed"));
             }
-            let mut next = self
-                .next_probe
-                .lock()
-                .expect("next probe should be writable");
-            if next.is_some() {
-                return Ok(next.take());
+            // First call answers from the static field; the one-shot reply is
+            // reserved for the SECOND call (the post-activation re-probe of
+            // the cold-start seed), matching the production call order.
+            if self.probe_calls.fetch_add(1, Ordering::AcqRel) >= 1 {
+                let mut next = self
+                    .next_probe
+                    .lock()
+                    .expect("next probe should be writable");
+                if next.is_some() {
+                    return Ok(next.take());
+                }
             }
-            drop(next);
             Ok(self.probe.lock().expect("probe should be readable").clone())
         }
 
