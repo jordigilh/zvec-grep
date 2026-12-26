@@ -4257,7 +4257,7 @@ mod tests {
         );
         assert_eq!(
             resolved, root,
-            "the delta's root is the resolved workspace the request root itself"
+            "the delta's root is the resolved workspace, which is the request root itself"
         );
 
         // A subdirectory resolves to the PARENT workspace — the way search

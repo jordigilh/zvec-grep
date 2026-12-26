@@ -333,6 +333,19 @@ until this round.
 All 203 daemon cells and 709 engine cells green under both fixes; the
 churn cells pin the unchanged join semantics for mid-job events.
 
+## Round 22 — ensemble after the owner-directed fixes
+
+Run1 of the clean re-run was killed again (SIGKILL, 3 of 4 runs
+survived). The union from the 3 surviving runs:
+
+| # | Cluster (corroboration) | Disposition |
+|---|------------------------|-------------|
+| 1 | Same-content Modified candidates dropped from the delta while a full pass would re-index them (1/4) | **Rebutted**: the full pass's re-index of an unchanged file is wasted work — `resolve_status_modifications` correctly confirms the content hash matches, so the delta's "nothing to do" is the correct answer. The full scan is the one doing unnecessary re-embedding, not the delta |
+| 2 | Garbled assert message: "the resolved workspace the request root itself" (2/4) | **Fixed**: "the resolved workspace, which is the request root itself" |
+
+The prior attempt's only surviving run (run1) returned zero findings at
+this HEAD — the first clean single-run pass in the ensemble form.
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the
