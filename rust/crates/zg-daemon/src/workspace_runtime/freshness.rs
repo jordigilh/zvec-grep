@@ -176,11 +176,6 @@ impl WorkspaceRuntime {
         self.invalidate_status();
     }
 
-    /// Records a watcher batch's changes at the exact instant the dirty
-    /// revision advances, under the dirty-set lock (issue #168): a concurrent
-    /// drain sees the revision and the entries together or neither. A Rescan
-    /// change (or a set past its cap) marks the set overflowed — the delta is
-    /// no longer representable as paths and the next submit is a full scan.
     /// Appends one change under a pre-acquired dirty-set lock, skipping
     /// duplicates (issue #171). Returns true when the append overflowed the
     /// cap (entries cleared, overflow armed; the caller owns
@@ -197,6 +192,11 @@ impl WorkspaceRuntime {
         false
     }
 
+    /// Records a watcher batch's changes at the exact instant the dirty
+    /// revision advances, under the dirty-set lock (issue #168): a concurrent
+    /// drain sees the revision and the entries together or neither. A Rescan
+    /// change (or a set past its cap) marks the set overflowed — the delta is
+    /// no longer representable as paths and the next submit is a full scan.
     pub(super) fn record_watcher_batch(&self, changes: &[IndexChange]) -> u64 {
         let mut set = lock(&self.dirty_changes);
         let revision = self.dirty_revision.fetch_add(1, Ordering::AcqRel) + 1;
