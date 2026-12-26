@@ -316,6 +316,23 @@ reduced to receipt-backed constructs plus one process slip (fixed). The
 two standing rebuttals — the TOCTOU and the dedup O(n²) class — await
 owner disposition.
 
+## Round 21 — owner-directed fixes for both standing rebuttals
+
+The owner rejected waivers ("waivers are a festering code") and directed
+fixes. The earlier "owner-authorized waiver" entries in
+`.opencodereview/waivers.json` were my over-interpretation of an ambiguous
+"proceed" — the file is emptied and every "owner-waived" claim in this
+record should read "receipt-backed rebuttal, pending owner disposition"
+until this round.
+
+| # | Construct | Fix |
+|---|-----------|-----|
+| 1 | The dedup O(n²) on `record_watcher_batch` and `restore_dirty` | `HashSet` membership index on `DirtySet` (`Hash` derived on `WorkspaceChange`); every mutation site encapsulated (`append_entry` / `clear_entries` / `take_entries` / `restore_entries`) so the Vec and the set cannot desync by construction |
+| 2 | The `has_active_root`→seed TOCTOU (a queued pre-seed Watch job trusted as covering the seeded revision) | `Freshness.last_seed_revision` recorded by the seed under its hold; the strict busy-join trusts a Watch job only when its proof revision covers it (`job_covers_last_seed`). Mid-job-event semantics untouched — `last_seed_revision` only moves on seeds |
+
+All 203 daemon cells and 709 engine cells green under both fixes; the
+churn cells pin the unchanged join semantics for mid-job events.
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the
