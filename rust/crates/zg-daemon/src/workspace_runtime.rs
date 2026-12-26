@@ -599,7 +599,17 @@ impl WorkspaceRuntimeManager {
                         &changes,
                     ) =>
             {
-                if runtime.seed_manifest_delta(&changes, expected_epoch) {
+                // The active-job guard sits immediately before the seed:
+                // the awaits above (activation, barrier, re-probe) are
+                // seconds-wide windows in which a watch flush could submit
+                // a job, and a seed landing beside it would look covered at
+                // the next strict join (issue #171).
+                if !self
+                    .inner
+                    .scheduler
+                    .has_active_root(&runtime.canonical_root)
+                    && runtime.seed_manifest_delta(&changes, expected_epoch)
+                {
                     debug!(
                         root = %runtime.canonical_root.display(),
                         changes = changes.len(),

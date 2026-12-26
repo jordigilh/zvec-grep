@@ -232,6 +232,17 @@ Four findings on the pass-2 fix tree:
 | 3 medium | The seed gate treated an overflowed set (entries cleared) as a cold root and seeded into it — wasted scan, misleading marks | Fixed: both seed gates check `full_scan_owed()` before seeding |
 | 4 high | Check-then-act race on the `has_active_root` guard (a job queued in the window between check and seed) | Rebutted with receipt: the residual reproduces #169's deliberate join-site semantics — a joining caller's "fresh" is generation-relative, never set-empty-guaranteed (pinned by `strict_wait_returns_after_the_captured_generation_during_watcher_churn` and the bounded-admission cells); the guard closed the realistic interleaving, and the airtight join-side fix (require an empty set at join) would change pinned availability behavior under churn — an owner-gated semantic decision, not a surgical fix |
 
+## Round 16 — OCR gate, fourth CodeRabbit batch
+
+Four mediums; two fixed, two rebutted:
+
+| # | Finding | Disposition |
+|---|---------|-------------|
+| 1 medium | The strict arm's `has_active_root` is non-atomic with the seed | Rebutted: the guard evaluates immediately before `seed_manifest_delta` in the same expression — a microsecond window; the airtight join-side fix changes pinned #169 generation-relative semantics (round-14 receipt) |
+| 2 medium | The implicit path's `has_active_root` sat before three seconds-wide awaits (activation, barrier, re-probe) — a watch flush could submit a job mid-seed | Fixed: the guard moved immediately before the seed, after the re-probe |
+| 3 medium | `probe_budgets` recorded but "never read" | Rebutted as a false positive: read by `cold_seed_probe_receives_the_callers_lock_budget` (tests/freshness.rs), which pins both the zero-budget implicit probes and the caller-budget strict probes |
+| 4 medium | The strict arm's `!peek.full_scan_owed()` uses a peek captured before the probe await — overflow raised mid-probe slips a wasted seed through | Fixed airtight: `seed_manifest_delta` rejects an overflowed set under its freshness hold, so no seed can mark debt clear over an overflow regardless of peek staleness; the arm's peek check remains a cheap early filter |
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the

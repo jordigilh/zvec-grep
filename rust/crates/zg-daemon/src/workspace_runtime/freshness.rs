@@ -359,6 +359,15 @@ impl WorkspaceRuntime {
                 self.seeding.store(false, Ordering::Release);
                 return false;
             }
+            // An overflowed set owes a full scan: seeding into it would
+            // discard the entries (overflow) while marking the debt clear —
+            // checked under the same hold, so a Rescan batch raising
+            // overflow mid-probe cannot slip a wasted seed through
+            // (issue #171).
+            if lock(&self.dirty_changes).overflow {
+                self.seeding.store(false, Ordering::Release);
+                return false;
+            }
             self.record_watcher_batch(changes);
             state.probe_required = false;
             state.reconciled_epoch = state.required_epoch;
