@@ -4247,7 +4247,7 @@ mod tests {
         );
         // The same delta is reported from a subdirectory root: the probe and
         // the index job resolve the same workspace, so the seeded relative
-        // paths join onto the same root (issue #171, R2-F5).
+        // paths join onto the same root (issue #171).
         let probe = service
             .probe_workspace_delta(Some(&root.join("sub")), None)
             .await
