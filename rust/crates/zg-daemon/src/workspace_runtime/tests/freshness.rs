@@ -1,5 +1,6 @@
 use super::*;
 use crate::job_scheduler::{JobReason, JobState};
+use crate::workspace_runtime::strict_seed_admissible;
 use zg_engine::api::index::options::WorkspaceDeltaProbe;
 
 fn fixture(
@@ -1826,6 +1827,25 @@ async fn cold_seed_strict_contended_seed_maps_to_today_rescan() {
         "a contended seed maps to today's Rescan, not a narrow job"
     );
     manager.shutdown_all().await.expect("shutdown");
+}
+
+/// The strict seed's trust condition: a dead watcher or an empty delta must
+/// both fall back to today's rescan (issue #171).
+#[test]
+fn cold_seed_strict_seed_requires_an_active_watcher_and_a_non_empty_delta() {
+    let delta = [IndexChange::Upsert("gap/a.rs".into())];
+    assert!(
+        strict_seed_admissible(true, &delta),
+        "an active watcher with a delta may seed"
+    );
+    assert!(
+        !strict_seed_admissible(false, &delta),
+        "a dead watcher must not seed: the post-scan window is unaccounted"
+    );
+    assert!(
+        !strict_seed_admissible(true, &[]),
+        "an empty delta seeds nothing"
+    );
 }
 
 /// The gateway's dominant cold-start shape: an implicit manual index on a

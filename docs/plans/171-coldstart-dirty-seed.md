@@ -95,10 +95,12 @@ async fn probe_freshness(&self, root: &Path, signal: Option<CancellationToken>)
 port gains the caller's `CancellationToken` so the scan is cancellable —
 `get_workspace_index_status` already accepts a signal (pipeline.rs:291).
 
-R1-5 invariant: the probe and the index job both resolve the workspace via
-`find_nearest_workspace` on the SAME daemon-canonical root, so the seeded
-relative paths join onto the same workspace root in `ChangeScope` — pinned by
-an engine cell probing a subdirectory root.
+R1-5 invariant, corrected by the OCR gate (round 7): the probe resolves the
+workspace EXACTLY as the index job does (`workspace_index_location` on the
+daemon-canonical root) — the job never climbs to a parent workspace, so the
+seeded relative paths always join onto the same root the job indexes. A
+subdirectory without its own manifest probes `NotSeedable` and keeps today's
+full-scan fallback.
 
 R1-6 precision: a seeded (scoped) job costs O(changed + pending +
 stored-records) — `list_files()` and `include_unfinished` (pipeline.rs:470,

@@ -767,7 +767,10 @@ impl WorkspaceRuntimeManager {
                         .await?
                     {
                         Some(WorkspaceDeltaProbe::Stale(changes))
-                            if !changes.is_empty() && runtime.seed_manifest_delta(&changes) =>
+                            if strict_seed_admissible(
+                                runtime.watcher_active.load(Ordering::Acquire),
+                                &changes,
+                            ) && runtime.seed_manifest_delta(&changes) =>
                         {
                             debug!(
                                 root = %runtime.canonical_root.display(),
@@ -2060,6 +2063,15 @@ fn index_template(options: &IndexOptions) -> IndexOptions {
     template.scan = ScanRulesUpdate::default();
     template.embedding = None;
     template
+}
+
+/// The strict seed's trust condition (issue #171): the manifest delta may
+/// only replace the rescan when a watcher is active — it accounts for every
+/// change after the probe's scan. A watcher that died mid-refresh leaves
+/// that window unaccounted, so the arm falls to today's not-ready flow and
+/// the rescan's full proof reconciles.
+fn strict_seed_admissible(watcher_active: bool, changes: &[IndexChange]) -> bool {
+    watcher_active && !changes.is_empty()
 }
 
 /// An implicit index request (issue #168): no explicit change scope, no

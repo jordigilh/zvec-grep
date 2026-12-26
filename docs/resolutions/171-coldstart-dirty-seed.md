@@ -121,6 +121,19 @@ sweep found the same hazard in `restore_dirty`): duplicate receipts
 for one path are kept (a delete followed by an upsert is a real state
 change). Pinned by `cold_seed_duplicate_receipts_count_once`.
 
+## Round 7 — OCR gate, second wave
+
+Re-runs are non-idempotent (the skill's receipt): round 2's truncation hid
+one finding, the full-capture re-run surfaced two new ones, and the earlier
+root-resolution finding did not re-derive — my own code trace confirmed it
+as real anyway. Findings and dispositions:
+
+| # | Finding | Disposition |
+|---|---------|-------------|
+| 1 | Root-resolution asymmetry: the probe climbed via `find_nearest_workspace` while the index job resolves the requested root's own workspace — a subdirectory request would seed parent-relative paths into a child-rooted job | Fixed: the probe resolves via `workspace_index_location` exactly as the job does; an un-manifested subdirectory probes `NotSeedable`; the engine cell pins it; plan R1-5 corrected |
+| 2 | The strict seed arm did not require an active watcher (a watcher dying mid-refresh would leave the post-scan window unaccounted while the seed wiped the death debt) | Fixed: `strict_seed_admissible(watcher_active, changes)` gates the arm; pinned by a predicate cell |
+| 3 | The dedup's linear entry scan is O(entries) per push | Rebutted: `DIRTY_SET_CAP = 1024` bounds the scan (≤ ~1M equality compares per worst-case batch, microseconds); the Vec+HashSet alternative introduces a desync bug class across the five entry mutation sites — the bound is the safer engineering |
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the

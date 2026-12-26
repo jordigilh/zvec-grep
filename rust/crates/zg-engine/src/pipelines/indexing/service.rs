@@ -1130,9 +1130,12 @@ impl WorkspaceIndexService {
         signal: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<WorkspaceDeltaProbe, EngineError> {
         let requested_root = resolve_root(root)?;
-        let Some(location) = find_nearest_workspace(&requested_root)? else {
-            return Ok(WorkspaceDeltaProbe::NotSeedable);
-        };
+        // Resolve the workspace EXACTLY as the index job does (issue #171):
+        // the seeded delta must be relative to the same root the job will
+        // index. A requested subdirectory without its own manifest is not
+        // seedable — the caller falls back to today's full scan rather than
+        // seeding parent-relative paths into a child-rooted job.
+        let location = workspace_index_location(&requested_root)?;
         // A signal-aware wait so a cancelled caller never hangs behind a
         // running index write lock; the lock name is diagnostics only
         // (issue #171).
@@ -4166,13 +4169,10 @@ mod tests {
     /// The delta probe reports exactly the paths a full index pass would
     /// repair (issue #171): upserts for added and modified files, deletes for
     /// stored files missing from the scan, `Ready` when nothing is pending,
-    /// and `NotSeedable` without a manifest. Paths stay workspace-relative
-    /// even when a subdirectory is probed, and an mtime-only touch with
-    /// identical content leaves the path list.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one scenario spans index, delta probes, repairs, and subdirectory resolution"
-    )]
+    /// and `NotSeedable` without a manifest — including a subdirectory
+    /// without a manifest of its own, whose job would index a child
+    /// workspace. An mtime-only touch with identical content leaves the path
+    /// list.
     #[tokio::test]
     async fn probe_workspace_delta_reports_the_manifest_delta_paths() {
         use crate::api::index::options::{WorkspaceChange, WorkspaceDeltaProbe};
@@ -4217,15 +4217,6 @@ mod tests {
             ),
             "a freshly indexed workspace reports no delta"
         );
-        assert!(
-            matches!(
-                service
-                    .probe_workspace_delta(Some(&root.join("sub")), None)
-                    .await,
-                Ok(WorkspaceDeltaProbe::Ready)
-            ),
-            "probing a subdirectory resolves the same workspace"
-        );
 
         std::fs::write(root.join("sub/a.txt"), "orchard rows extended").expect("modify a");
         std::fs::write(root.join("sub/b.txt"), "a brand new file").expect("add b");
@@ -4246,19 +4237,19 @@ mod tests {
             ],
             "the delta carries the added, modified, and deleted paths, workspace-relative"
         );
-        // The same delta is reported from a subdirectory root: the probe and
-        // the index job resolve the same workspace, so the seeded relative
-        // paths join onto the same root (issue #171).
-        let probe = service
-            .probe_workspace_delta(Some(&root.join("sub")), None)
-            .await
-            .expect("subdirectory delta probe");
-        let WorkspaceDeltaProbe::Stale(sub_changes) = probe else {
-            panic!("the subdirectory probe must report the same stale delta");
-        };
-        assert_eq!(
-            sub_changes, changes,
-            "a subdirectory probe reports workspace-relative paths, unchanged"
+
+        // A subdirectory is not seedable: the probe resolves the workspace
+        // exactly as the index job does, and a job on the subdirectory would
+        // index it as a child workspace — seeding the parent's delta would
+        // join parent-relative paths onto the wrong root (issue #171).
+        assert!(
+            matches!(
+                service
+                    .probe_workspace_delta(Some(&root.join("sub")), None)
+                    .await,
+                Ok(WorkspaceDeltaProbe::NotSeedable)
+            ),
+            "a subdirectory without its own manifest is not seedable"
         );
 
         service
