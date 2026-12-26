@@ -577,7 +577,9 @@ impl WorkspaceRuntimeManager {
             .probe_freshness(canonical_root, signal, lock_timeout_ms)
             .await
         {
-            Ok(Some(WorkspaceDeltaProbe::Stale(changes))) if !changes.is_empty() => {
+            Ok(Some(WorkspaceDeltaProbe::Stale(changes)))
+                if seed_admissible(runtime.watcher_active.load(Ordering::Acquire), &changes) =>
+            {
                 if runtime.seed_manifest_delta(&changes, expected_epoch) {
                     debug!(
                         root = %runtime.canonical_root.display(),
@@ -804,7 +806,7 @@ impl WorkspaceRuntimeManager {
                     let mut seeded = false;
                     match probe {
                         Some(WorkspaceDeltaProbe::Stale(changes)) => {
-                            if strict_seed_admissible(
+                            if seed_admissible(
                                 runtime.watcher_active.load(Ordering::Acquire),
                                 &changes,
                             ) && runtime.seed_manifest_delta(&changes, expected_epoch)
@@ -2119,12 +2121,12 @@ fn index_template(options: &IndexOptions) -> IndexOptions {
     template
 }
 
-/// The strict seed's trust condition (issue #171): the manifest delta may
-/// only replace the rescan when a watcher is active — it accounts for every
+/// The seed's trust condition (issue #171): the manifest delta may only
+/// replace the rescan when a watcher is active — it accounts for every
 /// change after the probe's scan. A watcher that died mid-refresh leaves
-/// that window unaccounted, so the arm falls to today's not-ready flow and
-/// the rescan's full proof reconciles.
-fn strict_seed_admissible(watcher_active: bool, changes: &[IndexChange]) -> bool {
+/// that window unaccounted, so the seed falls to today's not-ready flow
+/// and the rescan's full proof reconciles. Shared by both seed paths.
+fn seed_admissible(watcher_active: bool, changes: &[IndexChange]) -> bool {
     watcher_active && !changes.is_empty()
 }
 

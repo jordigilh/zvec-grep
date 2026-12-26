@@ -1,6 +1,6 @@
 use super::*;
 use crate::job_scheduler::{JobReason, JobState};
-use crate::workspace_runtime::strict_seed_admissible;
+use crate::workspace_runtime::seed_admissible;
 use zg_engine::api::index::options::WorkspaceDeltaProbe;
 
 fn fixture(
@@ -1906,23 +1906,20 @@ async fn cold_seed_rejects_a_seed_over_a_bumped_epoch() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
-/// The strict seed's trust condition: a dead watcher or an empty delta must
-/// both fall back to today's rescan (issue #171).
+/// The seed's trust condition, shared by both seed paths: a dead watcher or
+/// an empty delta must both fall back to today's rescan (issue #171).
 #[test]
-fn cold_seed_strict_seed_requires_an_active_watcher_and_a_non_empty_delta() {
+fn cold_seed_seed_requires_an_active_watcher_and_a_non_empty_delta() {
     let delta = [IndexChange::Upsert("gap/a.rs".into())];
     assert!(
-        strict_seed_admissible(true, &delta),
+        seed_admissible(true, &delta),
         "an active watcher with a delta may seed"
     );
     assert!(
-        !strict_seed_admissible(false, &delta),
+        !seed_admissible(false, &delta),
         "a dead watcher must not seed: the post-scan window is unaccounted"
     );
-    assert!(
-        !strict_seed_admissible(true, &[]),
-        "an empty delta seeds nothing"
-    );
+    assert!(!seed_admissible(true, &[]), "an empty delta seeds nothing");
 }
 
 /// The gateway's dominant cold-start shape: an implicit manual index on a
