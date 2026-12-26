@@ -321,9 +321,18 @@ impl WorkspaceRuntime {
     /// (`complete_reconciliation_probe`'s precedent), with one difference:
     /// the seeded entries stay pending, because they ARE the debt. Lock
     /// order mirrors that precedent: dirty lock, released; freshness lock,
-    /// released; dirty lock again — never nested.
+    /// released; dirty lock again — never nested. The seeding flag admits
+    /// one recorder at a time: a concurrent seed of the same cold root
+    /// skips instead of double-counting toward the cap.
     pub(super) fn seed_manifest_delta(&self, changes: &[IndexChange]) -> bool {
         if changes.is_empty() {
+            return false;
+        }
+        if self
+            .seeding
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
             return false;
         }
         self.record_watcher_batch(changes);
@@ -337,6 +346,7 @@ impl WorkspaceRuntime {
             dirty.last_full_scan = Some(std::time::Instant::now());
             dirty.narrow_jobs_since_full = 0;
         }
+        self.seeding.store(false, Ordering::Release);
         self.invalidate_status();
         true
     }

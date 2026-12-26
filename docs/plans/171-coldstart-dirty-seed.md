@@ -70,7 +70,11 @@ pub enum WorkspaceDeltaProbe {
   running index write lock, and diagnostics do not conflate with `info`.
 - `Stale` is returned whenever the manifest is compatible and indexed —
   including `Failed` deltas (failed/pending files are `Upsert` paths, the
-  same repair a full scan would perform).
+  same repair a full scan would perform) — and a `Current` manifest whose
+  storage directory was deleted maps to `NotSeedable` (mirroring `info`'s
+  `indexed = metadata_indexed && storage_exists`), so the strict path keeps
+  today's self-healing Rescan instead of hard-failing (post-impl review
+  finding 1).
 - Path form: workspace-relative `SourcePath`, the form `ChangeScope::
   from_changes` accepts directly (pipeline.rs:2328-2346).
 
@@ -211,7 +215,10 @@ Cell prefix: `cold_seed_*` (daemon), `delta_probe_*` (engine).
 | delta_probe_paths_match_compute_diff | engine: added/modified/pending/deleted mapping, `Ready`, missing manifest | mapping defects | yes |
 | delta_probe_subdirectory_root_returns_workspace_relative_paths | probe a nested root ⇒ paths relative to the workspace root, job-processable (R1-5) | probe/job workspace-root skew | yes |
 | delta_probe_mtime_only_modifications_recheck | `resolve_status_modifications` retained in the delta path | stale-mtime false delta | yes |
-| delta_probe_excluded_pending_file_deletes | stored-not-indexed + scan-excluded ⇒ seeded `Delete` ends deleted after the narrow job, not re-indexed via `include_unfinished` (R2-F4) | seeded delta diverging from full-scan repair | yes |
+| delta_probe_excluded_pending_file_deletes | stored-not-indexed + scan-excluded ⇒ delta delete, so the seeded narrow job ends deleting it like a full scan (R2-F4; pinned at the `compute_diff` level — `pending_stored_records_missing_from_the_scan_are_delta_deletes` — the same sweep a full pass runs; the full seeded-job integration fixture was deferred with receipt: reviewer code-walk confirmed the `include_unfinished` interplay converges) | seeded delta diverging from full-scan repair | yes |
+| cold_seed_implicit_window_changes_are_captured_by_the_second_probe | probe1 → activation → probe2: the seed uses the post-activation delta | single-probe seed losing the activation window | yes |
+| cold_seed_implicit_probe_first_never_starts_a_watcher | unseedable probe1 ⇒ no watcher, probe2 never runs | pre-submit watcher on a failed first index | yes |
+| cold_seed_strict_probe_error_propagates | probe error ⇒ strict refresh errors, never silently rescans | swallowed engine errors | yes |
 
 RED strategy: commit 1 lands the engine probe + port shape + fakes with the
 daemon still treating `Stale` as not-ready (today's `Rescan`). Cells run RED

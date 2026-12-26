@@ -4233,6 +4233,33 @@ mod tests {
         );
     }
 
+    /// A stored not-indexed record the scan never sees (excluded by scan
+    /// rules, or deleted) lands in the delta's deleted set (issue #171): a
+    /// seeded narrow job — whose `include_unfinished` re-adds the record to
+    /// the scope — ends deleting it, the same terminal state a full scan
+    /// produces.
+    #[test]
+    fn pending_stored_records_missing_from_the_scan_are_delta_deletes() {
+        let stored = FileRecord {
+            id: FileId::new(7),
+            relative_path: SourcePath::new(PathBuf::from("excluded/secret.env"))
+                .expect("valid source path"),
+            snapshot: FileSnapshot {
+                size_bytes: 32,
+                modified_epoch_ms: Some(1),
+                content_hash: Some("hash".to_owned()),
+            },
+            index_status: FileIndexStatus::NotIndexed,
+        };
+        let diff = compute_diff(Vec::new(), std::slice::from_ref(&stored));
+        assert_eq!(diff.deleted.len(), 1);
+        assert_eq!(
+            diff.deleted[0].relative_path.to_path_buf(),
+            PathBuf::from("excluded/secret.env")
+        );
+        assert_eq!(diff.pending, 0, "an unseen record is never a candidate");
+    }
+
     #[tokio::test]
     async fn classification_errors_stay_with_files_and_missing_timestamps_are_not_cached() {
         let directory = tempdir().expect("temporary directory");

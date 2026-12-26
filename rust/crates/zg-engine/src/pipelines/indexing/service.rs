@@ -1151,6 +1151,12 @@ impl WorkspaceIndexService {
         if !is_indexed(&manifest) || manifest.workspace.index == IndexState::Disabled {
             return Ok(WorkspaceDeltaProbe::NotSeedable);
         }
+        // Mirror info's `indexed = metadata_indexed && storage_exists`: a
+        // Current manifest whose storage directory was deleted is not
+        // seedable — the caller must rebuild it, not hard-fail (issue #171).
+        if !IndexStore::exists(&manifest.storage_home())? {
+            return Ok(WorkspaceDeltaProbe::NotSeedable);
+        }
         let storage = IndexStore::open(WorkspaceIndexStorageOptions::ReadOnly {
             storage_path: manifest.storage_home(),
         })?;
@@ -4162,6 +4168,10 @@ mod tests {
     /// and `NotSeedable` without a manifest. Paths stay workspace-relative
     /// even when a subdirectory is probed, and an mtime-only touch with
     /// identical content leaves the path list.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario spans index, delta probes, repairs, and subdirectory resolution"
+    )]
     #[tokio::test]
     async fn probe_workspace_delta_reports_the_manifest_delta_paths() {
         use crate::api::index::options::{WorkspaceChange, WorkspaceDeltaProbe};
@@ -4234,6 +4244,20 @@ mod tests {
                 WorkspaceChange::Delete(PathBuf::from("sub/c.txt")),
             ],
             "the delta carries the added, modified, and deleted paths, workspace-relative"
+        );
+        // The same delta is reported from a subdirectory root: the probe and
+        // the index job resolve the same workspace, so the seeded relative
+        // paths join onto the same root (issue #171, R2-F5).
+        let probe = service
+            .probe_workspace_delta(Some(&root.join("sub")), None)
+            .await
+            .expect("subdirectory delta probe");
+        let WorkspaceDeltaProbe::Stale(sub_changes) = probe else {
+            panic!("the subdirectory probe must report the same stale delta");
+        };
+        assert_eq!(
+            sub_changes, changes,
+            "a subdirectory probe reports workspace-relative paths, unchanged"
         );
 
         service

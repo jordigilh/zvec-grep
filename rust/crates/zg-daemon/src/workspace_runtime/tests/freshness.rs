@@ -1613,6 +1613,108 @@ async fn cold_seed_delta_overflows_to_a_full_scan() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
+/// The load-bearing second probe (issue #171): a change landing between the
+/// first scan and watcher activation must reach the seeded job — the seed
+/// uses the post-activation delta, never the stale first scan.
+#[tokio::test]
+async fn cold_seed_implicit_window_changes_are_captured_by_the_second_probe() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    *executor.next_probe.lock().expect("next probe") = Some(WorkspaceDeltaProbe::Stale(vec![
+        IndexChange::Upsert("gap/a.rs".into()),
+        IndexChange::Upsert("late/b.rs".into()),
+    ]));
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("implicit cold index");
+    assert_eq!(
+        executor.calls.lock().expect("calls")[0].changes.len(),
+        2,
+        "the seeded job carries the post-activation delta: {:?}",
+        executor.calls.lock().expect("calls")[0].changes
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// Probe-first ordering (issue #171): an unseedable first probe must never
+/// start a watcher — a failed first index keeps today's no-watcher
+/// contract — and the second probe must never run.
+#[tokio::test]
+async fn cold_seed_implicit_probe_first_never_starts_a_watcher() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(&executor, WorkspaceDeltaProbe::NotSeedable);
+    *executor.next_probe.lock().expect("next probe") =
+        Some(WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert(
+            "gap/a.rs".into(),
+        )]));
+    let workspace = tempdir().expect("workspace");
+    let root = workspace.path().canonicalize().expect("root");
+    let (sender, receiver) = mpsc::channel(1);
+    let watchers = Arc::new(ManualWatcherFactory {
+        receiver: Arc::new(tokio::sync::Mutex::new(receiver)),
+        watches: Mutex::new(Vec::new()),
+        closes: Arc::new(AtomicUsize::new(0)),
+    });
+    let manager = WorkspaceRuntimeManager::new(
+        executor.clone(),
+        watchers.clone(),
+        SchedulerConfig::default(),
+    );
+    let options = IndexOptions {
+        root: Some(root),
+        ..IndexOptions::default()
+    };
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("implicit index without a seed");
+    assert!(
+        watchers.watches.lock().expect("watches").is_empty(),
+        "an unseedable probe must not start a watcher"
+    );
+    assert!(
+        executor.next_probe.lock().expect("next probe").is_some(),
+        "the second probe must never run after an unseedable first probe"
+    );
+    assert!(
+        executor.calls.lock().expect("calls")[0].changes.is_empty(),
+        "the unseedable cold start keeps today's full-scan scope"
+    );
+    drop(sender);
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// A probe error on the strict path propagates: a failed engine probe must
+/// fail the refresh, never degrade into a silent rescan (the implicit path
+/// is the only best-effort seed).
+#[tokio::test]
+async fn cold_seed_strict_probe_error_propagates() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    executor
+        .fail_probe
+        .store(true, std::sync::atomic::Ordering::Release);
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
+    let error = manager
+        .refresh_index(options.clone(), true)
+        .await
+        .expect_err("a failed probe must fail the strict refresh");
+    assert_eq!(
+        error.message(),
+        "fixture probe failed",
+        "the probe error reaches the caller verbatim"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
 /// The gateway's dominant cold-start shape: an implicit manual index on a
 /// restart-shaped runtime must seed the delta and pay O(edits), not O(repo).
 #[tokio::test]

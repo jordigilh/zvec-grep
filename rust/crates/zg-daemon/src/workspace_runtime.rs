@@ -82,6 +82,12 @@ struct WorkspaceRuntime {
     /// last draining job, drained into would-be-full index submits so
     /// per-job cost is O(edits) with a bounded periodic full scan.
     dirty_changes: Mutex<DirtySet>,
+    /// One seed may record at a time (issue #171): concurrent repair paths
+    /// probing the same cold root must not both push their delta into the
+    /// set, or a mid-size delta double-counts toward the cap and silently
+    /// degrades to a full scan. Contention skips the second seed; the
+    /// first caller's entries carry the delta.
+    seeding: AtomicBool,
     freshness: Mutex<Freshness>,
     refresh: tokio::sync::Mutex<()>,
 }
@@ -523,10 +529,23 @@ impl WorkspaceRuntimeManager {
                 false
             }
         };
-        if !seedable
-            || self.ensure_watching(Arc::clone(runtime)).await.is_err()
-            || self.flush_watcher(runtime).await.is_err()
-        {
+        if !seedable {
+            return;
+        }
+        if let Err(error) = self.ensure_watching(Arc::clone(runtime)).await {
+            warn!(
+                %error,
+                root = %runtime.canonical_root.display(),
+                "cold-start seed watcher activation failed; falling back to a full scan"
+            );
+            return;
+        }
+        if let Err(error) = self.flush_watcher(runtime).await {
+            warn!(
+                %error,
+                root = %runtime.canonical_root.display(),
+                "cold-start seed barrier flush failed; falling back to a full scan"
+            );
             return;
         }
         match self
@@ -1162,6 +1181,7 @@ impl WorkspaceRuntimeManager {
                 indexed_revision: AtomicU64::new(0),
                 watcher_batches: AtomicU64::new(0),
                 dirty_changes: Mutex::new(DirtySet::default()),
+                seeding: AtomicBool::new(false),
                 freshness: Mutex::new(Freshness::default()),
                 refresh: tokio::sync::Mutex::new(()),
             })
@@ -2160,6 +2180,13 @@ mod tests {
         drops: AtomicUsize,
         fail: AtomicBool,
         probe: Mutex<Option<WorkspaceDeltaProbe>>,
+        /// One-shot probe reply (issue #171): returned by the NEXT probe call
+        /// and cleared, so cells can discriminate the two probes of the
+        /// implicit cold-start seed.
+        next_probe: Mutex<Option<WorkspaceDeltaProbe>>,
+        /// Probe failure switch: pins that strict refreshes propagate probe
+        /// errors instead of swallowing them.
+        fail_probe: AtomicBool,
     }
 
     struct FailingExecutor;
@@ -2189,6 +2216,17 @@ mod tests {
             _root: &std::path::Path,
             _signal: Option<CancellationToken>,
         ) -> Result<Option<WorkspaceDeltaProbe>, EngineError> {
+            if self.fail_probe.load(Ordering::Acquire) {
+                return Err(EngineError::internal("fixture probe failed"));
+            }
+            let mut next = self
+                .next_probe
+                .lock()
+                .expect("next probe should be writable");
+            if next.is_some() {
+                return Ok(next.take());
+            }
+            drop(next);
             Ok(self.probe.lock().expect("probe should be readable").clone())
         }
 
