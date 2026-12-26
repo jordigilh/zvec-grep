@@ -35,7 +35,7 @@ pub(crate) trait IndexExecutor: Send + Sync {
     ///
     /// `Some(Ready)` proves that the current workspace matches its manifest,
     /// `Some(Stale(paths))` reports the pending manifest delta as
-    /// workspace-relative changes (issue #171), and `Some(NotSeedable)` means
+    /// workspace-relative changes, and `Some(NotSeedable)` means
     /// no seedable manifest exists so a refresh is required. Test and
     /// alternate executors may return `None` when they do not expose a probe;
     /// the daemon then retains its conservative full-reconciliation behavior.

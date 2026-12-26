@@ -105,7 +105,7 @@ impl ZvecGrep {
     }
 
     /// Compares the workspace against its persisted index manifest and
-    /// returns the pending delta as workspace-relative paths (issue #171):
+    /// returns the pending delta as workspace-relative paths:
     /// the caller can seed an incremental index job instead of
     /// re-baselining the whole tree after a restart.
     pub async fn probe_workspace_delta(

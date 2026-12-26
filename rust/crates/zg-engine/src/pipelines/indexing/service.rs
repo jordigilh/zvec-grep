@@ -1117,7 +1117,7 @@ impl WorkspaceIndexService {
     }
 
     /// Compares the workspace against its persisted manifest and returns the
-    /// pending delta as workspace-relative paths (issue #171), so a caller can
+    /// pending delta as workspace-relative paths, so a caller can
     /// seed an incremental job instead of re-baselining the whole tree.
     ///
     /// # Errors
@@ -1132,7 +1132,7 @@ impl WorkspaceIndexService {
     ) -> Result<WorkspaceDeltaProbe, EngineError> {
         let requested_root = resolve_root(root)?;
         // Resolve the workspace the way SEARCH does — the nearest enclosing
-        // manifest (issue #171): the clean-proof must match what serving
+        // manifest: the clean-proof must match what serving
         // reads, and the delta carries the resolved root so a caller only
         // seeds it into a job that indexes that same root.
         let Some(location) = find_nearest_workspace(&requested_root)? else {
@@ -1141,7 +1141,7 @@ impl WorkspaceIndexService {
         // A signal-aware wait so a cancelled caller never hangs behind a
         // running index write lock; the caller's lock budget bounds the
         // wait, with Some(0) acting as a non-blocking admission check. The
-        // lock name is diagnostics only (issue #171).
+        // lock name is diagnostics only.
         let wait = LockWait::new(signal.as_ref(), lock_timeout_ms)?;
         let _lock = wait
             .acquire(&location.home, LockMode::Read, "probe")
@@ -1160,7 +1160,7 @@ impl WorkspaceIndexService {
         }
         // Mirror info's `indexed = metadata_indexed && storage_exists`: a
         // Current manifest whose storage directory was deleted is not
-        // seedable — the caller must rebuild it, not hard-fail (issue #171).
+        // seedable — the caller must rebuild it, not hard-fail.
         if !IndexStore::exists(&manifest.storage_home())? {
             return Ok(WorkspaceDeltaProbe::NotSeedable);
         }
@@ -1171,7 +1171,7 @@ impl WorkspaceIndexService {
             workspace_index_delta(&manifest.workspace, &storage, &self.scanner, signal, true).await;
         let close = storage.close();
         // Both results are checked; when both fail, the scan error takes
-        // precedence (issue #171).
+        // precedence.
         let WorkspaceDelta { changes, .. } = match (delta, close) {
             (Ok(delta), Ok(())) => delta,
             (Err(error), _) | (_, Err(error)) => return Err(error),
@@ -4177,7 +4177,7 @@ mod tests {
     }
 
     /// The delta probe reports exactly the paths a full index pass would
-    /// repair (issue #171): upserts for added and modified files, deletes for
+    /// repair: upserts for added and modified files, deletes for
     /// stored files missing from the scan, `Ready` when nothing is pending,
     /// and `NotSeedable` without a manifest anywhere above the root. The
     /// probe resolves the workspace the way search does, so a subdirectory
@@ -4263,7 +4263,7 @@ mod tests {
         // A subdirectory resolves to the PARENT workspace — the way search
         // does — with the parent's delta and the parent's root, so the
         // clean-proof matches what serving reads while a caller can see the
-        // root mismatch and refuse to seed a child-rooted job (issue #171).
+        // root mismatch and refuse to seed a child-rooted job.
         let probe = service
             .probe_workspace_delta(Some(&root.join("sub")), None, None)
             .await
@@ -4317,7 +4317,7 @@ mod tests {
     }
 
     /// A root with no workspace manifest is not seedable: the caller must
-    /// fall back to a full scan (issue #171).
+    /// fall back to a full scan.
     #[tokio::test]
     async fn probe_workspace_delta_is_not_seedable_without_a_manifest() {
         use crate::api::index::options::WorkspaceDeltaProbe;
@@ -4334,7 +4334,7 @@ mod tests {
     /// seedable either: the probe mirrors `info`'s
     /// `indexed = metadata_indexed && storage_exists` derivation, so the
     /// strict path keeps its self-healing rescan instead of a hard error
-    /// (issue #171).
+    ///.
     #[tokio::test]
     async fn probe_workspace_delta_is_not_seedable_without_storage() {
         use crate::api::index::options::WorkspaceDeltaProbe;

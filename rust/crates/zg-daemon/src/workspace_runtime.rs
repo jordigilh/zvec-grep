@@ -82,7 +82,7 @@ struct WorkspaceRuntime {
     /// last draining job, drained into would-be-full index submits so
     /// per-job cost is O(edits) with a bounded periodic full scan.
     dirty_changes: Mutex<DirtySet>,
-    /// One seed may record at a time (issue #171): concurrent repair paths
+    /// One seed may record at a time: concurrent repair paths
     /// probing the same cold root must not both push their delta into the
     /// set, or a mid-size delta double-counts toward the cap and silently
     /// degrades to a full scan. Contention skips the second seed; the
@@ -366,7 +366,7 @@ impl WorkspaceRuntimeManager {
         let implicit = is_implicit_index(&options);
         let template_matches =
             *lock(&runtime.index_template) == template && !carries_embedding_override(&options);
-        // Cold-start seed (issue #171); see `seed_cold_start_delta`. The
+        // Cold-start seed; see `seed_cold_start_delta`. The
         // seed is opportunistic: it never waits on the workspace lock, so
         // the caller's lock budget belongs solely to the job's admission.
         if implicit && template_matches {
@@ -496,7 +496,7 @@ impl WorkspaceRuntimeManager {
         Ok(submission(completed, submitted.reused))
     }
 
-    /// Cold-start seed for an implicit index request (issue #171): a fresh
+    /// Cold-start seed for an implicit index request: a fresh
     /// runtime's empty dirty set would turn the gateway's dominant implicit
     /// request into an O(repo) re-baseline; the manifest delta seeds the set
     /// so the request pays O(edits) through the #169 drain. Best effort by
@@ -512,7 +512,7 @@ impl WorkspaceRuntimeManager {
         canonical_root: &Path,
         signal: Option<CancellationToken>,
     ) {
-        // The gate and its epoch are captured atomically (issue #171): a
+        // The gate and its epoch are captured atomically: a
         // debt bump between gate and probe must reject the seed, never be
         // absorbed by it. An overflowed set reports empty entries but owes
         // a full scan — never a seed.
@@ -541,7 +541,7 @@ impl WorkspaceRuntimeManager {
             // seed.
             Ok(Some(WorkspaceDeltaProbe::Stale { changes, root })) => {
                 // A parent-resolved delta must never seed into a
-                // child-rooted job (issue #171): only a delta for the
+                // child-rooted job: only a delta for the
                 // requested root itself is seedable.
                 root == canonical_root && !changes.is_empty()
             }
@@ -584,7 +584,7 @@ impl WorkspaceRuntimeManager {
         // The seed covers exactly the second probe's post-barrier scan, so
         // the epoch is captured here — after watcher activation, which
         // legitimately arms fresh-watcher debt (configure_watcher), not
-        // before the first probe (issue #171).
+        // before the first probe.
         let (_, expected_epoch) = runtime.freshness_gate();
         match self
             .inner
@@ -603,7 +603,7 @@ impl WorkspaceRuntimeManager {
                 // the awaits above (activation, barrier, re-probe) are
                 // seconds-wide windows in which a watch flush could submit
                 // a job, and a seed landing beside it would look covered at
-                // the next strict join (issue #171).
+                // the next strict join.
                 if !self
                     .inner
                     .scheduler
@@ -743,7 +743,7 @@ impl WorkspaceRuntimeManager {
                         && !runtime.needs_reconciliation_probe()
                         // A Watch job submitted before the last seed cannot
                         // cover the seeded delta — joining it would serve
-                        // stale results (issue #171).
+                        // stale results.
                         && runtime.job_covers_last_seed(active.id));
                 let completed = self
                     .inner
@@ -823,7 +823,7 @@ impl WorkspaceRuntimeManager {
                 }
             }
             if !narrow {
-                // Cold-start seed (issue #171): with repair debt outstanding,
+                // Cold-start seed: with repair debt outstanding,
                 // one probe either reconciles the root (Ready) or seeds the
                 // manifest delta into the dirty set so the loop re-enters the
                 // narrow gate instead of re-baselining the whole tree. The
@@ -843,7 +843,7 @@ impl WorkspaceRuntimeManager {
                     // The seed mutates state, so it runs in the arm body —
                     // never in a match guard, where a false guard would
                     // leave the mutation without the arm's continuation
-                    // (issue #171).
+                    //.
                     let mut seeded = false;
                     match probe {
                         Some(WorkspaceDeltaProbe::Stale {
@@ -851,7 +851,7 @@ impl WorkspaceRuntimeManager {
                             root: resolved,
                         }) => {
                             // A parent-resolved delta must never seed into a
-                            // child-rooted job (issue #171), and neither
+                            // child-rooted job, and neither
                             // must a seed land while a job is already
                             // active on the root: a queued pre-seed Watch
                             // job would look like it covers the seeded
@@ -878,7 +878,7 @@ impl WorkspaceRuntimeManager {
                                 // recorded: a concurrent seed holding the
                                 // recorder slot skipped this caller, and
                                 // its entries will drain through the next
-                                // narrow gate (issue #171).
+                                // narrow gate.
                                 runtime.require_reconciliation();
                             }
                         }
@@ -886,7 +886,7 @@ impl WorkspaceRuntimeManager {
                             // Today's clean-probe flow, without a second
                             // scan: the status scan and the watcher barrier
                             // form one proof — but only if no debt landed
-                            // after the scan started (issue #171): a watcher
+                            // after the scan started: a watcher
                             // restart in that window bumps the epoch and
                             // its unwatched-interval edits are invisible to
                             // this scan. The epoch is verified inside the
@@ -977,7 +977,7 @@ impl WorkspaceRuntimeManager {
                     // A concurrent caller's seed can land after this job
                     // was submitted; its delta is not in this job's scope,
                     // so the proof must cover the seed's revision
-                    // (issue #171).
+                    //.
                     && runtime.job_covers_last_seed(submitted.job.id));
             scheduled = true;
             {
@@ -1095,7 +1095,7 @@ impl WorkspaceRuntimeManager {
         lock_timeout_ms: Option<u64>,
     ) -> Result<Option<bool>, EngineError> {
         // Stale and NotSeedable probes both mean "not ready": the pending
-        // delta (issue #171) is handled by the seeding path, never trusted
+        // delta is handled by the seeding path, never trusted
         // as clean here. The epoch is captured before the probe so a debt
         // bump racing the scan cannot be cleared by the completion.
         let (_, expected_epoch) = runtime.freshness_gate();
@@ -2198,7 +2198,7 @@ fn index_template(options: &IndexOptions) -> IndexOptions {
     template
 }
 
-/// The seed's trust condition (issue #171): the manifest delta may only
+/// The seed's trust condition: the manifest delta may only
 /// replace the rescan when a watcher is active — it accounts for every
 /// change after the probe's scan. A watcher that died mid-refresh leaves
 /// that window unaccounted, so the seed falls to today's not-ready flow
@@ -2325,7 +2325,7 @@ mod tests {
         drops: AtomicUsize,
         fail: AtomicBool,
         probe: Mutex<Option<WorkspaceDeltaProbe>>,
-        /// One-shot probe reply (issue #171): returned by the SECOND probe
+        /// One-shot probe reply: returned by the SECOND probe
         /// call and cleared, so cells can discriminate the two probes of the
         /// implicit cold-start seed.
         next_probe: Mutex<Option<WorkspaceDeltaProbe>>,
@@ -2334,7 +2334,7 @@ mod tests {
         /// Probe failure switch: pins that strict refreshes propagate probe
         /// errors instead of swallowing them.
         fail_probe: AtomicBool,
-        /// Lock budgets the probe received, in call order (issue #171):
+        /// Lock budgets the probe received, in call order:
         /// pins that the caller's admission budget reaches the probe.
         probe_budgets: Mutex<Vec<Option<u64>>>,
     }

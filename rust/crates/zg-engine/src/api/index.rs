@@ -205,7 +205,7 @@ pub mod options {
     }
 
     /// Result of comparing the workspace against its persisted index
-    /// manifest (issue #171). The probe resolves the workspace the way
+    /// manifest. The probe resolves the workspace the way
     /// SEARCH does (nearest enclosing manifest), and the delta paths are
     /// relative to that resolved workspace's root — a caller may seed
     /// them into an incremental index job only when `root` equals the

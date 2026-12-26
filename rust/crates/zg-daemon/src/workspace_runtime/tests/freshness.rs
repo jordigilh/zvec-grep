@@ -1489,7 +1489,7 @@ async fn strict_refresh_rescans_when_the_watcher_missed_the_change() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
-/// A restart-shaped runtime (issue #171): a fresh manager over a workspace
+/// A restart-shaped runtime: a fresh manager over a workspace
 /// this daemon never indexed — the dirty set starts empty and the watcher
 /// activates only through the request under test.
 fn cold_root(
@@ -1526,7 +1526,7 @@ fn same_root_stale(changes: Vec<IndexChange>) -> WorkspaceDeltaProbe {
     }
 }
 
-/// The issue #171 defect cell: after a restart with a valid manifest and one
+/// The defect cell: after a restart with a valid manifest and one
 /// changed file, the first strict refresh must submit the manifest delta,
 /// never a whole-tree re-baseline.
 #[tokio::test]
@@ -1626,7 +1626,7 @@ async fn cold_seed_delta_overflows_to_a_full_scan() {
     );
     // Direct pin on the no-marks invariant: a seed whose own delta
     // overflows records nothing it can mark — the set stays overflowed and
-    // the debt stays armed (issue #171).
+    // the debt stays armed.
     let (probe_required, epoch) = runtime.freshness_gate();
     let _ = probe_required;
     let storm: Vec<IndexChange> = (0..=1025)
@@ -1667,7 +1667,7 @@ async fn cold_seed_delta_at_the_cap_stays_narrow() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
-/// The seeding guard (issue #171): a held flag must make the contended seed
+/// The seeding guard: a held flag must make the contended seed
 /// skip and degrade to today's full-scan submit — never a second recording
 /// of the same delta.
 #[tokio::test]
@@ -1691,7 +1691,7 @@ async fn cold_seed_contended_seed_skips_instead_of_double_recording() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
-/// The load-bearing second probe (issue #171): a change landing between the
+/// The load-bearing second probe: a change landing between the
 /// first scan and watcher activation must reach the seeded job — the seed
 /// uses the post-activation delta, never the stale first scan.
 #[tokio::test]
@@ -1722,7 +1722,7 @@ async fn cold_seed_implicit_window_changes_are_captured_by_the_second_probe() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
-/// Probe-first ordering (issue #171): an unseedable first probe must never
+/// Probe-first ordering: an unseedable first probe must never
 /// start a watcher, and the second probe must never run. The job is made
 /// to fail so the only possible watcher would be the seed hook's — a
 /// failed first index keeps today's no-watcher contract.
@@ -1830,7 +1830,7 @@ async fn cold_seed_implicit_probe_error_degrades_to_a_full_scan() {
 }
 
 /// A delta resolved to a PARENT workspace must never seed into a
-/// child-rooted job (issue #171): the strict refresh falls back to today's
+/// child-rooted job: the strict refresh falls back to today's
 /// Rescan on the requested root.
 #[tokio::test]
 async fn cold_seed_parent_resolved_delta_never_seeds_a_child_job() {
@@ -1887,7 +1887,7 @@ async fn cold_seed_strict_contended_seed_maps_to_today_rescan() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
-/// The seed never waits on the workspace lock (issue #171): both implicit
+/// The seed never waits on the workspace lock: both implicit
 /// seed probes are non-blocking regardless of the caller's wait mode, and
 /// the caller's lock budget belongs solely to the job's admission. The
 /// strict paths — synchronous callers who expect to spend their budget —
@@ -1945,7 +1945,7 @@ async fn cold_seed_probe_receives_the_callers_lock_budget() {
 }
 
 /// A debt bump landing between the seed probe and the seed must reject it
-/// (issue #171): nothing recorded, no marks, the flag released — and a
+///: nothing recorded, no marks, the flag released — and a
 /// later seed at the fresh epoch still works.
 #[tokio::test]
 async fn cold_seed_rejects_a_seed_over_a_bumped_epoch() {
@@ -1975,7 +1975,7 @@ async fn cold_seed_rejects_a_seed_over_a_bumped_epoch() {
     assert!(probe_required, "the bumped debt stays armed");
     assert!(fresh_epoch > stale_epoch);
     // The clean-reconciliation completion carries the same guard: an epoch
-    // captured before the scan can never clear a bumped debt (issue #171).
+    // captured before the scan can never clear a bumped debt.
     let observed_revision = runtime.dirty_revision.load(Ordering::Acquire);
     assert!(
         !runtime.complete_reconciliation_probe(observed_revision, stale_epoch),
@@ -1990,7 +1990,7 @@ async fn cold_seed_rejects_a_seed_over_a_bumped_epoch() {
 }
 
 /// The seed's trust condition, shared by both seed paths: a dead watcher or
-/// an empty delta must both fall back to today's rescan (issue #171).
+/// an empty delta must both fall back to today's rescan.
 #[test]
 fn cold_seed_seed_requires_an_active_watcher_and_a_non_empty_delta() {
     let delta = [IndexChange::Upsert("gap/a.rs".into())];
@@ -2114,7 +2114,7 @@ async fn cold_seed_watcher_event_racing_the_seed_unions_into_one_job() {
 
 /// A duplicate receipt — the same path in the seeded delta and in a
 /// watcher batch, or recorded twice — carries no delta information and
-/// must count once toward the cap (issue #171).
+/// must count once toward the cap.
 #[tokio::test]
 async fn cold_seed_duplicate_receipts_count_once() {
     let executor = Arc::new(RecordingExecutor::default());

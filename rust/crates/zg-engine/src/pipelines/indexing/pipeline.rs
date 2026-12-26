@@ -284,7 +284,7 @@ pub(crate) async fn index_workspace_observing(
     Ok(result)
 }
 
-/// The manifest comparison behind a status scan (issue #171): the counts
+/// The manifest comparison behind a status scan: the counts
 /// `info` reports, plus — when `collect_changes` — the workspace-relative
 /// delta paths. The paths carry the same semantics as watcher-observed
 /// changes, so a caller may seed them into a scoped index job instead of
@@ -363,7 +363,7 @@ pub(crate) async fn workspace_index_delta(
     // The delta paths mirror what a full index pass would repair: every
     // candidate (added, modified, pending) becomes an upsert, every stored
     // record missing from the scan becomes a delete. Status-only callers
-    // skip the collection (issue #171).
+    // skip the collection.
     let changes = if collect_changes {
         let mut changes = diff
             .candidates
@@ -389,7 +389,7 @@ pub(crate) async fn get_workspace_index_status(
     signal: Option<CancellationToken>,
 ) -> Result<IndexStats, EngineError> {
     // Status-only callers must not pay for the delta-path collection
-    // (issue #171): run the same comparison with the path list skipped.
+    //: run the same comparison with the path list skipped.
     Ok(
         workspace_index_delta(workspace_index, storage, scanner, signal, false)
             .await?
@@ -700,7 +700,7 @@ async fn resolve_status_modifications(
 ) -> Result<(), EngineError> {
     let mut same_content = 0;
     // Same-content candidates must leave the delta path list, not just the
-    // counts (issue #171): an mtime-only touch would otherwise seed a
+    // counts: an mtime-only touch would otherwise seed a
     // pointless upsert. Non-modified candidates keep their slot.
     let mut keep = vec![true; diff.candidates.len()];
     for (index, candidate) in diff.candidates.iter().enumerate() {
@@ -4245,7 +4245,7 @@ mod tests {
 
     /// A stored not-indexed record the scan never sees (excluded by scan
     /// rules, or deleted) lands in the delta's deleted set — the mapping
-    /// half of the seeded-Delete convergence (issue #171). The seeded-job
+    /// half of the seeded-Delete convergence. The seeded-job
     /// integration half is deferred with receipt in
     /// docs/resolutions/171-coldstart-dirty-seed.md.
     #[test]

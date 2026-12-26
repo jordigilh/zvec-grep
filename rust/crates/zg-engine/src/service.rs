@@ -106,7 +106,7 @@ impl EngineService {
     }
 
     /// Compares the workspace against its persisted manifest and returns the
-    /// pending delta as workspace-relative paths (issue #171).
+    /// pending delta as workspace-relative paths.
     ///
     /// # Errors
     ///
