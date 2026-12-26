@@ -499,7 +499,7 @@ impl WorkspaceRuntimeManager {
     /// Cold-start seed for an implicit index request: a fresh
     /// runtime's empty dirty set would turn the gateway's dominant implicit
     /// request into an O(repo) re-baseline; the manifest delta seeds the set
-    /// so the request pays O(edits) through the #169 drain. Best effort by
+    /// so the request pays O(edits) through the implicit drain. Best effort by
     /// contract: every failure (probe, watcher, barrier) degrades to today's
     /// full-scan submit. A watcher is only started once the first probe
     /// proves the root seedable — a failed first index must not leave a
@@ -534,8 +534,8 @@ impl WorkspaceRuntimeManager {
             .probe_freshness(canonical_root, signal.clone(), Some(0))
             .await
         {
-            // Both seed probes are non-blocking admission checks (issue
-            // #171): the seed is opportunistic, a busy workspace lock skips
+            // Both seed probes are non-blocking admission checks: the seed
+            // is opportunistic, a busy workspace lock skips
             // it — the caller's job reconciles — and the caller's lock
             // budget belongs solely to the job's admission, never to the
             // seed.
@@ -830,8 +830,8 @@ impl WorkspaceRuntimeManager {
                 // seed gate (probe debt) guarantees every cycle either
                 // submits a job or returns — a spent gate keeps today's
                 // probe-then-Rescan flow.
-                // The gate and its epoch are captured atomically (issue
-                // #171): a debt bump between gate and probe must reject the
+                // The gate and its epoch are captured atomically: a debt
+                // bump between gate and probe must reject the
                 // seed, never be absorbed by it.
                 let (probe_required, expected_epoch) = runtime.freshness_gate();
                 if probe_required {
