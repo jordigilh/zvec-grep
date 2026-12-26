@@ -873,7 +873,12 @@ impl WorkspaceRuntimeManager {
                                     "strict refresh seeded the cold-start manifest delta"
                                 );
                                 seeded = true;
-                            } else {
+                            } else if runtime.peek_dirty().changes.is_empty() {
+                                // Only re-arm the debt when nothing was
+                                // recorded: a concurrent seed holding the
+                                // recorder slot skipped this caller, and
+                                // its entries will drain through the next
+                                // narrow gate (issue #171).
                                 runtime.require_reconciliation();
                             }
                         }
@@ -968,7 +973,12 @@ impl WorkspaceRuntimeManager {
             }
             let captured_generation = runtime.job_has_full_reconciliation_proof(submitted.job.id)
                 || (submitted.job.reason == JobReason::Watch
-                    && !runtime.needs_reconciliation_probe());
+                    && !runtime.needs_reconciliation_probe()
+                    // A concurrent caller's seed can land after this job
+                    // was submitted; its delta is not in this job's scope,
+                    // so the proof must cover the seed's revision
+                    // (issue #171).
+                    && runtime.job_covers_last_seed(submitted.job.id));
             scheduled = true;
             {
                 let manager = self.clone();

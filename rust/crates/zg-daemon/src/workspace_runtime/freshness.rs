@@ -408,6 +408,10 @@ impl WorkspaceRuntime {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
+            // A concurrent seed of the same cold root holds the recorder
+            // slot: this caller skips (nothing double-recorded), and the
+            // caller's next peek will see the twin's entries once its
+            // critical section ends (issue #171).
             return false;
         }
         let recorded;
