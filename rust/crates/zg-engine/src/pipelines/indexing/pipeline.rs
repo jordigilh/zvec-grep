@@ -285,9 +285,10 @@ pub(crate) async fn index_workspace_observing(
 }
 
 /// The manifest comparison behind a status scan (issue #171): the counts
-/// `info` reports, plus the workspace-relative delta paths. The paths carry
-/// the same semantics as watcher-observed changes, so a caller may seed them
-/// into a scoped index job instead of re-baselining the whole tree.
+/// `info` reports, plus — when `collect_changes` — the workspace-relative
+/// delta paths. The paths carry the same semantics as watcher-observed
+/// changes, so a caller may seed them into a scoped index job instead of
+/// re-baselining the whole tree.
 pub(crate) struct WorkspaceDelta {
     pub(crate) stats: IndexStats,
     pub(crate) changes: Vec<WorkspaceChange>,
@@ -298,6 +299,7 @@ pub(crate) async fn workspace_index_delta(
     storage: &dyn IndexStorage,
     scanner: &dyn WorkspaceScannerPort,
     signal: Option<CancellationToken>,
+    collect_changes: bool,
 ) -> Result<WorkspaceDelta, EngineError> {
     let stored_files = storage.list_files()?;
     let control = task_control(signal);
@@ -360,17 +362,23 @@ pub(crate) async fn workspace_index_delta(
     };
     // The delta paths mirror what a full index pass would repair: every
     // candidate (added, modified, pending) becomes an upsert, every stored
-    // record missing from the scan becomes a delete.
-    let mut changes = diff
-        .candidates
-        .iter()
-        .map(|candidate| WorkspaceChange::Upsert(candidate.scanned.relative_path.to_path_buf()))
-        .collect::<Vec<_>>();
-    changes.extend(
-        diff.deleted
+    // record missing from the scan becomes a delete. Status-only callers
+    // skip the collection (issue #171).
+    let changes = if collect_changes {
+        let mut changes = diff
+            .candidates
             .iter()
-            .map(|file| WorkspaceChange::Delete(file.relative_path.to_path_buf())),
-    );
+            .map(|candidate| WorkspaceChange::Upsert(candidate.scanned.relative_path.to_path_buf()))
+            .collect::<Vec<_>>();
+        changes.extend(
+            diff.deleted
+                .iter()
+                .map(|file| WorkspaceChange::Delete(file.relative_path.to_path_buf())),
+        );
+        changes
+    } else {
+        Vec::new()
+    };
     Ok(WorkspaceDelta { stats, changes })
 }
 
@@ -380,8 +388,10 @@ pub(crate) async fn get_workspace_index_status(
     scanner: &dyn WorkspaceScannerPort,
     signal: Option<CancellationToken>,
 ) -> Result<IndexStats, EngineError> {
+    // Status-only callers must not pay for the delta-path collection
+    // (issue #171): run the same comparison with the path list skipped.
     Ok(
-        workspace_index_delta(workspace_index, storage, scanner, signal)
+        workspace_index_delta(workspace_index, storage, scanner, signal, false)
             .await?
             .stats,
     )

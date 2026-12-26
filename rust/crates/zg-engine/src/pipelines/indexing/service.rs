@@ -1165,7 +1165,7 @@ impl WorkspaceIndexService {
             storage_path: manifest.storage_home(),
         })?;
         let delta =
-            workspace_index_delta(&manifest.workspace, &storage, &self.scanner, signal).await;
+            workspace_index_delta(&manifest.workspace, &storage, &self.scanner, signal, true).await;
         let close = storage.close();
         let WorkspaceDelta { changes, .. } = delta?;
         close?;

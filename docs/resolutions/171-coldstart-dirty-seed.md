@@ -134,6 +134,15 @@ as real anyway. Findings and dispositions:
 | 2 | The strict seed arm did not require an active watcher (a watcher dying mid-refresh would leave the post-scan window unaccounted while the seed wiped the death debt) | Fixed: `strict_seed_admissible(watcher_active, changes)` gates the arm; pinned by a predicate cell |
 | 3 | The dedup's linear entry scan is O(entries) per push | Rebutted: `DIRTY_SET_CAP = 1024` bounds the scan (≤ ~1M equality compares per worst-case batch, microseconds); the Vec+HashSet alternative introduces a desync bug class across the five entry mutation sites — the bound is the safer engineering |
 
+## Round 8 — OCR gate, confirming pass
+
+The confirming pass (hard rule 5) returned 2 lows: the dedup O(n²)
+re-derived on its standing rebuttal (waiver candidate for the owner), and
+a genuinely new one — status-only callers paying for the delta-path
+collection. The latter is fixed: `workspace_index_delta` takes
+`collect_changes`, and `get_workspace_index_status` passes false, so
+`info`/`workspace_needs_refresh` pay nothing for paths they discard.
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the
