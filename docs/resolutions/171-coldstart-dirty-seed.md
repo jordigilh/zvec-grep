@@ -190,6 +190,16 @@ Some(0) for wait=false at every probe),
 `cold_seed_rejects_a_seed_over_a_bumped_epoch` (rejection records nothing,
 releases the flag, keeps the debt armed).
 
+## Round 11 — OCR gate, second CodeRabbit batch
+
+Three findings on the F1/F2/F4 fix batch:
+
+| # | Finding | Disposition |
+|---|---------|-------------|
+| 1 low | A close failure is dropped when the scan already failed | Fixed: both results checked (`match (delta, close)`) |
+| 2 medium | The implicit seed probe runs with no job-busy check | Fixed: `has_active_root` guard skips the seed while the root's own job runs |
+| 3 medium | Round-7's job-consistent probe resolution regressed the subdir clean-proof (search resolves via the nearest parent, so a subdir request with a clean parent must reconcile, not build a child) | Fixed: the probe resolves like search again and reports the resolved root; the daemon seeds only when the resolved root equals the request root — `Stale { changes, root }`, pinned by `cold_seed_parent_resolved_delta_never_seeds_a_child_job` and the engine subdirectory cell |
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the

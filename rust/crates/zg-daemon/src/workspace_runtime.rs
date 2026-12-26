@@ -527,7 +527,13 @@ impl WorkspaceRuntimeManager {
         // debt bump between gate and probe must reject the seed, never be
         // absorbed by it.
         let (probe_required, _) = runtime.freshness_gate();
-        if !probe_required || !runtime.peek_dirty().changes.is_empty() {
+        if !probe_required
+            || !runtime.peek_dirty().changes.is_empty()
+            // A job already active on this root makes seeding pointless: the
+            // probe would block on (or degrade against) the job's own write
+            // lock, and the job's completion re-arms the debt anyway.
+            || self.inner.scheduler.has_active_root(&runtime.canonical_root)
+        {
             return;
         }
         let seedable = match self
@@ -536,7 +542,12 @@ impl WorkspaceRuntimeManager {
             .probe_freshness(canonical_root, signal.clone(), lock_timeout_ms)
             .await
         {
-            Ok(Some(WorkspaceDeltaProbe::Stale(changes))) => !changes.is_empty(),
+            Ok(Some(WorkspaceDeltaProbe::Stale { changes, root })) => {
+                // A parent-resolved delta must never seed into a
+                // child-rooted job (issue #171): only a delta for the
+                // requested root itself is seedable.
+                root == canonical_root && !changes.is_empty()
+            }
             Ok(_) => false,
             Err(error) => {
                 warn!(
@@ -577,8 +588,12 @@ impl WorkspaceRuntimeManager {
             .probe_freshness(canonical_root, signal, lock_timeout_ms)
             .await
         {
-            Ok(Some(WorkspaceDeltaProbe::Stale(changes)))
-                if seed_admissible(runtime.watcher_active.load(Ordering::Acquire), &changes) =>
+            Ok(Some(WorkspaceDeltaProbe::Stale { changes, root }))
+                if root == canonical_root
+                    && seed_admissible(
+                        runtime.watcher_active.load(Ordering::Acquire),
+                        &changes,
+                    ) =>
             {
                 if runtime.seed_manifest_delta(&changes, expected_epoch) {
                     debug!(
@@ -805,11 +820,18 @@ impl WorkspaceRuntimeManager {
                     // (issue #171).
                     let mut seeded = false;
                     match probe {
-                        Some(WorkspaceDeltaProbe::Stale(changes)) => {
-                            if seed_admissible(
-                                runtime.watcher_active.load(Ordering::Acquire),
-                                &changes,
-                            ) && runtime.seed_manifest_delta(&changes, expected_epoch)
+                        Some(WorkspaceDeltaProbe::Stale {
+                            changes,
+                            root: resolved,
+                        }) => {
+                            // A parent-resolved delta must never seed into a
+                            // child-rooted job (issue #171).
+                            if resolved == root
+                                && seed_admissible(
+                                    runtime.watcher_active.load(Ordering::Acquire),
+                                    &changes,
+                                )
+                                && runtime.seed_manifest_delta(&changes, expected_epoch)
                             {
                                 debug!(
                                     root = %runtime.canonical_root.display(),
@@ -1031,7 +1053,7 @@ impl WorkspaceRuntimeManager {
         {
             None => return Ok(None),
             Some(WorkspaceDeltaProbe::Ready) => true,
-            Some(WorkspaceDeltaProbe::Stale(_) | WorkspaceDeltaProbe::NotSeedable) => false,
+            Some(WorkspaceDeltaProbe::Stale { .. } | WorkspaceDeltaProbe::NotSeedable) => false,
         };
         if !ready {
             // A resident watcher can miss an external notification (for
@@ -2286,7 +2308,7 @@ mod tests {
 
         async fn probe_freshness(
             &self,
-            _root: &std::path::Path,
+            root: &std::path::Path,
             _signal: Option<CancellationToken>,
             lock_timeout_ms: Option<u64>,
         ) -> Result<Option<WorkspaceDeltaProbe>, EngineError> {
@@ -2300,16 +2322,28 @@ mod tests {
             // First call answers from the static field; the one-shot reply is
             // reserved for the SECOND call (the post-activation re-probe of
             // the cold-start seed), matching the production call order.
-            if self.probe_calls.fetch_add(1, Ordering::AcqRel) >= 1 {
+            let mut probe = if self.probe_calls.fetch_add(1, Ordering::AcqRel) >= 1 {
                 let mut next = self
                     .next_probe
                     .lock()
                     .expect("next probe should be writable");
                 if next.is_some() {
-                    return Ok(next.take());
+                    next.take()
+                } else {
+                    self.probe.lock().expect("probe should be readable").clone()
                 }
+            } else {
+                self.probe.lock().expect("probe should be readable").clone()
+            };
+            // An empty Stale root means "the probed root" (same_root_stale).
+            if let Some(WorkspaceDeltaProbe::Stale {
+                root: probe_root, ..
+            }) = probe.as_mut()
+                && probe_root.as_os_str().is_empty()
+            {
+                *probe_root = root.to_path_buf();
             }
-            Ok(self.probe.lock().expect("probe should be readable").clone())
+            Ok(probe)
         }
 
         async fn drop_index(&self, _options: InfoOptions) -> Result<bool, EngineError> {

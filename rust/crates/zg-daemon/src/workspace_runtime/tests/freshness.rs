@@ -1515,6 +1515,17 @@ fn stage_probe(executor: &RecordingExecutor, probe: WorkspaceDeltaProbe) {
     *executor.probe.lock().expect("probe should be writable") = Some(probe);
 }
 
+/// A Stale delta for the probed root itself: an empty root is substituted
+/// with the probe's argument by the fake, matching the dominant same-root
+/// production case. Cells pinning cross-root rejection stage an explicit
+/// foreign root.
+fn same_root_stale(changes: Vec<IndexChange>) -> WorkspaceDeltaProbe {
+    WorkspaceDeltaProbe::Stale {
+        changes,
+        root: PathBuf::new(),
+    }
+}
+
 /// The issue #171 defect cell: after a restart with a valid manifest and one
 /// changed file, the first strict refresh must submit the manifest delta,
 /// never a whole-tree re-baseline.
@@ -1523,7 +1534,7 @@ async fn cold_seed_changed_files_submit_the_manifest_delta_not_a_rescan() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/edited.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/edited.rs".into())]),
     );
     let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
     assert!(
@@ -1599,7 +1610,7 @@ async fn cold_seed_delta_overflows_to_a_full_scan() {
     let storm: Vec<IndexChange> = (0..=1025)
         .map(|index| IndexChange::Upsert(format!("gap/file-{index}.rs").into()))
         .collect();
-    stage_probe(&executor, WorkspaceDeltaProbe::Stale(storm));
+    stage_probe(&executor, same_root_stale(storm));
     let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
     assert!(
         manager
@@ -1623,7 +1634,7 @@ async fn cold_seed_delta_at_the_cap_stays_narrow() {
     let exact: Vec<IndexChange> = (0..1024)
         .map(|index| IndexChange::Upsert(format!("gap/file-{index}.rs").into()))
         .collect();
-    stage_probe(&executor, WorkspaceDeltaProbe::Stale(exact.clone()));
+    stage_probe(&executor, same_root_stale(exact.clone()));
     let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
     assert!(
         manager
@@ -1647,7 +1658,7 @@ async fn cold_seed_contended_seed_skips_instead_of_double_recording() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
     let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
     let runtime = manager.runtime(root.clone(), &options).expect("runtime");
@@ -1671,9 +1682,9 @@ async fn cold_seed_implicit_window_changes_are_captured_by_the_second_probe() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
-    *executor.next_probe.lock().expect("next probe") = Some(WorkspaceDeltaProbe::Stale(vec![
+    *executor.next_probe.lock().expect("next probe") = Some(same_root_stale(vec![
         IndexChange::Upsert("gap/a.rs".into()),
         IndexChange::Upsert("late/b.rs".into()),
     ]));
@@ -1703,7 +1714,7 @@ async fn cold_seed_implicit_probe_first_never_starts_a_watcher() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(&executor, WorkspaceDeltaProbe::NotSeedable);
     *executor.next_probe.lock().expect("next probe") =
-        Some(WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert(
+        Some(same_root_stale(vec![IndexChange::Upsert(
             "gap/a.rs".into(),
         )]));
     executor
@@ -1759,7 +1770,7 @@ async fn cold_seed_strict_probe_error_propagates() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
     executor
         .fail_probe
@@ -1784,7 +1795,7 @@ async fn cold_seed_implicit_probe_error_degrades_to_a_full_scan() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
     executor
         .fail_probe
@@ -1801,6 +1812,36 @@ async fn cold_seed_implicit_probe_error_degrades_to_a_full_scan() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
+/// A delta resolved to a PARENT workspace must never seed into a
+/// child-rooted job (issue #171): the strict refresh falls back to today's
+/// Rescan on the requested root.
+#[tokio::test]
+async fn cold_seed_parent_resolved_delta_never_seeds_a_child_job() {
+    let executor = Arc::new(RecordingExecutor::default());
+    let foreign_root = std::path::PathBuf::from("/definitely/another/workspace");
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale {
+            changes: vec![IndexChange::Upsert("parent/a.rs".into())],
+            root: foreign_root,
+        },
+    );
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
+    assert!(
+        manager
+            .refresh_index(options.clone(), true)
+            .await
+            .expect("cross-root refresh"),
+        "the loop terminates with a submitted job"
+    );
+    assert_eq!(
+        executor.calls.lock().expect("calls")[0].changes,
+        [IndexChange::Rescan],
+        "a parent-resolved delta maps to today's Rescan, never a seed"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
 /// A contended strict seed maps to today's not-ready flow: with the seeding
 /// flag held, a Stale probe must arm the repair debt and submit the Rescan
 /// the code would submit today — never a second recording, never a spin.
@@ -1809,7 +1850,7 @@ async fn cold_seed_strict_contended_seed_maps_to_today_rescan() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
     let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
     let runtime = manager.runtime(root.clone(), &options).expect("runtime");
@@ -1838,7 +1879,7 @@ async fn cold_seed_probe_receives_the_callers_lock_budget() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
     let (manager, _sender, _root, mut options, _workspace) = cold_root(executor.clone());
     options.lock_timeout_ms = Some(123);
@@ -1856,7 +1897,7 @@ async fn cold_seed_probe_receives_the_callers_lock_budget() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
     let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
     manager
@@ -1881,7 +1922,7 @@ async fn cold_seed_rejects_a_seed_over_a_bumped_epoch() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
     let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
     let runtime = manager.runtime(root.clone(), &options).expect("runtime");
@@ -1929,7 +1970,7 @@ async fn cold_seed_implicit_manual_index_seeds_and_stays_narrow() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
     let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
     manager
@@ -1972,7 +2013,7 @@ async fn cold_seed_implicit_seed_degrades_when_the_watcher_cannot_start() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
     let workspace = tempdir().expect("workspace");
     let root = workspace.path().canonicalize().expect("root");
@@ -2004,7 +2045,7 @@ async fn cold_seed_watcher_event_racing_the_seed_unions_into_one_job() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
     let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
     let runtime = manager.runtime(root.clone(), &options).expect("runtime");
@@ -2037,7 +2078,7 @@ async fn cold_seed_duplicate_receipts_count_once() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
     let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
     let runtime = manager.runtime(root.clone(), &options).expect("runtime");
@@ -2069,7 +2110,7 @@ async fn cold_seed_template_mismatched_strict_refresh_terminates() {
     let executor = Arc::new(RecordingExecutor::default());
     stage_probe(
         &executor,
-        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+        same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
     let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
     let mut foreign = options.clone();

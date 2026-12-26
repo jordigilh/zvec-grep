@@ -1131,12 +1131,13 @@ impl WorkspaceIndexService {
         lock_timeout_ms: Option<u64>,
     ) -> Result<WorkspaceDeltaProbe, EngineError> {
         let requested_root = resolve_root(root)?;
-        // Resolve the workspace EXACTLY as the index job does (issue #171):
-        // the seeded delta must be relative to the same root the job will
-        // index. A requested subdirectory without its own manifest is not
-        // seedable — the caller falls back to today's full scan rather than
-        // seeding parent-relative paths into a child-rooted job.
-        let location = workspace_index_location(&requested_root)?;
+        // Resolve the workspace the way SEARCH does — the nearest enclosing
+        // manifest (issue #171): the clean-proof must match what serving
+        // reads, and the delta carries the resolved root so a caller only
+        // seeds it into a job that indexes that same root.
+        let Some(location) = find_nearest_workspace(&requested_root)? else {
+            return Ok(WorkspaceDeltaProbe::NotSeedable);
+        };
         // A signal-aware wait so a cancelled caller never hangs behind a
         // running index write lock; the caller's lock budget bounds the
         // wait, with Some(0) acting as a non-blocking admission check. The
@@ -1169,12 +1170,19 @@ impl WorkspaceIndexService {
         let delta =
             workspace_index_delta(&manifest.workspace, &storage, &self.scanner, signal, true).await;
         let close = storage.close();
-        let WorkspaceDelta { changes, .. } = delta?;
-        close?;
+        // Both results are checked: a close failure must surface even when
+        // the scan already failed (issue #171).
+        let WorkspaceDelta { changes, .. } = match (delta, close) {
+            (Ok(delta), Ok(())) => delta,
+            (Err(error), _) | (_, Err(error)) => return Err(error),
+        };
         if changes.is_empty() {
             Ok(WorkspaceDeltaProbe::Ready)
         } else {
-            Ok(WorkspaceDeltaProbe::Stale(changes))
+            Ok(WorkspaceDeltaProbe::Stale {
+                changes,
+                root: location.root,
+            })
         }
     }
 
@@ -4171,10 +4179,14 @@ mod tests {
     /// The delta probe reports exactly the paths a full index pass would
     /// repair (issue #171): upserts for added and modified files, deletes for
     /// stored files missing from the scan, `Ready` when nothing is pending,
-    /// and `NotSeedable` without a manifest — including a subdirectory
-    /// without a manifest of its own, whose job would index a child
-    /// workspace. An mtime-only touch with identical content leaves the path
-    /// list.
+    /// and `NotSeedable` without a manifest anywhere above the root. The
+    /// probe resolves the workspace the way search does, so a subdirectory
+    /// reports its parent's delta under the parent's root. An mtime-only
+    /// touch with identical content leaves the path list.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario spans index, root and subdirectory probes, repairs, and an mtime check"
+    )]
     #[tokio::test]
     async fn probe_workspace_delta_reports_the_manifest_delta_paths() {
         use crate::api::index::options::{WorkspaceChange, WorkspaceDeltaProbe};
@@ -4227,7 +4239,11 @@ mod tests {
             .probe_workspace_delta(Some(&root), None, None)
             .await
             .expect("delta probe");
-        let WorkspaceDeltaProbe::Stale(changes) = probe else {
+        let WorkspaceDeltaProbe::Stale {
+            changes,
+            root: resolved,
+        } = probe
+        else {
             panic!("the changed workspace must report a stale delta");
         };
         assert_eq!(
@@ -4239,19 +4255,38 @@ mod tests {
             ],
             "the delta carries the added, modified, and deleted paths, workspace-relative"
         );
+        assert_eq!(
+            resolved, root,
+            "the delta's root is the resolved workspace the request root itself"
+        );
 
-        // A subdirectory is not seedable: the probe resolves the workspace
-        // exactly as the index job does, and a job on the subdirectory would
-        // index it as a child workspace — seeding the parent's delta would
-        // join parent-relative paths onto the wrong root (issue #171).
-        assert!(
-            matches!(
-                service
-                    .probe_workspace_delta(Some(&root.join("sub")), None, None)
-                    .await,
-                Ok(WorkspaceDeltaProbe::NotSeedable)
-            ),
-            "a subdirectory without its own manifest is not seedable"
+        // A subdirectory resolves to the PARENT workspace — the way search
+        // does — with the parent's delta and the parent's root, so the
+        // clean-proof matches what serving reads while a caller can see the
+        // root mismatch and refuse to seed a child-rooted job (issue #171).
+        let probe = service
+            .probe_workspace_delta(Some(&root.join("sub")), None, None)
+            .await
+            .expect("subdirectory delta probe");
+        let WorkspaceDeltaProbe::Stale {
+            changes,
+            root: resolved,
+        } = probe
+        else {
+            panic!("the subdirectory probe must report the parent's stale delta");
+        };
+        assert_eq!(
+            changes,
+            [
+                WorkspaceChange::Upsert(PathBuf::from("sub/a.txt")),
+                WorkspaceChange::Upsert(PathBuf::from("sub/b.txt")),
+                WorkspaceChange::Delete(PathBuf::from("sub/c.txt")),
+            ],
+            "a subdirectory probe reports the parent's delta, parent-relative"
+        );
+        assert_eq!(
+            resolved, root,
+            "a subdirectory probe reports the parent workspace's root"
         );
 
         service

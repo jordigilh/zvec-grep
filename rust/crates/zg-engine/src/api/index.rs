@@ -205,21 +205,25 @@ pub mod options {
     }
 
     /// Result of comparing the workspace against its persisted index
-    /// manifest (issue #171). The delta paths are workspace-relative and
-    /// carry the same semantics as watcher-observed
-    /// [`WorkspaceChange`]s, so a caller may seed them into an
-    /// incremental index job instead of re-baselining the whole tree.
+    /// manifest (issue #171). The probe resolves the workspace the way
+    /// SEARCH does (nearest enclosing manifest), and the delta paths are
+    /// relative to that resolved workspace's root — a caller may seed
+    /// them into an incremental index job only when `root` equals the
+    /// root that job will index.
     #[derive(Clone, Debug, Eq, PartialEq)]
     pub enum WorkspaceDeltaProbe {
-        /// The index exists and nothing is pending: the workspace matches
-        /// the manifest.
+        /// The resolved workspace exists and nothing is pending.
         Ready,
-        /// The index exists, is compatible, and the pending delta is
-        /// representable as workspace-relative paths (added, modified,
-        /// pending, and deleted files).
-        Stale(Vec<WorkspaceChange>),
-        /// No seedable manifest: missing, unbuilt, or disabled — the
-        /// caller must fall back to a full scan.
+        /// The resolved workspace exists, is compatible, and the pending
+        /// delta is representable as workspace-relative paths (added,
+        /// modified, pending, and deleted files), with the resolved
+        /// workspace's root.
+        Stale {
+            changes: Vec<WorkspaceChange>,
+            root: PathBuf,
+        },
+        /// No seedable manifest anywhere above the root: missing, unbuilt,
+        /// or disabled — the caller must fall back to a full scan.
         NotSeedable,
     }
 
