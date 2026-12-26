@@ -423,13 +423,24 @@ impl WorkspaceRuntime {
     }
 
     /// Accept a disk freshness probe for the revision observed after the
-    /// watcher barrier. A notification racing the probe invalidates it.
-    pub(super) fn complete_reconciliation_probe(&self, observed_revision: u64) -> bool {
+    /// watcher barrier. A notification racing the probe invalidates it, and
+    /// so does repair debt that landed after the probe's scan began: the
+    /// expected epoch is verified under the same lock that updates the
+    /// reconciliation state, so a concurrent bump can never be cleared by
+    /// this completion (issue #171).
+    pub(super) fn complete_reconciliation_probe(
+        &self,
+        observed_revision: u64,
+        expected_epoch: u64,
+    ) -> bool {
         if self.dirty_revision.load(Ordering::Acquire) != observed_revision {
             return false;
         }
         let mut state = lock(&self.freshness);
         if self.dirty_revision.load(Ordering::Acquire) != observed_revision {
+            return false;
+        }
+        if state.required_epoch != expected_epoch {
             return false;
         }
         state.probe_required = false;

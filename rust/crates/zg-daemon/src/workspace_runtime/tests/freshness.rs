@@ -1957,6 +1957,18 @@ async fn cold_seed_rejects_a_seed_over_a_bumped_epoch() {
     let (probe_required, fresh_epoch) = runtime.freshness_gate();
     assert!(probe_required, "the bumped debt stays armed");
     assert!(fresh_epoch > stale_epoch);
+    // The clean-reconciliation completion carries the same guard: an epoch
+    // captured before the scan can never clear a bumped debt (issue #171).
+    let observed_revision = runtime.dirty_revision.load(Ordering::Acquire);
+    assert!(
+        !runtime.complete_reconciliation_probe(observed_revision, stale_epoch),
+        "a completion carrying the pre-bump epoch must be rejected"
+    );
+    let (probe_required, _) = runtime.freshness_gate();
+    assert!(
+        probe_required,
+        "the rejected completion leaves the debt armed"
+    );
     manager.shutdown_all().await.expect("shutdown");
 }
 

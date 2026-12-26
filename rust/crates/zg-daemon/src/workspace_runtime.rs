@@ -879,11 +879,14 @@ impl WorkspaceRuntimeManager {
                             // after the scan started (issue #171): a watcher
                             // restart in that window bumps the epoch and
                             // its unwatched-interval edits are invisible to
-                            // this scan.
+                            // this scan. The epoch is verified inside the
+                            // completion, under the same lock that clears
+                            // the debt, so a bump racing this call can
+                            // never be cleared.
                             self.flush_watcher(&runtime).await?;
                             let observed_revision = runtime.dirty_revision.load(Ordering::Acquire);
-                            if runtime.freshness_gate().1 == expected_epoch
-                                && runtime.complete_reconciliation_probe(observed_revision)
+                            if runtime
+                                .complete_reconciliation_probe(observed_revision, expected_epoch)
                                 && runtime.is_reconciled()
                             {
                                 return Ok(scheduled);
@@ -1078,7 +1081,9 @@ impl WorkspaceRuntimeManager {
     ) -> Result<Option<bool>, EngineError> {
         // Stale and NotSeedable probes both mean "not ready": the pending
         // delta (issue #171) is handled by the seeding path, never trusted
-        // as clean here.
+        // as clean here. The epoch is captured before the probe so a debt
+        // bump racing the scan cannot be cleared by the completion.
+        let (_, expected_epoch) = runtime.freshness_gate();
         let ready = match self
             .inner
             .executor
@@ -1102,7 +1107,8 @@ impl WorkspaceRuntimeManager {
         self.flush_watcher(runtime).await?;
         let observed_revision = runtime.dirty_revision.load(Ordering::Acquire);
         Ok(Some(
-            runtime.complete_reconciliation_probe(observed_revision) && runtime.is_reconciled(),
+            runtime.complete_reconciliation_probe(observed_revision, expected_epoch)
+                && runtime.is_reconciled(),
         ))
     }
 

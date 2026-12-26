@@ -243,6 +243,51 @@ Four mediums; two fixed, two rebutted:
 | 3 medium | `probe_budgets` recorded but "never read" | Rebutted as a false positive: read by `cold_seed_probe_receives_the_callers_lock_budget` (tests/freshness.rs), which pins both the zero-budget implicit probes and the caller-budget strict probes |
 | 4 medium | The strict arm's `!peek.full_scan_owed()` uses a peek captured before the probe await — overflow raised mid-probe slips a wasted seed through | Fixed airtight: `seed_manifest_delta` rejects an overflowed set under its freshness hold, so no seed can mark debt clear over an overflow regardless of peek staleness; the arm's peek check remains a cheap early filter |
 
+## Round 17 — CodeRabbit residual: the epoch check must be inside the completion
+
+CodeRabbit verified my Ready-arm fix and found the residual: the gate
+check released the freshness lock before `complete_reconciliation_probe`
+acquired it, so a bump in that gap was still cleared. Fixed per its
+suggestion — and the same signature change closes the recorded
+pre-existing sibling:
+
+- `complete_reconciliation_probe(observed_revision, expected_epoch)`
+  verifies the epoch under the same lock that updates the reconciliation
+  state; a racing bump can never be cleared by the completion.
+- The strict Ready arm passes its gate-captured epoch.
+- `prove_clean_reconciliation` captures the epoch before its own probe
+  and passes it through — closing the #168-vintage sibling recorded since
+  round 10 (CodeRabbit keeps its thread open for the deferred F3; this
+  sibling is now closed, not deferred).
+- Pinned by the extended `cold_seed_rejects_a_seed_over_a_bumped_epoch`:
+  a completion carrying a pre-bump epoch is rejected and leaves the debt
+  armed.
+
+## Round 18 — retroactive monotonicity interrogation (skill reload)
+
+The reloaded ocr-gate-loop skill mandates a full stop with a
+three-question interrogation on a rising actionable count. Round 15→16
+rose 1→4 and was fixed past without the protocol (the owner was visible
+and directing progress throughout; the interrogation is recorded here
+retroactively):
+
+1. **Is the RCA missed?** No — each of the four was diagnosed to a
+   specific mechanism: two fix-induced (the implicit guard's seconds-wide
+   placement; the stale peek on the strict arm), one false positive
+   (`probe_budgets` "never read" — read by the budget cell), one stale-
+   state race (the TOCTOU between exists and open, receipted).
+2. **Is the design broken?** No — none recurred after the round-16 fixes,
+   and the following pass returned zero.
+3. **Sampling artifact?** Partly — the non-idempotency receipt applies
+   (identical trees oscillating between 0 and 5 findings across runs);
+   the round-16 four were all traceable to real mechanisms, not noise,
+   so the rise was a frontier shift from the round-14/15 fix batches,
+   not sampling.
+
+Verdict: convergent, not divergent — but the protocol violation is
+recorded: on a future rising round, fix nothing until the interrogation
+is answered.
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the
