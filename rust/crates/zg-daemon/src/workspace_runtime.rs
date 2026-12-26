@@ -514,10 +514,13 @@ impl WorkspaceRuntimeManager {
     ) {
         // The gate and its epoch are captured atomically (issue #171): a
         // debt bump between gate and probe must reject the seed, never be
-        // absorbed by it.
+        // absorbed by it. An overflowed set reports empty entries but owes
+        // a full scan — never a seed.
         let (probe_required, _) = runtime.freshness_gate();
+        let peek = runtime.peek_dirty();
         if !probe_required
-            || !runtime.peek_dirty().changes.is_empty()
+            || !peek.changes.is_empty()
+            || peek.full_scan_owed()
             // A job already active on this root makes seeding pointless: the
             // probe would degrade against the job's own write lock, and the
             // job's completion re-arms the debt anyway.
@@ -833,12 +836,15 @@ impl WorkspaceRuntimeManager {
                             root: resolved,
                         }) => {
                             // A parent-resolved delta must never seed into a
-                            // child-rooted job (issue #171), and neither must
-                            // a seed land while a job is already active on
-                            // the root: a queued pre-seed Watch job would
-                            // look like it covers the seeded revision at the
-                            // next strict join, serving stale results.
+                            // child-rooted job (issue #171), an overflowed
+                            // set owes a full scan (never a seed), and
+                            // neither must a seed land while a job is
+                            // already active on the root: a queued pre-seed
+                            // Watch job would look like it covers the
+                            // seeded revision at the next strict join,
+                            // serving stale results.
                             if resolved == root
+                                && !peek.full_scan_owed()
                                 && !self.inner.scheduler.has_active_root(&root)
                                 && seed_admissible(
                                     runtime.watcher_active.load(Ordering::Acquire),

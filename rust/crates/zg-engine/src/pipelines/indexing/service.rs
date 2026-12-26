@@ -1170,8 +1170,8 @@ impl WorkspaceIndexService {
         let delta =
             workspace_index_delta(&manifest.workspace, &storage, &self.scanner, signal, true).await;
         let close = storage.close();
-        // Both results are checked: a close failure must surface even when
-        // the scan already failed (issue #171).
+        // Both results are checked; when both fail, the scan error takes
+        // precedence (issue #171).
         let WorkspaceDelta { changes, .. } = match (delta, close) {
             (Ok(delta), Ok(())) => delta,
             (Err(error), _) | (_, Err(error)) => return Err(error),

@@ -221,6 +221,17 @@ One architecture major, one pin major, three minors:
 | D (minor) | The budget cells' `all()` passed vacuously on an empty probe record | Fixed: non-empty asserted first |
 | E (minor) | Watcher activation during implicit seeding can wait on the home read lock | Rebutted with receipt: the activation uses the same engine admission bound (30s default) as every other watcher start, including the post-success activation the implicit path already performs; it runs once per cold start, only after a probe that saw the lock free moments earlier |
 
+## Round 14 — OCR gate, third CodeRabbit batch
+
+Four findings on the pass-2 fix tree:
+
+| # | Finding | Disposition |
+|---|---------|-------------|
+| 1 low | The close-check comment claimed "both results are checked" while double failure drops the close error | Fixed: the comment states the precedence (scan error wins) |
+| 2 low | TOCTOU between `IndexStore::exists` and `open` | Rebutted: the gate covers the stable deleted-storage case; the raced instant behaves exactly like the pre-gate path (an `Err`) and both callers degrade to the conservative full scan |
+| 3 medium | The seed gate treated an overflowed set (entries cleared) as a cold root and seeded into it — wasted scan, misleading marks | Fixed: both seed gates check `full_scan_owed()` before seeding |
+| 4 high | Check-then-act race on the `has_active_root` guard (a job queued in the window between check and seed) | Rebutted with receipt: the residual reproduces #169's deliberate join-site semantics — a joining caller's "fresh" is generation-relative, never set-empty-guaranteed (pinned by `strict_wait_returns_after_the_captured_generation_during_watcher_churn` and the bounded-admission cells); the guard closed the realistic interleaving, and the airtight join-side fix (require an empty set at join) would change pinned availability behavior under churn — an owner-gated semantic decision, not a surgical fix |
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the
