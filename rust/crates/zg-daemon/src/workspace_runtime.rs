@@ -833,8 +833,13 @@ impl WorkspaceRuntimeManager {
                             root: resolved,
                         }) => {
                             // A parent-resolved delta must never seed into a
-                            // child-rooted job (issue #171).
+                            // child-rooted job (issue #171), and neither must
+                            // a seed land while a job is already active on
+                            // the root: a queued pre-seed Watch job would
+                            // look like it covers the seeded revision at the
+                            // next strict join, serving stale results.
                             if resolved == root
+                                && !self.inner.scheduler.has_active_root(&root)
                                 && seed_admissible(
                                     runtime.watcher_active.load(Ordering::Acquire),
                                     &changes,
@@ -854,10 +859,15 @@ impl WorkspaceRuntimeManager {
                         Some(WorkspaceDeltaProbe::Ready) => {
                             // Today's clean-probe flow, without a second
                             // scan: the status scan and the watcher barrier
-                            // form one proof.
+                            // form one proof — but only if no debt landed
+                            // after the scan started (issue #171): a watcher
+                            // restart in that window bumps the epoch and
+                            // its unwatched-interval edits are invisible to
+                            // this scan.
                             self.flush_watcher(&runtime).await?;
                             let observed_revision = runtime.dirty_revision.load(Ordering::Acquire);
-                            if runtime.complete_reconciliation_probe(observed_revision)
+                            if runtime.freshness_gate().1 == expected_epoch
+                                && runtime.complete_reconciliation_probe(observed_revision)
                                 && runtime.is_reconciled()
                             {
                                 return Ok(scheduled);

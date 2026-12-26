@@ -1891,6 +1891,10 @@ async fn cold_seed_probe_receives_the_callers_lock_budget() {
     {
         let budgets = executor.probe_budgets.lock().expect("budgets");
         assert!(
+            !budgets.is_empty(),
+            "the implicit cold start must probe before its budget can be checked"
+        );
+        assert!(
             budgets.iter().all(|budget| *budget == Some(0)),
             "the opportunistic seed never waits, whatever the caller's budget: {budgets:?}"
         );
@@ -1911,6 +1915,10 @@ async fn cold_seed_probe_receives_the_callers_lock_budget() {
     );
     {
         let budgets = executor.probe_budgets.lock().expect("budgets");
+        assert!(
+            !budgets.is_empty(),
+            "the strict refresh must probe before its budget can be checked"
+        );
         assert!(
             budgets.contains(&Some(123)),
             "the strict probe carries the synchronous caller's budget: {budgets:?}"
