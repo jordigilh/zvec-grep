@@ -1776,6 +1776,58 @@ async fn cold_seed_strict_probe_error_propagates() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
+/// A probe error on the implicit path degrades: the submit still succeeds
+/// with today's full-scan scope — only the strict path propagates.
+#[tokio::test]
+async fn cold_seed_implicit_probe_error_degrades_to_a_full_scan() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    executor
+        .fail_probe
+        .store(true, std::sync::atomic::Ordering::Release);
+    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
+    manager
+        .submit_index(options.clone(), true)
+        .await
+        .expect("implicit index degrades despite the probe error");
+    assert!(
+        executor.calls.lock().expect("calls")[0].changes.is_empty(),
+        "the failed seed degrades to today's full-scan scope"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// A contended strict seed maps to today's not-ready flow: with the seeding
+/// flag held, a Stale probe must arm the repair debt and submit the Rescan
+/// the code would submit today — never a second recording, never a spin.
+#[tokio::test]
+async fn cold_seed_strict_contended_seed_maps_to_today_rescan() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    assert!(!runtime.hold_seeding_for_tests());
+    assert!(
+        manager
+            .refresh_index(options.clone(), true)
+            .await
+            .expect("contended strict refresh"),
+        "the loop terminates with a submitted job"
+    );
+    assert_eq!(
+        executor.calls.lock().expect("calls")[0].changes,
+        [IndexChange::Rescan],
+        "a contended seed maps to today's Rescan, not a narrow job"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
 /// The gateway's dominant cold-start shape: an implicit manual index on a
 /// restart-shaped runtime must seed the delta and pay O(edits), not O(repo).
 #[tokio::test]

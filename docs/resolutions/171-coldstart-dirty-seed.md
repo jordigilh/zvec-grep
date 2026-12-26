@@ -17,9 +17,11 @@ the history.
 - `c6256b75` — round-3 fixes (storage gate, seeding guard, warns, cells).
 - `d376b7a5` — saga fix: a review-round marker removed from an inline
   comment.
-- (fan-out fix commit) — fake rewire (second-call one-shot), the
+- `96edaac7` — fan-out fixes: fake rewire (second-call one-shot), the
   probe-first cell corrected to a failing job, boundary/contended-seed/
   storage-gate cells, doc corrections.
+- (round-5 commit) — implicit probe-error degrade + contended strict seed
+  cells, resolutions-record corrections.
 
 ## Review rounds
 
@@ -60,6 +62,9 @@ Findings and dispositions:
 | 1 | Deleted storage under a Current manifest made the strict path hard-fail where `info` self-healed | Fixed: `IndexStore::exists` gate → `NotSeedable` (mirror of `info`'s `indexed` derivation) |
 | 2 | Three plan-promised cells unpinned | Fixed: subdir-Stale path form, strict probe-error propagation, `compute_diff`-level excluded-pending delete; the seeded-job integration fixture deferred with receipt (reviewer code-walk confirmed `include_unfinished` convergence) |
 | 3 | Two-probe design undiscriminable (static fake) | Fixed: one-shot `next_probe` (answered on the SECOND probe call — the first wiring answered it on the first call and was caught red by the round-4 fan-out) + window-capture cell + probe-first-ordering cell (corrected to a failing job so the only possible watcher is the seed hook's) |
+| 4 | Concurrent seeds double-count toward `DIRTY_SET_CAP` | Fixed: `seeding` AtomicBool admits one recorder; contention skips (conservative Rescan) |
+| 5 | Watcher-start failures returned silently | Fixed: both points `warn!` |
+| 6 | `last_full_scan` stamped while entries pending | Accepted: same precedent as `complete_reconciliation_probe`, bounded, self-correcting |
 
 ## Round 4 — pre-push fan-out + chained synthesis (fresh subagents, cumulative diff)
 
@@ -86,11 +91,24 @@ hygiene + stale prose). Findings and dispositions:
 
 Gate note: the first full-workspace gate run was INVALID — `head -10`
 truncated the output pipeline and masked daemon-cell failures; the
-fan-out's own run caught them. All gate receipts below quote untruncated
-tails.
-| 4 | Concurrent seeds double-count toward `DIRTY_SET_CAP` | Fixed: `seeding` AtomicBool admits one recorder; contention skips (conservative Rescan) |
-| 5 | Watcher-start failures returned silently | Fixed: both points `warn!` |
-| 6 | `last_full_scan` stamped while entries pending | Accepted: same precedent as `complete_reconciliation_probe`, bounded, self-correcting |
+fan-out's own run caught them. Gate receipts live in the PR description;
+the untruncated workspace run is recorded there per round.
+
+## Round 5 — synthesis follow-ups
+
+Chained synthesis (fresh subagent over the union of the three charters
+plus the 96edaac7 fix shapes): 196/196 daemon lib tests green, no
+acceptance rationale invalidated, one latent test-hygiene note (the
+probe-call counter couples the one-shot to whichever probe is call two —
+implicit-path-specific by design). Closed its three resolutions-record
+defects (placeholder hash, orphaned round-3 rows, dangling receipts
+sentence) and landed its two unpinned mappings as cells:
+`cold_seed_implicit_probe_error_degrades_to_a_full_scan` and
+`cold_seed_strict_contended_seed_maps_to_today_rescan`. Residuals
+trace-verified rather than cell-pinned, recorded in the plan: seed-probe
+signal threading (engine `LockWait` + scan signal; fake ignores signals),
+and the #165 lane for seeded strict jobs (same `submit_tracked` call
+shape, covered by the existing #165 suite).
 
 ## Deferred residuals (owner-visible)
 
