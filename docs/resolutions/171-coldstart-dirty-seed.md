@@ -209,6 +209,18 @@ Two findings on the pin-commit pass, both comment-behavior mismatches:
 | 1 low | Probe one's comment claimed a busy lock "skips the seed" while the code warned a failure on every busy cold submit | Fixed: busy locks (`RESOURCE_BUSY`) log at debug as the expected skip; only genuine probe errors warn |
 | 2 medium | The seed could spend the caller's full lock budget inline (wait=true) and the job spend it again — the double-spend class again | Fixed: the seed is uniformly opportunistic — both implicit probes use a zero budget regardless of wait mode, and the caller's budget belongs solely to the job's admission. The strict paths keep the synchronous caller's budget; the budget cell pins both contracts |
 
+## Round 13 — CodeRabbit pass 2 (PR #172, on the probe-budget push)
+
+One architecture major, one pin major, three minors:
+
+| # | Finding | Disposition |
+|---|---------|-------------|
+| A (major, architecture) | A queued pre-seed Watch job can be joined as covering the seeded revision — a strict caller serves stale results | Fixed: the strict seed refuses to land while `has_active_root` (the implicit path already guarded). Residual: a job queued in the microsecond window between the re-check and the seed; an airtight join-side fix would change #169's deliberate captured-generation semantics for mid-job watcher events (pinned by `strict_wait_returns_after_the_captured_generation_during_watcher_churn`) — owner-visible trade if the reviewer insists |
+| B (major, inline) | The `zvec.json` arm edit changed its sha; `baselines-cross-tool.json` still pinned the old one — the lane fails before collection | Fixed: both pins updated (arm sha + zg_commit) in the same reviewed change, per the baselines policy |
+| C (minor) | The strict `Ready` arm could mark clean over a mid-scan epoch bump (watcher restart; unwatched-interval edits invisible to the scan) | Fixed: the epoch is verified before `complete_reconciliation_probe` in the Ready arm |
+| D (minor) | The budget cells' `all()` passed vacuously on an empty probe record | Fixed: non-empty asserted first |
+| E (minor) | Watcher activation during implicit seeding can wait on the home read lock | Rebutted with receipt: the activation uses the same engine admission bound (30s default) as every other watcher start, including the post-success activation the implicit path already performs; it runs once per cold start, only after a probe that saw the lock free moments earlier |
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the
