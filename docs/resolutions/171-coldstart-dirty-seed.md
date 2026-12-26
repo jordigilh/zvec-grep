@@ -143,6 +143,27 @@ collection. The latter is fixed: `workspace_index_delta` takes
 `collect_changes`, and `get_workspace_index_status` passes false, so
 `info`/`workspace_needs_refresh` pay nothing for paths they discard.
 
+## Round 9 — OCR gate, final wave and terminal state
+
+The final confirming pass returned 5 findings on a tree that had just
+passed zero — the sampling-variance receipt in full. Dispositions:
+
+| # | Finding | Disposition |
+|---|---------|-------------|
+| 1 | `close?` skipped on the delta-error path | Rebutted: `storage.close()` executes before `delta?` (service.rs:1169-1170); only the result-check is skipped when the delta already failed — the exact `info`/`workspace_needs_refresh` precedent |
+| 2 | `restore_dirty` O(n²) dedup | Rebutted: the named sibling of the standing round-7 rebuttal |
+| 3 | `record_watcher_batch` O(n²) dedup | Rebutted: standing round-7 rebuttal (`DIRTY_SET_CAP = 1024` bounds the scan; dual-state alternative is a desync bug class) — WAIVER CANDIDATE for the owner |
+| 4 | `seed_manifest_delta` mutates state inside a match guard | Fixed: the seed moved into the arm body; a false guard can no longer leave a mutation without the arm's continuation |
+| 5 | `seed_manifest_delta` ignores dirty-set overflow | Rebutted: overflow stays armed, the next submit is the Rescan, and its full proof clears it — pinned by `cold_seed_delta_overflows_to_a_full_scan`; the waste is one loop pass |
+
+The loop is TERMINAL for owner disposition: single-run OCR passes on this
+diff oscillate between 0 and 5 findings (0 → 2 → 0 → 5 across four runs of
+near-identical trees), the ensemble scripts are not present on this host,
+and every open finding is either fixed or carries a standing
+receipt-backed rebuttal. The dedup O(n²) class (findings 2-3) is the one
+construct needing an owner-authorized waiver to close the gate
+mechanically.
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the

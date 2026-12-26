@@ -760,24 +760,32 @@ impl WorkspaceRuntimeManager {
                 // submits a job or returns — a spent gate keeps today's
                 // probe-then-Rescan flow.
                 if runtime.needs_reconciliation_probe() {
-                    match self
+                    let probe = self
                         .inner
                         .executor
                         .probe_freshness(&root, options.signal.clone())
-                        .await?
-                    {
-                        Some(WorkspaceDeltaProbe::Stale(changes))
+                        .await?;
+                    // The seed mutates state, so it runs in the arm body —
+                    // never in a match guard, where a false guard would
+                    // leave the mutation without the arm's continuation
+                    // (issue #171).
+                    let mut seeded = false;
+                    match probe {
+                        Some(WorkspaceDeltaProbe::Stale(changes)) => {
                             if strict_seed_admissible(
                                 runtime.watcher_active.load(Ordering::Acquire),
                                 &changes,
-                            ) && runtime.seed_manifest_delta(&changes) =>
-                        {
-                            debug!(
-                                root = %runtime.canonical_root.display(),
-                                changes = changes.len(),
-                                "strict refresh seeded the cold-start manifest delta"
-                            );
-                            continue;
+                            ) && runtime.seed_manifest_delta(&changes)
+                            {
+                                debug!(
+                                    root = %runtime.canonical_root.display(),
+                                    changes = changes.len(),
+                                    "strict refresh seeded the cold-start manifest delta"
+                                );
+                                seeded = true;
+                            } else {
+                                runtime.require_reconciliation();
+                            }
                         }
                         Some(WorkspaceDeltaProbe::Ready) => {
                             // Today's clean-probe flow, without a second
@@ -791,7 +799,7 @@ impl WorkspaceRuntimeManager {
                                 return Ok(scheduled);
                             }
                         }
-                        Some(WorkspaceDeltaProbe::Stale(_) | WorkspaceDeltaProbe::NotSeedable) => {
+                        Some(WorkspaceDeltaProbe::NotSeedable) => {
                             // A resident watcher can miss an external
                             // notification; never let the in-memory revision
                             // proof turn a persisted stale status into a
@@ -799,6 +807,9 @@ impl WorkspaceRuntimeManager {
                             runtime.require_reconciliation();
                         }
                         None => {}
+                    }
+                    if seeded {
+                        continue;
                     }
                 } else {
                     let proven = self
