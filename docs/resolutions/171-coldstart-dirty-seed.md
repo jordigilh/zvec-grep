@@ -288,6 +288,19 @@ Verdict: convergent, not divergent — but the protocol violation is
 recorded: on a future rising round, fix nothing until the interrogation
 is answered.
 
+## Round 19 — ensemble exit pass (4 config-verified runs)
+
+`ensemble.sh` over `origin/main..HEAD`: 6 clusters in the ranked union.
+
+| # | Cluster (corroboration) | Disposition |
+|---|------------------------|-------------|
+| 1 | HIGH: `Ready` diverges from the old readiness semantics — pending/failed records produce no delta entry (1/4) | **Refuted by trace** (per the skill: unprobed HIGHs are claims): `compute_diff` classifies every stored non-indexed record as a Pending candidate (pipeline.rs:604) and `file_is_unchanged` requires `is_indexed()` (pipeline.rs:628), so a failed/pending record can never classify unchanged — it always yields an Upsert or a Delete. `changes.is_empty()` ⟺ `files_pending == 0 && files_failed == 0 && added == 0 && modified == 0 && deleted == 0` — exactly the old `Ready` |
+| 2 | The dedup O(n²) on `record_watcher_batch` (3/4) | Owner-waived class (round 7 rebuttal: cap-bounded to microseconds; the dual-state alternative is a desync bug class). Now 3/4-corroborated — surfaced for owner re-affirmation |
+| 3 | The overflow check was NOT under the same hold as the record — contradicting the round-16 comment — and a self-overflowing seed still took its marks (2/4) | **Fixed**: one dirty hold now spans the overflow check, the record, and the marks (`append_entry_locked` shared with `record_watcher_batch`); a self-overflowing seed skips its marks entirely. Pinned by the extended overflow cell |
+| 4 | `restore_dirty` O(n²) — the sibling (1/4) | Owner-waived class (same as 2) |
+| 5 | The strict arm's stale `!peek.full_scan_owed()` (2/4) | **Fixed**: removed — redundant since the seed's atomic check; the reviewers themselves called it redundant |
+| 6 | The probe takes the read lock before the manifest check, so an unseedable probe can wait behind a writer (1/4) | **Rebutted**: the lock-first order is the `info`/`workspace_needs_refresh` precedent (reading a torn manifest is the hazard the lock prevents); unseedable-by-no-workspace roots have no writers; the implicit seed probes with a zero budget; strict probes spend the caller's configured budget by design |
+
 ## Deferred residuals (owner-visible)
 
 - `delta_probe_excluded_pending_file_deletes` integration fixture: the

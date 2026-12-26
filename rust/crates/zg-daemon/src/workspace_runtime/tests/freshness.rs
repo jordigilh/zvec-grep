@@ -1611,7 +1611,8 @@ async fn cold_seed_delta_overflows_to_a_full_scan() {
         .map(|index| IndexChange::Upsert(format!("gap/file-{index}.rs").into()))
         .collect();
     stage_probe(&executor, same_root_stale(storm));
-    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
+    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
     assert!(
         manager
             .refresh_index(options.clone(), true)
@@ -1622,6 +1623,22 @@ async fn cold_seed_delta_overflows_to_a_full_scan() {
         executor.calls.lock().expect("calls")[0].changes,
         [IndexChange::Rescan],
         "an unrepresentable delta degrades to a full scan"
+    );
+    // Direct pin on the no-marks invariant: a seed whose own delta
+    // overflows records nothing it can mark — the set stays overflowed and
+    // the debt stays armed (issue #171).
+    let (probe_required, epoch) = runtime.freshness_gate();
+    let _ = probe_required;
+    let storm: Vec<IndexChange> = (0..=1025)
+        .map(|index| IndexChange::Upsert(format!("again/file-{index}.rs").into()))
+        .collect();
+    assert!(
+        !runtime.seed_manifest_delta(&storm, epoch),
+        "a self-overflowing seed must not report success"
+    );
+    assert!(
+        runtime.peek_dirty().full_scan_owed(),
+        "a self-overflowing seed leaves the set overflowed: a full scan is owed, marks skipped"
     );
     manager.shutdown_all().await.expect("shutdown");
 }

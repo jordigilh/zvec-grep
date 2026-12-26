@@ -846,15 +846,15 @@ impl WorkspaceRuntimeManager {
                             root: resolved,
                         }) => {
                             // A parent-resolved delta must never seed into a
-                            // child-rooted job (issue #171), an overflowed
-                            // set owes a full scan (never a seed), and
-                            // neither must a seed land while a job is
-                            // already active on the root: a queued pre-seed
-                            // Watch job would look like it covers the
-                            // seeded revision at the next strict join,
-                            // serving stale results.
+                            // child-rooted job (issue #171), and neither
+                            // must a seed land while a job is already
+                            // active on the root: a queued pre-seed Watch
+                            // job would look like it covers the seeded
+                            // revision at the next strict join, serving
+                            // stale results. Overflow need not be checked
+                            // here: the seed rejects it atomically under
+                            // its own lock hold.
                             if resolved == root
-                                && !peek.full_scan_owed()
                                 && !self.inner.scheduler.has_active_root(&root)
                                 && seed_admissible(
                                     runtime.watcher_active.load(Ordering::Acquire),

@@ -181,6 +181,22 @@ impl WorkspaceRuntime {
     /// drain sees the revision and the entries together or neither. A Rescan
     /// change (or a set past its cap) marks the set overflowed — the delta is
     /// no longer representable as paths and the next submit is a full scan.
+    /// Appends one change under a pre-acquired dirty-set lock, skipping
+    /// duplicates (issue #171). Returns true when the append overflowed the
+    /// cap (entries cleared, overflow armed; the caller owns
+    /// `overflow_revision`).
+    fn append_entry_locked(set: &mut DirtySet, change: &IndexChange) -> bool {
+        if !set.entries.iter().any(|entry| entry == change) {
+            set.entries.push(change.clone());
+        }
+        if set.entries.len() > DIRTY_SET_CAP {
+            set.overflow = true;
+            set.entries.clear();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn record_watcher_batch(&self, changes: &[IndexChange]) -> u64 {
         let mut set = lock(&self.dirty_changes);
         let revision = self.dirty_revision.fetch_add(1, Ordering::AcqRel) + 1;
@@ -204,17 +220,8 @@ impl WorkspaceRuntime {
                 set.overflow_revision = set.overflow_revision.max(revision);
                 continue;
             }
-            // A duplicate receipt carries no delta information (the job
-            // scope dedups paths anyway); skipping it keeps one logical
-            // change from counting twice toward the cap when the watcher
-            // batch and the seeded delta overlap (issue #171).
-            if !set.entries.iter().any(|entry| entry == change) {
-                set.entries.push(change.clone());
-            }
-            if set.entries.len() > DIRTY_SET_CAP {
-                set.overflow = true;
+            if Self::append_entry_locked(&mut set, change) {
                 set.overflow_revision = revision;
-                set.entries.clear();
             }
         }
         revision
@@ -331,17 +338,19 @@ impl WorkspaceRuntime {
 
     /// Seeds a cold-start manifest delta into the dirty set (issue #171).
     /// The entries take exactly the path watcher batches do — same lock,
-    /// same revision bump, same cap/overflow degradation — and the
+    /// same revision bump, same cap/overflow discipline — and the
     /// whole-tree probe that produced them counts as the last full scan
     /// (`complete_reconciliation_probe`'s precedent), with one difference:
     /// the seeded entries stay pending, because they ARE the debt. The
-    /// epoch check, the record, and the marks share one freshness hold with
-    /// the dirty lock nested inside (the `complete_reconciliation_probe`
-    /// order): a debt bump landing between the probe and this call rejects
-    /// the seed — nothing recorded, no marks — instead of absorbing newer
-    /// debt. The seeding flag admits one recorder at a time: a concurrent
-    /// seed of the same cold root skips instead of double-counting toward
-    /// the cap.
+    /// epoch check, the record, and the marks share one freshness hold
+    /// with the dirty lock nested inside (the
+    /// `complete_reconciliation_probe` order): a debt bump landing between
+    /// the probe and this call rejects the seed — nothing recorded, no
+    /// marks — instead of absorbing newer debt. A seed landing in — or
+    /// overflowing — the set skips the marks entirely: an overflowed set
+    /// owes a full scan and must never read debt-free. The seeding flag
+    /// admits one recorder at a time: a concurrent seed of the same cold
+    /// root skips instead of double-counting toward the cap.
     pub(super) fn seed_manifest_delta(&self, changes: &[IndexChange], expected_epoch: u64) -> bool {
         if changes.is_empty() {
             return false;
@@ -353,31 +362,41 @@ impl WorkspaceRuntime {
         {
             return false;
         }
+        let recorded;
         {
             let mut state = lock(&self.freshness);
             if state.required_epoch != expected_epoch {
                 self.seeding.store(false, Ordering::Release);
                 return false;
             }
-            // An overflowed set owes a full scan: seeding into it would
-            // discard the entries (overflow) while marking the debt clear —
-            // checked under the same hold, so a Rescan batch raising
-            // overflow mid-probe cannot slip a wasted seed through
+            // One dirty hold spans the overflow check, the record, and the
+            // marks, so no Rescan batch can raise overflow between them
             // (issue #171).
-            if lock(&self.dirty_changes).overflow {
-                self.seeding.store(false, Ordering::Release);
-                return false;
-            }
-            self.record_watcher_batch(changes);
-            state.probe_required = false;
-            state.reconciled_epoch = state.required_epoch;
             let mut dirty = lock(&self.dirty_changes);
-            dirty.last_full_scan = Some(std::time::Instant::now());
-            dirty.narrow_jobs_since_full = 0;
+            if dirty.overflow {
+                recorded = false;
+            } else {
+                let revision = self.dirty_revision.fetch_add(1, Ordering::AcqRel) + 1;
+                let mut overflowed = false;
+                for change in changes {
+                    if Self::append_entry_locked(&mut dirty, change) {
+                        dirty.overflow_revision = revision;
+                        overflowed = true;
+                        break;
+                    }
+                }
+                recorded = !overflowed;
+                if recorded {
+                    state.probe_required = false;
+                    state.reconciled_epoch = state.required_epoch;
+                    dirty.last_full_scan = Some(std::time::Instant::now());
+                    dirty.narrow_jobs_since_full = 0;
+                }
+            }
         }
         self.seeding.store(false, Ordering::Release);
         self.invalidate_status();
-        true
+        recorded
     }
 
     /// Whether a watcher session is currently active for this root.
