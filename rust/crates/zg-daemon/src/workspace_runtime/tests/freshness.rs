@@ -1870,10 +1870,11 @@ async fn cold_seed_strict_contended_seed_maps_to_today_rescan() {
     manager.shutdown_all().await.expect("shutdown");
 }
 
-/// The caller's lock budget reaches the probe (issue #171): a wait=true
-/// submit passes its configured admission budget, and a wait=false submit
-/// passes a non-blocking check so a busy workspace lock cannot stall a
-/// background submission.
+/// The seed never waits on the workspace lock (issue #171): both implicit
+/// seed probes are non-blocking regardless of the caller's wait mode, and
+/// the caller's lock budget belongs solely to the job's admission. The
+/// strict paths — synchronous callers who expect to spend their budget —
+/// pass it through to their probes.
 #[tokio::test]
 async fn cold_seed_probe_receives_the_callers_lock_budget() {
     let executor = Arc::new(RecordingExecutor::default());
@@ -1889,10 +1890,9 @@ async fn cold_seed_probe_receives_the_callers_lock_budget() {
         .expect("wait=true implicit index");
     {
         let budgets = executor.probe_budgets.lock().expect("budgets");
-        assert_eq!(
-            *budgets,
-            vec![Some(0), Some(123)],
-            "the admission probe is non-blocking and the seed probe carries the wait=true caller's budget"
+        assert!(
+            budgets.iter().all(|budget| *budget == Some(0)),
+            "the opportunistic seed never waits, whatever the caller's budget: {budgets:?}"
         );
     }
     let executor = Arc::new(RecordingExecutor::default());
@@ -1900,16 +1900,20 @@ async fn cold_seed_probe_receives_the_callers_lock_budget() {
         &executor,
         same_root_stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
     );
-    let (manager, _sender, _root, options, _workspace) = cold_root(executor.clone());
-    manager
-        .submit_index(options.clone(), false)
-        .await
-        .expect("wait=false implicit index");
+    let (manager, _sender, _root, mut options, _workspace) = cold_root(executor.clone());
+    options.lock_timeout_ms = Some(123);
+    assert!(
+        manager
+            .refresh_index(options.clone(), true)
+            .await
+            .expect("strict refresh"),
+        "the strict loop terminates with a submitted job"
+    );
     {
         let budgets = executor.probe_budgets.lock().expect("budgets");
         assert!(
-            budgets.iter().all(|budget| *budget == Some(0)),
-            "a wait=false caller probes non-blockingly: {budgets:?}"
+            budgets.contains(&Some(123)),
+            "the strict probe carries the synchronous caller's budget: {budgets:?}"
         );
     }
     manager.shutdown_all().await.expect("shutdown");

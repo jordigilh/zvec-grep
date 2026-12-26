@@ -366,22 +366,12 @@ impl WorkspaceRuntimeManager {
         let implicit = is_implicit_index(&options);
         let template_matches =
             *lock(&runtime.index_template) == template && !carries_embedding_override(&options);
-        // Cold-start seed (issue #171); see `seed_cold_start_delta`. A
-        // wait=false caller must never block on the seed probe: its lock
-        // budget is a non-blocking admission check.
+        // Cold-start seed (issue #171); see `seed_cold_start_delta`. The
+        // seed is opportunistic: it never waits on the workspace lock, so
+        // the caller's lock budget belongs solely to the job's admission.
         if implicit && template_matches {
-            let seed_budget = if wait {
-                options.lock_timeout_ms
-            } else {
-                Some(0)
-            };
-            self.seed_cold_start_delta(
-                &runtime,
-                &canonical_root,
-                options.signal.clone(),
-                seed_budget,
-            )
-            .await;
+            self.seed_cold_start_delta(&runtime, &canonical_root, options.signal.clone())
+                .await;
         }
         let captured = (implicit && template_matches)
             .then(|| runtime.plan_implicit_drain(&mut options))
@@ -521,7 +511,6 @@ impl WorkspaceRuntimeManager {
         runtime: &Arc<WorkspaceRuntime>,
         canonical_root: &Path,
         signal: Option<CancellationToken>,
-        lock_timeout_ms: Option<u64>,
     ) {
         // The gate and its epoch are captured atomically (issue #171): a
         // debt bump between gate and probe must reject the seed, never be
@@ -530,8 +519,8 @@ impl WorkspaceRuntimeManager {
         if !probe_required
             || !runtime.peek_dirty().changes.is_empty()
             // A job already active on this root makes seeding pointless: the
-            // probe would block on (or degrade against) the job's own write
-            // lock, and the job's completion re-arms the debt anyway.
+            // probe would degrade against the job's own write lock, and the
+            // job's completion re-arms the debt anyway.
             || self.inner.scheduler.has_active_root(&runtime.canonical_root)
         {
             return;
@@ -542,10 +531,11 @@ impl WorkspaceRuntimeManager {
             .probe_freshness(canonical_root, signal.clone(), Some(0))
             .await
         {
-            // Probe one is a non-blocking admission check (issue #171): a
-            // busy workspace lock skips the seed — the caller's own job
-            // reconciles — and the two probes together can never spend more
-            // than one caller budget.
+            // Both seed probes are non-blocking admission checks (issue
+            // #171): the seed is opportunistic, a busy workspace lock skips
+            // it — the caller's job reconciles — and the caller's lock
+            // budget belongs solely to the job's admission, never to the
+            // seed.
             Ok(Some(WorkspaceDeltaProbe::Stale { changes, root })) => {
                 // A parent-resolved delta must never seed into a
                 // child-rooted job (issue #171): only a delta for the
@@ -554,11 +544,18 @@ impl WorkspaceRuntimeManager {
             }
             Ok(_) => false,
             Err(error) => {
-                warn!(
-                    %error,
-                    root = %runtime.canonical_root.display(),
-                    "cold-start seed probe failed; falling back to a full scan"
-                );
+                if error.code() == EngineError::RESOURCE_BUSY {
+                    debug!(
+                        root = %runtime.canonical_root.display(),
+                        "cold-start seed skipped a busy workspace lock"
+                    );
+                } else {
+                    warn!(
+                        %error,
+                        root = %runtime.canonical_root.display(),
+                        "cold-start seed probe failed; falling back to a full scan"
+                    );
+                }
                 false
             }
         };
@@ -589,7 +586,7 @@ impl WorkspaceRuntimeManager {
         match self
             .inner
             .executor
-            .probe_freshness(canonical_root, signal, lock_timeout_ms)
+            .probe_freshness(canonical_root, signal, Some(0))
             .await
         {
             Ok(Some(WorkspaceDeltaProbe::Stale { changes, root }))
@@ -609,11 +606,18 @@ impl WorkspaceRuntimeManager {
             }
             Ok(_) => {}
             Err(error) => {
-                warn!(
-                    %error,
-                    root = %runtime.canonical_root.display(),
-                    "cold-start seed re-probe failed; falling back to a full scan"
-                );
+                if error.code() == EngineError::RESOURCE_BUSY {
+                    debug!(
+                        root = %runtime.canonical_root.display(),
+                        "cold-start seed skipped a busy workspace lock"
+                    );
+                } else {
+                    warn!(
+                        %error,
+                        root = %runtime.canonical_root.display(),
+                        "cold-start seed re-probe failed; falling back to a full scan"
+                    );
+                }
             }
         }
     }
