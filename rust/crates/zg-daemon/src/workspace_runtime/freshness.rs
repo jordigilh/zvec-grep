@@ -552,13 +552,17 @@ impl WorkspaceRuntime {
     /// Whether the tracked job's proof covers the last recorded seed
     /// (issue #171): a Watch job submitted before the seed's revision
     /// cannot cover the seeded delta, so the strict join must not treat it
-    /// as a captured generation.
+    /// as a captured generation. A completed job's proof entry is removed
+    /// at completion; its coverage is recognized through
+    /// `indexed_revision` instead — if the index reached the seed's
+    /// revision (via any job), the seed's delta is in the index.
     pub(super) fn job_covers_last_seed(&self, id: Uuid) -> bool {
         let state = lock(&self.freshness);
         state
             .jobs
             .get(&id)
             .is_some_and(|proof| proof.revision >= state.last_seed_revision)
+            || self.indexed_revision.load(Ordering::Acquire) >= state.last_seed_revision
     }
 
     pub(super) fn submit_tracked(
