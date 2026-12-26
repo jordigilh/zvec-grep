@@ -76,7 +76,7 @@ hygiene + stale prose). Findings and dispositions:
 | A1 | async | `seeding` flag has no panic-safe reset | Accepted: window is unreachable (sync, poison-recovering, infallible), effect is perf-only, eviction self-heals |
 | A2 | async | CAS-loser's strict Rescan captures a pre-seed revision → one redundant followup narrow job | Accepted as conservative-correct follow-up |
 | A3 | async | Contended implicit seed is silent | Accepted as nit (debug-level polish) |
-| A4 | async | Watcher batch racing the seed double-counts toward the cap | Accepted: inherent to the shared record path, bounded degradation |
+| A4 | async | Watcher batch racing the seed double-counts toward the cap | Fixed after OCR round 1 re-raised it: duplicate receipts (same kind + path) are skipped in `record_watcher_batch` and `restore_dirty` (sibling sweep), pinned by `cold_seed_duplicate_receipts_count_once` |
 | D1 | data | Probe errors on corrupt storage where `info` reports healthy | Accepted asymmetry: both surfaces end at the same full-scan fallback |
 | D2 | data | RebuildRequired is a hard Err (structured in `info`) | Accepted by design; pinned by `cold_seed_strict_probe_error_propagates` |
 | D3 | data | Lock-name comment implied the name provided exclusion | Fixed: comment and plan now state name-is-diagnostics |
@@ -109,6 +109,17 @@ trace-verified rather than cell-pinned, recorded in the plan: seed-probe
 signal threading (engine `LockWait` + scan signal; fake ignores signals),
 and the #165 lane for seeded strict jobs (same `submit_tracked` call
 shape, covered by the existing #165 suite).
+
+## Round 6 — OCR gate
+
+Round 1 (`ocr-gate-run.sh`, cumulative diff from origin/main): 1 open
+medium finding — the duplicate-receipt cap double-count (the round-4 A4
+receipt, re-derived by the reviewer). Dispositioned as FIXED rather than
+waived (waivers are owner-authorized; the fix is surgical and the sibling
+sweep found the same hazard in `restore_dirty`): duplicate receipts
+(same kind + path) are skipped in both record paths; mixed-kind receipts
+for one path are kept (a delete followed by an upsert is a real state
+change). Pinned by `cold_seed_duplicate_receipts_count_once`.
 
 ## Deferred residuals (owner-visible)
 

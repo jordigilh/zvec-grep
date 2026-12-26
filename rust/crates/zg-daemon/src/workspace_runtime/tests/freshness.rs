@@ -1903,7 +1903,8 @@ async fn cold_seed_implicit_seed_degrades_when_the_watcher_cannot_start() {
 }
 
 /// Watcher receipts racing the seed union into one narrow job: the seed
-/// never loses or duplicates an observed change.
+/// never loses or duplicates an observed change — a path carried by both
+/// the seeded delta and a watcher batch counts once toward the cap.
 #[tokio::test]
 async fn cold_seed_watcher_event_racing_the_seed_unions_into_one_job() {
     let executor = Arc::new(RecordingExecutor::default());
@@ -1924,12 +1925,43 @@ async fn cold_seed_watcher_event_racing_the_seed_unions_into_one_job() {
     assert_eq!(
         changes.len(),
         2,
-        "the seeded delta and the watcher receipts drain into one narrow job: {changes:?}"
+        "the seeded delta and the watcher receipt drain into one narrow job: {changes:?}"
     );
     assert!(
         changes.contains(&IndexChange::Upsert("gap/a.rs".into()))
             && changes.contains(&IndexChange::Upsert("watch/b.rs".into())),
         "both the seeded delta and the watcher receipt reach the job: {changes:?}"
+    );
+    manager.shutdown_all().await.expect("shutdown");
+}
+
+/// A duplicate receipt — the same path in the seeded delta and in a
+/// watcher batch, or recorded twice — carries no delta information and
+/// must count once toward the cap (issue #171).
+#[tokio::test]
+async fn cold_seed_duplicate_receipts_count_once() {
+    let executor = Arc::new(RecordingExecutor::default());
+    stage_probe(
+        &executor,
+        WorkspaceDeltaProbe::Stale(vec![IndexChange::Upsert("gap/a.rs".into())]),
+    );
+    let (manager, _sender, root, options, _workspace) = cold_root(executor.clone());
+    let runtime = manager.runtime(root.clone(), &options).expect("runtime");
+    // The watcher batch delivers the same path the delta will seed, twice.
+    runtime.record_watcher_batch(&[
+        IndexChange::Upsert("gap/a.rs".into()),
+        IndexChange::Upsert("gap/a.rs".into()),
+    ]);
+    assert!(
+        manager
+            .refresh_index(options.clone(), true)
+            .await
+            .expect("dedup refresh")
+    );
+    assert_eq!(
+        executor.calls.lock().expect("calls")[0].changes,
+        [IndexChange::Upsert("gap/a.rs".into())],
+        "a duplicate receipt drains once, never double-counted"
     );
     manager.shutdown_all().await.expect("shutdown");
 }

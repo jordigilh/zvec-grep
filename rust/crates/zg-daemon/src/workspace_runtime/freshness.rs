@@ -204,7 +204,13 @@ impl WorkspaceRuntime {
                 set.overflow_revision = set.overflow_revision.max(revision);
                 continue;
             }
-            set.entries.push(change.clone());
+            // A duplicate receipt carries no delta information (the job
+            // scope dedups paths anyway); skipping it keeps one logical
+            // change from counting twice toward the cap when the watcher
+            // batch and the seeded delta overlap (issue #171).
+            if !set.entries.iter().any(|entry| entry == change) {
+                set.entries.push(change.clone());
+            }
             if set.entries.len() > DIRTY_SET_CAP {
                 set.overflow = true;
                 set.overflow_revision = revision;
@@ -360,15 +366,20 @@ impl WorkspaceRuntime {
     /// Puts drained entries back into the dirty set without advancing the
     /// revision: a submit that errors (queue full, closed) must not lose
     /// the delta it drained (issue #168). Entries already re-recorded by a
-    /// racing receipt keep their own, higher revisions; the cap is enforced
-    /// so a restored set still degrades to a full scan when it can no
-    /// longer represent the delta.
+    /// racing receipt keep their own, higher revisions; duplicates are
+    /// skipped so a restored delta never double-counts toward the cap
+    /// (issue #171); the cap is enforced so a restored set still degrades
+    /// to a full scan when it can no longer represent the delta.
     pub(super) fn restore_dirty(&self, entries: Vec<IndexChange>) {
         let mut set = lock(&self.dirty_changes);
         if set.overflow {
             return;
         }
-        set.entries.extend(entries);
+        for entry in entries {
+            if !set.entries.iter().any(|existing| existing == &entry) {
+                set.entries.push(entry);
+            }
+        }
         if set.entries.len() > DIRTY_SET_CAP {
             set.overflow = true;
             set.overflow_revision = self.dirty_revision.load(Ordering::Acquire);
