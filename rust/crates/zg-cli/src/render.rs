@@ -528,8 +528,8 @@ const GRAPH_HELP: &str = r"Usage:
   zg --graph [root] [--output <path>]
   zg --graph [root] --base <artifact> [--changed <path>]... [--deleted <path>]...
 
-Builds a deterministic structural sidecar for Go, Rust, TypeScript/TSX, and
-Python. The default artifact is the zstd-compressed
+Builds a deterministic structural sidecar for Go, Rust, TypeScript/TSX,
+Python, and Java. The default artifact is the zstd-compressed
 <root>/.zvec-grep/codegraph-v2.json.zst and includes definitions, imports, and
 lexical call edges. An explicit --output path ending in .json writes the
 legacy uncompressed form. Existing .json artifacts remain readable. An

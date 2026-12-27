@@ -694,7 +694,7 @@ impl ZvecGrepMcpServer {
 
     #[tool(
         name = "zvec_grep_callgraph_blast_radius",
-        description = "Find direct and transitive callers of a function in the selected live checkout. Omit depth for complete reverse reachability; explicit depth values limit hops without an artificial ten-hop ceiling. Returns resolved callers separately from possible callers reached through ambiguous candidates. An explicitly generated Go go/types sidecar is used only when source and recorded module/workspace context inputs match; the result includes its generation-context fingerprint. Facts are scoped to the recorded Go environment, so regenerate after changing Go toolchain, target, flags, workspace, or dependency configuration. Otherwise uses the syntax-derived graph. Refreshes from current source contents before querying, including uncommitted changes.",
+        description = "Find direct and transitive callers of a function in the selected live checkout. Omit depth for complete reverse reachability; explicit depth values limit hops without an artificial ten-hop ceiling. Returns resolved callers separately from possible callers reached through ambiguous candidates. An explicitly generated Go go/types sidecar is used only when source and recorded module/workspace context inputs match; the result includes its generation-context fingerprint. Facts are scoped to the recorded Go environment, so regenerate after changing Go toolchain, target, flags, workspace, or dependency configuration. Otherwise uses the syntax-derived graph. Covers Go, Rust, TypeScript/TSX, Python, and Java; Java edges are syntax-derived only, with reflection, dynamic-proxy, and ServiceLoader dispatch left unresolved. Check zvec_grep_codegraph_capabilities for per-language coverage. Refreshes from current source contents before querying, including uncommitted changes.",
         output_schema = rmcp::handler::server::tool::schema_for_type::<zg_engine::codegraph::CallGraphBlastRadius>(),
         annotations(
             title = "Find code callers",
@@ -770,7 +770,7 @@ impl ZvecGrepMcpServer {
 
     #[tool(
         name = "zvec_grep_callgraph_shortest_path",
-        description = "Find a directed call path between two functions in the selected live checkout. Refreshes the root-scoped Go, Rust, TypeScript/TSX, and Python callgraph from current source contents before querying, including uncommitted changes.",
+        description = "Find a directed call path between two functions in the selected live checkout. Refreshes the root-scoped Go, Rust, TypeScript/TSX, Python, and Java callgraph from current source contents before querying, including uncommitted changes. Edges are syntax-derived; Go, Rust, TypeScript/TSX, and Python accept explicitly generated statically attested callfacts sidecars, while Java covers only syntax-derived edges and leaves reflection, dynamic-proxy, and ServiceLoader dispatch unresolved. Check zvec_grep_codegraph_capabilities for per-language coverage.",
         output_schema = rmcp::handler::server::tool::schema_for_type::<zg_engine::codegraph::CallGraphPath>(),
         annotations(
             title = "Find a code call path",
@@ -804,7 +804,7 @@ impl ZvecGrepMcpServer {
 
     #[tool(
         name = "zvec_grep_callgraph_cluster",
-        description = "Return the callgraph community containing a function in the selected live checkout. Refreshes the root-scoped Go, Rust, TypeScript/TSX, and Python callgraph from current source contents before querying, including uncommitted changes.",
+        description = "Return the callgraph community containing a function in the selected live checkout. Refreshes the root-scoped Go, Rust, TypeScript/TSX, Python, and Java callgraph from current source contents before querying, including uncommitted changes. Edges are syntax-derived; Go, Rust, TypeScript/TSX, and Python accept explicitly generated statically attested callfacts sidecars, while Java covers only syntax-derived edges and leaves reflection, dynamic-proxy, and ServiceLoader dispatch unresolved. Check zvec_grep_codegraph_capabilities for per-language coverage.",
         output_schema = rmcp::handler::server::tool::schema_for_type::<zg_engine::codegraph::CallGraphCluster>(),
         annotations(
             title = "Inspect a callgraph community",
@@ -835,7 +835,7 @@ impl ZvecGrepMcpServer {
 
     #[tool(
         name = "zvec_grep_callgraph_communities",
-        description = "List callgraph communities for the selected live checkout. Refreshes the root-scoped Go, Rust, TypeScript/TSX, and Python callgraph from current source contents before querying, including uncommitted changes.",
+        description = "List callgraph communities for the selected live checkout. Refreshes the root-scoped Go, Rust, TypeScript/TSX, Python, and Java callgraph from current source contents before querying, including uncommitted changes. Edges are syntax-derived; Go, Rust, TypeScript/TSX, and Python accept explicitly generated statically attested callfacts sidecars, while Java covers only syntax-derived edges and leaves reflection, dynamic-proxy, and ServiceLoader dispatch unresolved. Check zvec_grep_codegraph_capabilities for per-language coverage.",
         output_schema = rmcp::handler::server::tool::schema_for_type::<zg_engine::codegraph::CallGraphClustering>(),
         annotations(
             title = "List callgraph communities",
@@ -3297,6 +3297,38 @@ mod tests {
                 search.description.as_deref(),
                 expected[profile]["search_description"].as_str()
             );
+        }
+    }
+
+    #[test]
+    fn callgraph_tool_descriptions_state_builder_language_coverage() {
+        let server = ZvecGrepMcpServer::agent_direct(Arc::new(ZvecGrep::new()));
+        let languages = zg_engine::codegraph::CodeGraphRelationKind::Calls.supported_languages();
+        for name in [
+            "zvec_grep_callgraph_blast_radius",
+            "zvec_grep_callgraph_shortest_path",
+            "zvec_grep_callgraph_cluster",
+            "zvec_grep_callgraph_communities",
+        ] {
+            let tool = server
+                .listed_tools()
+                .into_iter()
+                .find(|tool| tool.name == name)
+                .unwrap_or_else(|| panic!("{name} tool"));
+            let description = tool.description.expect("callgraph description");
+            for language in languages {
+                assert!(
+                    description
+                        .split(|character: char| !character.is_alphanumeric())
+                        .any(|token| token.eq_ignore_ascii_case(language)),
+                    "{name} description must mention {language}"
+                );
+            }
+            assert!(
+                description.contains("zvec_grep_codegraph_capabilities"),
+                "{name} description must point at codegraph_capabilities"
+            );
+            assert!(!description.contains("and Python callgraph"));
         }
     }
 
