@@ -2130,7 +2130,7 @@ mod tests {
         assert!(
             super::help_text(Some("graph"))
                 .expect("graph help")
-                .contains("Rust, TypeScript/TSX, and\nPython")
+                .contains("Rust, TypeScript/TSX,\nPython, and Java")
         );
         for flag in ["--version", "-v"] {
             assert!(matches!(plan(&["zg", flag], false), CliPlan::Version));
