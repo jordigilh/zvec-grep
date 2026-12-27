@@ -3325,6 +3325,10 @@ mod tests {
                 );
             }
             assert!(
+                description.contains("Go, Rust, TypeScript/TSX, Python, and Java"),
+                "{name} description must state the full coverage list"
+            );
+            assert!(
                 description.contains("zvec_grep_codegraph_capabilities"),
                 "{name} description must point at codegraph_capabilities"
             );
