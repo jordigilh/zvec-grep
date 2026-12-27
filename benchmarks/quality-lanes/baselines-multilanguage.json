@@ -12,6 +12,14 @@
     "result_limit": 10,
     "binary_identities": [
       {
+        "label": "ubuntu-24.04-ci-52119758886-pr176",
+        "binary_sha256": "352d84f213a2d0182caddecc4f60763caf8c1aa2490f002d0779f6b50ecb1d83",
+        "commit": "de18ec5b",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #176 (0.5.1 version bump: Cargo.toml and Cargo.lock version fields only; no retrieval-path change). The identity gate skipped the floor comparison pending this pin; measured go-workflow-discovery-v1 nDCG@10 0.64517 (floor 0.64612, delta -9.5e-4 inside the 2e-3 cross-platform tolerance, same as the prior ubuntu pins) with mrr/recall/precision at their floors, python 0.76047, rust 0.73181, typescript 0.69234, java 0.53786, and the inventory-audit holdouts all above their floors (python 0.42597, rust 0.50490 vs the 0.49756 cross-platform floor exception, typescript 0.40874 vs 0.36840, java exactly at its floors). No lane sets defaults.embeddingsByLanguage and no floor moved."
+      },
+      {
         "label": "ubuntu-24.04-ci-52004265767-pr172",
         "binary_sha256": "9cf5848c882dcdb13f03efb2f03ad7921a0ebd9a51e4f63bc258073e9b0ef721",
         "commit": "3aa348b8",

@@ -4338,7 +4338,7 @@ dependencies = [
 
 [[package]]
 name = "zg"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "clap",
  "serde_json",
@@ -4356,7 +4356,7 @@ dependencies = [
 
 [[package]]
 name = "zg-cli"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "clap",
@@ -4371,7 +4371,7 @@ dependencies = [
 
 [[package]]
 name = "zg-code-ir"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4386,7 +4386,7 @@ dependencies = [
 
 [[package]]
 name = "zg-codegraph"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "hex",
  "leiden-rs",
@@ -4409,7 +4409,7 @@ dependencies = [
 
 [[package]]
 name = "zg-daemon"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -4440,7 +4440,7 @@ dependencies = [
 
 [[package]]
 name = "zg-daemon-protocol"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4450,7 +4450,7 @@ dependencies = [
 
 [[package]]
 name = "zg-engine"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4507,7 +4507,7 @@ dependencies = [
 
 [[package]]
 name = "zg-engine-macros"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4516,14 +4516,14 @@ dependencies = [
 
 [[package]]
 name = "zg-ficlone"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "zg-graph-projection"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "clap",
  "hex",
@@ -4540,7 +4540,7 @@ dependencies = [
 
 [[package]]
 name = "zg-host-native"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "notify",
@@ -4554,7 +4554,7 @@ dependencies = [
 
 [[package]]
 name = "zg-ort-version"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "ort",
  "tracing",
@@ -4562,7 +4562,7 @@ dependencies = [
 
 [[package]]
 name = "zg-testkit"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4574,7 +4574,7 @@ dependencies = [
 
 [[package]]
 name = "zg-transport-mcp"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4597,7 +4597,7 @@ dependencies = [
 
 [[package]]
 name = "zg-zvec-fp16"
-version = "0.0.1"
+version = "0.5.1"
 dependencies = [
  "half",
  "tempfile",

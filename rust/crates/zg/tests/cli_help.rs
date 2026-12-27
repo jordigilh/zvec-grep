@@ -22,7 +22,10 @@ fn main_help_aliases_have_one_stable_surface() {
     let main = stdout(&[]);
     assert_eq!(main, stdout(&["-h"]));
     assert_eq!(main, stdout(&["--help"]));
-    assert!(main.starts_with("zvec-grep 0.0.1\n\nUsage:\n  zg <query> [options]\n"));
+    assert!(main.starts_with(&format!(
+        "zvec-grep {}\n\nUsage:\n  zg <query> [options]\n",
+        env!("CARGO_PKG_VERSION")
+    )));
     assert!(main.contains("Run zg --help environment for all variables"));
     assert!(main.contains("--compact"));
     assert!(!main.contains("--human"));
@@ -106,7 +109,7 @@ fn index_help_distinguishes_explicit_indexing_from_automatic_search_indexing() {
 
 #[test]
 fn version_flags_print_the_installed_version() {
-    let expected = "0.0.1\n";
+    let expected = format!("{}\n", env!("CARGO_PKG_VERSION"));
     assert_eq!(stdout(&["-v"]), expected);
     assert_eq!(stdout(&["--version"]), expected);
 }
