@@ -4,12 +4,12 @@
   "provenance": {
     "binary_identities": [
       {
-        "label": "ubuntu-24.04-ci-51996265392-pr172",
-        "binary_sha256": "355779340e3d98ca0942e3b50a8a04656110efcde77e8bcf0c50afafd736180f",
-        "commit": "31c946592f108b6e3fe6d5d41ccde4d06b2e6e1f",
+        "label": "ubuntu-24.04-ci-52004265767-pr172",
+        "binary_sha256": "9cf5848c882dcdb13f03efb2f03ad7921a0ebd9a51e4f63bc258073e9b0ef721",
+        "commit": "3aa348b8",
         "model": "auto",
         "device": "cpu",
-        "note": "Identity added from PR #172 after the cold-start dirty-set seed (daemon orchestration only; no retrieval scoring, model routing, or dictionary change)."
+        "note": "Identity from PR 172 after the cold-start dirty-set seed."
       },
       {
         "label": "ubuntu-24.04-ci-50576236639-pr158",
@@ -982,7 +982,7 @@
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "3b6350c2cddbdbb2a08cda2ae0838a0dbd2b164768a7c24d564de58c0cd75d67",
+    "baselines-multilanguage.json": "0ba57687ecf00d1111bc41fcdb785785531753656ef0854032bd299743ccd9ac",
     "build_identity.py": "ee0e7ec6ff4de1b1b13e6571dde4be336536bcc54f36e2854f6c913c125498c9",
     "check_baselines.py": "8de0f88f23f06bdd9f8206e61d9dd39dc92dd83daf2a3fb63608455582365916",
     "check_baselines_multilanguage.py": "1d0e407bca3baced31303a107ae4740b5fb9657193e55466d320999f5a852f03",

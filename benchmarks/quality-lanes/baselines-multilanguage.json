@@ -12,12 +12,12 @@
     "result_limit": 10,
     "binary_identities": [
       {
-        "label": "ubuntu-24.04-ci-51996265392-pr172",
-        "binary_sha256": "355779340e3d98ca0942e3b50a8a04656110efcde77e8bcf0c50afafd736180f",
-        "commit": "31c946592f108b6e3fe6d5d41ccde4d06b2e6e1f",
+        "label": "ubuntu-24.04-ci-52004265767-pr172",
+        "binary_sha256": "9cf5848c882dcdb13f03efb2f03ad7921a0ebd9a51e4f63bc258073e9b0ef721",
+        "commit": "3aa348b8",
         "model": "auto",
         "device": "cpu",
-        "note": "Identity added from PR #172 after the cold-start dirty-set seed (daemon orchestration only; no retrieval scoring, model routing, or dictionary change)."
+        "note": "Identity from PR 172 after the cold-start dirty-set seed."
       },
       {
         "label": "ubuntu-24.04-ci-50576236639-pr158",
@@ -369,7 +369,7 @@
       },
       "fixture_snapshot_sha256": "2a2643f8da8a4d2fc153558755bf73d63ff99707d3fecb6db14aee02986d1630",
       "floor_exception": {
-        "criterion": "cross-platform floor: ubuntu-24.04 CI (run 45447304395, binary rebuilt on the runner with the crate-static ORT) measures this holdout below macOS on ndcg@10 (0.497558 vs 0.510652) and mrr@10 (0.645833 vs 0.760417) — jina inference drift, same class as the original floor exception pinned on PR #67",
+        "criterion": "cross-platform floor: ubuntu-24.04 CI (run 45447304395, binary rebuilt on the runner with the crate-static ORT) measures this holdout below macOS on ndcg@10 (0.497558 vs 0.510652) and mrr@10 (0.645833 vs 0.760417) \u2014 jina inference drift, same class as the original floor exception pinned on PR #67",
         "decision": "floors are the per-metric minimum of the macOS release-binary measurement (commit 5eb89ad) and the ubuntu-24.04 measurement, so the floor passes on both platforms",
         "macos_measurement": {
           "ndcg@10": 0.5106519946237842,
