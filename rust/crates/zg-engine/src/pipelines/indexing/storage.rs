@@ -12,6 +12,18 @@ pub(crate) trait IndexStorage: Send + Sync {
     fn is_read_only(&self) -> bool;
     fn list_files(&self) -> EngineResult<Vec<FileRecord>>;
     fn resolve_file_ids(&self, paths: &[PathBuf]) -> EngineResult<Vec<FileId>>;
+    /// Persist a freshly observed mtime on a record whose content was
+    /// just re-verified, so the stat pre-filter absorbs the file on the next
+    /// scan. Compare-and-swap on size and content hash: a concurrently
+    /// replaced or missing record keeps its own snapshot. Read-only stores
+    /// and absent mtimes no-op — status probes depend on both.
+    fn refresh_file_mtime(
+        &self,
+        file_id: FileId,
+        size_bytes: u64,
+        content_hash: Option<&str>,
+        modified_epoch_ms: Option<u64>,
+    ) -> EngineResult<()>;
     fn replace_file(
         &self,
         file: &FileRecord,
@@ -34,6 +46,16 @@ impl IndexStorage for IndexStore {
 
     fn resolve_file_ids(&self, paths: &[PathBuf]) -> EngineResult<Vec<FileId>> {
         self.resolve_file_ids(paths)
+    }
+
+    fn refresh_file_mtime(
+        &self,
+        file_id: FileId,
+        size_bytes: u64,
+        content_hash: Option<&str>,
+        modified_epoch_ms: Option<u64>,
+    ) -> EngineResult<()> {
+        self.refresh_file_mtime(file_id, size_bytes, content_hash, modified_epoch_ms)
     }
 
     fn replace_file(

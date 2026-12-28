@@ -825,6 +825,9 @@ impl WorkspaceIndexService {
             // index request.
             let mut adopted = target.clone();
             adopted.workspace.index = seed.manifest.workspace.index.clone();
+            // Captured before `adopted` moves into the build: the staged
+            // mtime refresh opens the copied store with the seed's embeddings.
+            let adopted_embeddings = adopted.embeddings().to_vec();
             // Capture the copy outcome for the report. The cell is created
             // after the last await and read only on a successful build: a
             // copy followed by a failed sync must not attach a seed report.
@@ -864,6 +867,22 @@ impl WorkspaceIndexService {
             }
             match build {
                 Ok(build) => {
+                    // Write the target worktree's mtimes onto the staged
+                    // records before the first index pass computes its diff,
+                    // so content-matched files are absorbed by the stat
+                    // pre-filter instead of re-hashed. Failure only costs
+                    // that one pass.
+                    if let Err(error) = crate::workspace::seed::refresh_seeded_mtimes(
+                        &build.target.storage_home(),
+                        adopted_embeddings,
+                        &selection.snapshot,
+                    ) {
+                        tracing::warn!(
+                            code = error.code(),
+                            "refreshing seeded mtimes failed, keeping the donor mtimes: {}",
+                            error.message()
+                        );
+                    }
                     let outcome = copied.get().unwrap_or_default();
                     *seed_report = Some(SeedReport::adopted(&donor, outcome));
                     return Ok(Some(build));

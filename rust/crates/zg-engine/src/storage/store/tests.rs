@@ -387,6 +387,152 @@ fn query_attributes_follow_replacement_failure_deletion_and_reopen() {
     reopened.close().expect("close");
 }
 
+/// The mtime write-back is compare-and-swap — it updates only
+/// the snapshot's mtime when the verified size and content hash still match
+/// the stored record, and never touches a record that moved underneath it.
+#[test]
+fn refresh_file_mtime_swaps_on_the_verified_fingerprint() {
+    let directory = tempfile::tempdir().expect("workspace");
+    let storage = open(directory.path(), false);
+    let (mut file, entry) = file_at(&storage, "src/ledger.rs");
+    file.snapshot.modified_epoch_ms = Some(1);
+    storage
+        .replace_fixture_file(&file, std::slice::from_ref(&entry))
+        .expect("indexed fixture");
+
+    storage
+        .refresh_file_mtime(file.id, file.snapshot.size_bytes, None, Some(42))
+        .expect("refresh");
+    assert_eq!(
+        storage.list_files().expect("records")[0]
+            .snapshot
+            .modified_epoch_ms,
+        Some(1),
+        "an absent fingerprint never refreshes"
+    );
+
+    storage
+        .refresh_file_mtime(
+            file.id,
+            file.snapshot.size_bytes,
+            file.snapshot.content_hash.as_deref(),
+            None,
+        )
+        .expect("refresh");
+    assert_eq!(
+        storage.list_files().expect("records")[0]
+            .snapshot
+            .modified_epoch_ms,
+        Some(1),
+        "an absent mtime never refreshes (the pre-filter requires Some)"
+    );
+
+    storage
+        .refresh_file_mtime(
+            file.id,
+            file.snapshot.size_bytes,
+            Some("stale hash"),
+            Some(42),
+        )
+        .expect("refresh");
+    assert_eq!(
+        storage.list_files().expect("records")[0]
+            .snapshot
+            .modified_epoch_ms,
+        Some(1),
+        "a mismatched hash never refreshes"
+    );
+
+    storage
+        .refresh_file_mtime(
+            file.id,
+            file.snapshot.size_bytes + 1,
+            file.snapshot.content_hash.as_deref(),
+            Some(42),
+        )
+        .expect("refresh");
+    assert_eq!(
+        storage.list_files().expect("records")[0]
+            .snapshot
+            .modified_epoch_ms,
+        Some(1),
+        "a mismatched size never refreshes"
+    );
+
+    storage
+        .refresh_file_mtime(
+            FileId::new(4_194_303),
+            file.snapshot.size_bytes,
+            file.snapshot.content_hash.as_deref(),
+            Some(42),
+        )
+        .expect("missing records are a no-op");
+
+    storage
+        .refresh_file_mtime(
+            file.id,
+            file.snapshot.size_bytes,
+            file.snapshot.content_hash.as_deref(),
+            Some(42),
+        )
+        .expect("refresh");
+    let stored = storage.list_files().expect("records")[0].clone();
+    assert_eq!(stored.snapshot.modified_epoch_ms, Some(42));
+    assert_eq!(stored.snapshot.content_hash, file.snapshot.content_hash);
+    assert_eq!(stored.snapshot.size_bytes, file.snapshot.size_bytes);
+    assert!(stored.index_status.is_indexed());
+    assert!(
+        !storage
+            .load_entities(&[entry.entity.id])
+            .expect("entities")
+            .is_empty(),
+        "the write-back must not touch entities or fragments"
+    );
+    storage.close().expect("close");
+
+    let reopened = open(directory.path(), false);
+    assert_eq!(
+        reopened.list_files().expect("records")[0]
+            .snapshot
+            .modified_epoch_ms,
+        Some(42),
+        "the refreshed mtime survives a reopen"
+    );
+    reopened.close().expect("close");
+}
+
+/// Read-only stores no-op the write-back — the status probes
+/// open `ReadOnly` and must keep working unchanged, records included.
+#[test]
+fn refresh_file_mtime_no_ops_on_read_only_storage() {
+    let directory = tempfile::tempdir().expect("workspace");
+    let storage = open(directory.path(), false);
+    let (mut file, entry) = file_at(&storage, "src/ledger.rs");
+    file.snapshot.modified_epoch_ms = Some(1);
+    storage
+        .replace_fixture_file(&file, std::slice::from_ref(&entry))
+        .expect("indexed fixture");
+    storage.close().expect("close");
+
+    let reader = open(directory.path(), true);
+    reader
+        .refresh_file_mtime(
+            file.id,
+            file.snapshot.size_bytes,
+            file.snapshot.content_hash.as_deref(),
+            Some(42),
+        )
+        .expect("read-only refresh is a no-op");
+    assert_eq!(
+        reader.list_files().expect("records")[0]
+            .snapshot
+            .modified_epoch_ms,
+        Some(1),
+        "a read-only store keeps the stored mtime"
+    );
+    reader.close().expect("close");
+}
+
 fn schema() -> EmbeddingModelInfo {
     EmbeddingModelInfo {
         model: crate::domain::model::ModelInfo {

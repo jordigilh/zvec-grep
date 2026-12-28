@@ -113,10 +113,15 @@ pub(crate) fn donor_candidates(
 /// A target file discovered by the snapshot scan. The content hash is filled
 /// lazily: a file whose size already differs from the donor's record counts as
 /// modified without ever being read (issue #105 — hashing reads only the
-/// size-equal files, usually the close-donor majority).
+/// size-equal files, usually the close-donor majority). The mtime is the
+/// target worktree's own, kept so adoption can write it back onto the copied
+/// records: they arrive with the donor's mtimes and the stat
+/// pre-filter would otherwise re-hash every content-matched file on the
+/// first scan.
 #[derive(Clone, Debug)]
 pub(crate) struct TargetFile {
     pub size_bytes: u64,
+    pub modified_epoch_ms: Option<u64>,
     pub hash: Option<String>,
 }
 
@@ -357,6 +362,7 @@ pub(crate) async fn snapshot_target(
                 file.relative_path,
                 TargetFile {
                     size_bytes: file.size_bytes,
+                    modified_epoch_ms: file.modified_epoch_ms,
                     hash: None,
                 },
             )
@@ -633,6 +639,57 @@ pub(crate) fn open_seed(
         return Some(SeedCandidate { manifest, storage });
     }
     None
+}
+
+/// Refresh the staged generation's records to the target worktree's real
+/// mtimes after a seed copy. The copied records carry the donor's
+/// mtimes; for records the divergence measurement confirmed
+/// content-identical (size equal and the snapshot's lazily-measured hash
+/// matches — no new file reads), the target's mtime is written back so the
+/// first scan's stat pre-filter already absorbs them. Everything else keeps
+/// its snapshot and is re-indexed as usual. The caller owns the stage
+/// exclusively, and the store's own compare-and-swap guard makes a failure
+/// here safe to ignore: adoption is an optimization.
+pub(crate) fn refresh_seeded_mtimes(
+    staged_storage: &Path,
+    embeddings: Vec<crate::domain::model::EmbeddingModelInfo>,
+    snapshot: &TargetSnapshot,
+) -> EngineResult<()> {
+    let storage = IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
+        storage_path: staged_storage.to_path_buf(),
+        embeddings,
+    })?;
+    let refreshed = storage.list_files().and_then(|records| {
+        for record in &records {
+            let Some(target) = snapshot.files.get(record.relative_path.as_path()) else {
+                continue;
+            };
+            if !record.index_status.is_indexed() {
+                continue;
+            }
+            let (Some(record_hash), Some(target_hash)) = (
+                record.snapshot.content_hash.as_deref(),
+                target.hash.as_deref(),
+            ) else {
+                continue;
+            };
+            if target.size_bytes != record.snapshot.size_bytes || target_hash != record_hash {
+                continue;
+            }
+            storage.refresh_file_mtime(
+                record.id,
+                record.snapshot.size_bytes,
+                Some(record_hash),
+                target.modified_epoch_ms,
+            )?;
+        }
+        Ok(())
+    });
+    let close = storage.close();
+    match (refreshed, close) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
 }
 
 /// How much of a copied generation was actually copy-on-write (issue #108).
@@ -1768,6 +1825,150 @@ mod tests {
         assert!(!reason.contains("0 of 0"), "{reason}");
     }
 
+    /// Seed adoption refreshes the staged records' mtimes to
+    /// the target worktree's — but only where the divergence measurement
+    /// confirmed the content (size equal, measured hash equal, record
+    /// indexed). Everything else keeps the donor mtime and re-indexes.
+    mod adoption_mtimes {
+        use std::collections::HashMap;
+
+        use super::super::{GitProvenance, TargetFile, TargetSnapshot, refresh_seeded_mtimes};
+        use crate::domain::model::{EmbeddingModelInfo, Metric};
+        use crate::domain::{FileIndexStatus, FileRecord, FileSnapshot, SourcePath};
+        use crate::storage::IndexStore;
+        use crate::storage::types::WorkspaceIndexStorageOptions;
+        use crate::utils::sha256_hex;
+
+        fn info() -> EmbeddingModelInfo {
+            EmbeddingModelInfo {
+                model: crate::domain::model::ModelInfo {
+                    provider: "fixture".to_owned(),
+                    name: "fixture-model".to_owned(),
+                    endpoint: None,
+                },
+                dimension: 3,
+                metric: Metric::Cosine,
+                max_batch_size: 32,
+                max_input_tokens: None,
+                max_image_bytes: None,
+                backend: None,
+                dtype: None,
+            }
+        }
+
+        fn open(path: &std::path::Path) -> IndexStore {
+            IndexStore::open(WorkspaceIndexStorageOptions::ReadWrite {
+                storage_path: path.to_path_buf(),
+                embeddings: vec![info()],
+            })
+            .expect("open staged storage")
+        }
+
+        fn record(storage: &IndexStore, path: &str, bytes: &[u8], donor_mtime: u64) -> FileRecord {
+            let relative_path = SourcePath::new(path).expect("path");
+            let id = storage
+                .resolve_file_ids(&[relative_path.to_path_buf()])
+                .expect("reserve identity")[0];
+            FileRecord {
+                id,
+                relative_path,
+                snapshot: FileSnapshot {
+                    size_bytes: bytes.len() as u64,
+                    modified_epoch_ms: Some(donor_mtime),
+                    content_hash: Some(sha256_hex(bytes)),
+                },
+                index_status: FileIndexStatus::NotIndexed,
+            }
+        }
+
+        fn target(size_bytes: u64, hash: Option<&str>) -> TargetFile {
+            TargetFile {
+                size_bytes,
+                modified_epoch_ms: Some(9_999),
+                hash: hash.map(str::to_owned),
+            }
+        }
+
+        #[test]
+        fn confirmed_records_adopt_the_target_mtime_and_others_keep_the_donor_mtime() {
+            let directory = tempfile::tempdir().expect("temporary directory");
+            let storage = open(directory.path());
+            let matched = record(&storage, "matched.txt", b"alpha", 111);
+            let hash_differs = record(&storage, "hash.txt", b"beta!", 222);
+            let unmeasured = record(&storage, "unmeasured.txt", b"gamma", 333);
+            let failed = record(&storage, "failed.txt", b"delta", 444);
+            for file in [&matched, &hash_differs, &unmeasured] {
+                storage
+                    .replace_file(file, &[], &[])
+                    .expect("indexed record");
+            }
+            storage
+                .mark_file_failed(&failed, "previous failure")
+                .expect("failed record");
+            storage.close().expect("close staged storage");
+
+            let files = HashMap::from([
+                (
+                    std::path::PathBuf::from("matched.txt"),
+                    target(5, Some(sha256_hex(b"alpha").as_str())),
+                ),
+                // Same size, different measured content: never refreshed.
+                (
+                    std::path::PathBuf::from("hash.txt"),
+                    target(5, Some(sha256_hex(b"other").as_str())),
+                ),
+                // The measurement never hashed this file: never refreshed.
+                (std::path::PathBuf::from("unmeasured.txt"), target(5, None)),
+                // Content confirmed, but the record is not indexed: never refreshed.
+                (
+                    std::path::PathBuf::from("failed.txt"),
+                    target(5, Some(sha256_hex(b"delta").as_str())),
+                ),
+            ]);
+            let snapshot = TargetSnapshot {
+                provenance: GitProvenance::default(),
+                files,
+            };
+
+            refresh_seeded_mtimes(directory.path(), vec![info()], &snapshot)
+                .expect("refresh seeded mtimes");
+
+            let storage = open(directory.path());
+            let stored: HashMap<_, _> = storage
+                .list_files()
+                .expect("stored records")
+                .into_iter()
+                .map(|file| {
+                    (
+                        file.relative_path.to_path_buf(),
+                        file.snapshot.modified_epoch_ms,
+                    )
+                })
+                .collect();
+            storage.close().expect("close");
+            assert_eq!(
+                stored[&std::path::PathBuf::from("matched.txt")],
+                Some(9_999),
+                "a measurement-confirmed record adopts the target mtime"
+            );
+            assert_eq!(
+                stored[&std::path::PathBuf::from("hash.txt")],
+                Some(222),
+                "a content mismatch keeps the donor mtime"
+            );
+            assert_eq!(
+                stored[&std::path::PathBuf::from("unmeasured.txt")],
+                Some(333),
+                "an unmeasured target keeps the donor mtime"
+            );
+            assert_eq!(
+                stored[&std::path::PathBuf::from("failed.txt")],
+                Some(444),
+                "a non-indexed record keeps the donor mtime"
+            );
+        }
+    }
+
     /// Divergence measurement units (issue #105): the ranking and guard both
     /// build on `measure_divergence`, so its matching, lazy hashing and
     /// scan-rule scoping are pinned here without a workspace.
@@ -1811,6 +2012,7 @@ mod tests {
                     std::path::PathBuf::from(path),
                     TargetFile {
                         size_bytes: contents.len() as u64,
+                        modified_epoch_ms: None,
                         hash: None,
                     },
                 );
@@ -1933,6 +2135,7 @@ mod tests {
                 "one.txt".into(),
                 TargetFile {
                     size_bytes: 5,
+                    modified_epoch_ms: None,
                     hash: None,
                 },
             );
