@@ -4,6 +4,14 @@
   "provenance": {
     "binary_identities": [
       {
+        "label": "ubuntu-24.04-ci-52355202877-pr178",
+        "binary_sha256": "79e39f0e18ee988d14bd01b41baf7fa2cf0d1ce87c08ed8c395a1c63c25eae1d",
+        "commit": "e8aa6de6",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #178 (mtime write-back for content-confirmed-unchanged files: storage snapshot metadata and indexing orchestration only; no retrieval-path change). The identity gate skipped the floor comparison pending this pin; measured go-workflow-discovery-v1 nDCG@10 0.6461172177559741, MRR@10 0.84375, recall@10 0.7229166666666667 and precision@10 0.275, byte-identical to the pinned floors. No floor moved."
+      },
+      {
         "label": "ubuntu-24.04-ci-52118338901-pr176",
         "binary_sha256": "352d84f213a2d0182caddecc4f60763caf8c1aa2490f002d0779f6b50ecb1d83",
         "commit": "061f1524",
@@ -504,7 +512,7 @@
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "06fb688dc25f23645c548d0335a8f2c0d03cc0bc1f68eb6ea3805f89749e439b",
+    "baselines-multilanguage.json": "fd7151ab9c986ff63d466fb74ea92e96fd5feb4090e908ffcf38c383b9bd1b21",
     "build_identity.py": "ee0e7ec6ff4de1b1b13e6571dde4be336536bcc54f36e2854f6c913c125498c9",
     "check_baselines.py": "8de0f88f23f06bdd9f8206e61d9dd39dc92dd83daf2a3fb63608455582365916",
     "check_baselines_multilanguage.py": "1d0e407bca3baced31303a107ae4740b5fb9657193e55466d320999f5a852f03",

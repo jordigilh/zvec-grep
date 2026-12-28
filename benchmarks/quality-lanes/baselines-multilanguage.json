@@ -12,6 +12,14 @@
     "result_limit": 10,
     "binary_identities": [
       {
+        "label": "ubuntu-24.04-ci-52355202877-pr178",
+        "binary_sha256": "79e39f0e18ee988d14bd01b41baf7fa2cf0d1ce87c08ed8c395a1c63c25eae1d",
+        "commit": "e8aa6de6",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #178 (mtime write-back for content-confirmed-unchanged files: storage snapshot metadata and indexing orchestration only; no retrieval-path change; the go-workflow-discovery-v1 retrieval floors measured byte-identical in the same run's qeval lane). The identity gate skipped the floor comparison pending this pin. No floor moved."
+      },
+      {
         "label": "ubuntu-24.04-ci-52119758886-pr176",
         "binary_sha256": "352d84f213a2d0182caddecc4f60763caf8c1aa2490f002d0779f6b50ecb1d83",
         "commit": "de18ec5b",
