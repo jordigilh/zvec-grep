@@ -826,13 +826,20 @@ async fn index_candidates(
                 // the freshly hashed content, so persisting the fresh mtime
                 // keeps the stat pre-filter absorbing this file on later
                 // scans; entities and fragments are untouched.
-                if let Some(existing) = candidate.existing.as_ref() {
-                    context.storage.refresh_file_mtime(
+                if let Some(existing) = candidate.existing.as_ref()
+                    && let Err(error) = context.storage.refresh_file_mtime(
                         existing.id,
                         existing.snapshot.size_bytes,
                         existing.snapshot.content_hash.as_deref(),
                         candidate.scanned.discovered.modified_epoch_ms,
-                    )?;
+                    )
+                {
+                    // Active embedding work settles before the pass
+                    // exits — dropping a future releases its operation
+                    // permit while the submitted compute keeps running,
+                    // so a retry could overlap it.
+                    drain_embedding_futures(&mut running).await;
+                    return Err(error);
                 }
                 continue;
             }
@@ -3205,6 +3212,106 @@ mod tests {
         }
     }
 
+    /// An embedding runtime whose calls return immediately until `hang` is
+    /// armed, then hold each call active until `release` — modeling native
+    /// work that entered a blocking inference runtime and must be settled by
+    /// the caller before an error path returns.
+    struct HangingModel {
+        info: EmbeddingModelInfo,
+        calls: AtomicUsize,
+        active: AtomicUsize,
+        calls_changed: Notify,
+        hang: AtomicBool,
+        released: AtomicBool,
+        release_changed: Notify,
+    }
+
+    impl HangingModel {
+        fn new() -> Self {
+            Self {
+                info: EmbeddingModelInfo {
+                    model: crate::domain::model::ModelInfo {
+                        provider: "local".to_owned(),
+                        name: "test".to_owned(),
+                        endpoint: None,
+                    },
+                    dimension: 2,
+                    metric: Metric::Cosine,
+                    max_batch_size: 1,
+                    max_input_tokens: Some(64),
+                    max_image_bytes: None,
+                    backend: None,
+                    dtype: None,
+                },
+                calls: AtomicUsize::new(0),
+                active: AtomicUsize::new(0),
+                calls_changed: Notify::new(),
+                hang: AtomicBool::new(false),
+                released: AtomicBool::new(false),
+                release_changed: Notify::new(),
+            }
+        }
+
+        async fn wait_for_release(&self) {
+            loop {
+                let notified = self.release_changed.notified();
+                if self.released.load(Ordering::Acquire) {
+                    return;
+                }
+                notified.await;
+            }
+        }
+
+        fn release(&self) {
+            self.released.store(true, Ordering::Release);
+            self.release_changed.notify_waiters();
+        }
+    }
+
+    #[async_trait]
+    impl IndexEmbeddingRuntime for HangingModel {
+        fn info(&self) -> &EmbeddingModelInfo {
+            &self.info
+        }
+
+        fn concurrency_defaults(&self) -> EmbeddingConcurrencyDefaults {
+            EmbeddingConcurrencyDefaults {
+                initial: 2,
+                maximum: 2,
+            }
+        }
+
+        async fn prepare(
+            &self,
+            _options: EmbeddingPrepareOptions,
+            _progress: Option<IndexProgressReporter>,
+        ) -> Result<(), ModelError> {
+            Ok(())
+        }
+
+        async fn embed(
+            &self,
+            contents: &[Vec<Content>],
+            _options: EmbeddingOptions,
+            _progress: Option<IndexProgressReporter>,
+        ) -> Result<EmbeddingResult, ModelError> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            self.active.fetch_add(1, Ordering::AcqRel);
+            self.calls_changed.notify_waiters();
+            if self.hang.load(Ordering::Acquire) {
+                // Intentionally ignore cancellation to model native work that
+                // has already entered a blocking inference runtime and must be
+                // drained by its caller.
+                self.wait_for_release().await;
+            }
+            self.active.fetch_sub(1, Ordering::AcqRel);
+            Ok(EmbeddingResult {
+                vectors: contents.iter().map(|_| vec![1.0, 0.0]).collect(),
+                truncated: Vec::new(),
+            })
+        }
+    }
+
     #[async_trait]
     impl IndexEmbeddingRuntime for ConcurrentModel {
         fn info(&self) -> &EmbeddingModelInfo {
@@ -4137,6 +4244,82 @@ mod tests {
             .await
             .expect_err("the write-back failure must fail the pass");
         assert_eq!(error.code(), EngineError::STORAGE_FAILURE);
+    }
+
+    /// A failed mtime write-back settles active embedding work before the
+    /// index pass returns — the same drain the embedding-error paths
+    /// perform. Without it the dropped future releases its operation permit
+    /// while the submitted compute keeps running, so a retry could overlap.
+    #[tokio::test]
+    async fn a_failed_mtime_refresh_drains_active_embedding_work_before_returning() {
+        let directory = tempdir().expect("temporary directory");
+        std::fs::write(directory.path().join("first.txt"), "first text").expect("first source");
+        std::fs::write(directory.path().join("second.txt"), "second text").expect("second source");
+        let workspace = workspace(directory.path());
+        let scanner = TouchingScanner(
+            NativeScanner::default(),
+            AtomicU64::new(1_000),
+            AtomicUsize::new(0),
+        );
+        let storage = MemoryStorage::default();
+        let model = HangingModel::new();
+        let context = IndexingContext {
+            workspace_index: &workspace,
+            storage: &storage,
+            scanner: &scanner,
+            embedding_models: &[&model],
+            embedding_concurrency: Some(2),
+            on_progress: None,
+            signal: None,
+            changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
+        };
+        index_workspace(&context).await.expect("initial index");
+        // A real edit on first.txt keeps its embedding active; the touch on
+        // second.txt is content-identical and its write-back fails.
+        std::fs::write(directory.path().join("first.txt"), "changed text").expect("edit first");
+        scanner.1.store(2_000, Ordering::Release);
+        model.hang.store(true, Ordering::Release);
+        let second_id = storage
+            .list_files()
+            .expect("files")
+            .iter()
+            .find(|file| file.relative_path.as_path() == Path::new("second.txt"))
+            .expect("second record")
+            .id;
+        storage
+            .fail_refreshes_once
+            .lock()
+            .expect("failure injection")
+            .insert(second_id);
+        let operation = index_workspace(&context);
+        tokio::pin!(operation);
+
+        loop {
+            let called = model.calls_changed.notified();
+            if model.calls.load(Ordering::Acquire) >= 3 {
+                break;
+            }
+            tokio::select! {
+                result = operation.as_mut() => {
+                    panic!(
+                        "indexing returned before the active embedding settled: result={result:?}, active={}",
+                        model.active.load(Ordering::Acquire)
+                    );
+                }
+                () = called => {}
+            }
+        }
+        assert_eq!(model.active.load(Ordering::Acquire), 1);
+        assert!(operation.as_mut().now_or_never().is_none());
+
+        model.release();
+        let error = operation
+            .await
+            .expect_err("the refresh failure must surface after the drain");
+        assert_eq!(error.code(), EngineError::STORAGE_FAILURE);
+        assert_eq!(model.active.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test]

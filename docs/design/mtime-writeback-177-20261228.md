@@ -20,8 +20,9 @@ record, the freshly observed `modified_epoch_ms` is never written back:
   `workspace_index_delta` (`pipeline.rs:297`) open the store ReadOnly —
   `workspace_needs_refresh` (`service.rs:1104`),
   `probe_workspace_delta` (`service.rs:1167`), `info` (`service.rs:1228`) —
-  so this site's write-back fires only on writable (test) stores today;
-  production steady state comes from sites 2 and 3 below.
+  so this site's write-back fires only on writable (test) stores today; in
+  production, stale mtimes persist until a writable index operation whose
+  scope includes the files runs (see D2's declined-alternative note).
 - **Drop site 2** — `prepare_candidate` returns `PreparedCandidate::Unchanged`
   (`pipeline.rs:1148-1155`), consumed at `pipeline.rs:810-814`, which skips the
   record upsert entirely.
@@ -99,10 +100,13 @@ stores no-op inside the seam.
 **Declined alternative:** opening the cold-start probe writable so the probe
 itself persists mtimes. The probe holds a Read workspace lock with
 non-blocking admission and serves `probe_freshness`; changing its lock/write
-semantics is outside this slice. The probe-seeded job reaches site 2
-(writable) on the same cycle, so steady state — restart N+1 stat-only — is
-reached after one probe+job cycle, and D4 removes that first cycle's hash for
-seed adoption.
+semantics is outside this slice. Note the steady-state consequence (per
+review): the read-only probe drops content-identical mtime-only files from
+the delta (`resolve_status_modifications`), so it seeds no job for them and
+their stored mtimes stay stale. Reaching stat-only for such files requires a
+writable index operation whose scope includes them — a full-scan job (the
+periodic full-scan debt or an explicit rebuild), or a future writable probe.
+D4 removes the first-cycle hash for new seed adoptions.
 
 ### D3 — Site 2 wiring (R2)
 
@@ -161,6 +165,7 @@ pipeline test module; C in the seed tests (`adoption_mtimes`); D, E in
 | D | R4 | CAS guard: refresh with a stale/mismatched fingerprint leaves the record untouched; missing id and `None` mtime are no-ops; the refreshed record keeps `index_status`, entities and fragments; the mtime survives a reopen. |
 | E | R4 | Read-only store: refresh is `Ok(())` and changes nothing; `probe_workspace_delta` behavior unchanged. |
 | G | R2, error semantics | A refresh failure on a writable store fails the index pass (propagate, like `mark_file_failed`), so the retry re-runs the write-back. |
+| H | R2, drain-on-error | A refresh failure with an active embedding batch settles the batch before the pass returns (the `HangingModel` cell); the permit is never released while the compute still runs. |
 | F | no-regression | Pre-filter fast path (mtime+size+hash match → unchanged, zero reads), #172's seeded dirty-set (same-content candidates seed no job), and the existing pipeline suite stay green. |
 
 ## 5. Probes
@@ -185,15 +190,26 @@ cargo test --workspace
   `rust/crates/zg-daemon/src/workspace_runtime.rs:534`, `:592`) — noted in
   the PR, not fixed here.
 - Probe-path write-back (needs a writable probe or a separate mtime-sync
-  pass) — declined this slice; steady state reached via the seeded job.
+  pass) — declined this slice; mtime-only files stay stale until a writable
+  index operation whose scope includes them runs (a full-scan job or an
+  explicit rebuild).
+- Pre-existing early-error returns in `index_candidates` that bypass
+  `drain_embedding_futures` with futures active (`prepare`-arm
+  `to_record()?`/`mark_file_failed?`, `commit_file?`,
+  `ensure_model_prepared?`, the loop-top cancellation check) — same hazard
+  class the CodeRabbit round flagged on the new refresh site, but outside
+  this diff's delta; named for a follow-up sweep.
 
 ## 8. Rollout note (PR description material)
 
 - Resident daemon: launchd `io.vectorize.zvec-grep-native`, 127.0.0.1:7999,
   running 0.5.1 (dc7469ca). Never restart it from this work — propose:
-  build merged HEAD → back up `~/.local/zvec-grep-native/bin/zg` →
-  `launchctl kickstart -k gui/501/io.vectorize.zvec-grep-native`. No config
-  change; indexes persist on disk across restarts.
+  build merged HEAD → back up the installed binary
+  (`cp ~/.local/zvec-grep-native/bin/zg zg.bak-<timestamp>`) → install the
+  new build at the installed path (`cp <built-zg>
+  ~/.local/zvec-grep-native/bin/zg`) → `launchctl kickstart -k
+  gui/501/io.vectorize.zvec-grep-native`. No config change; indexes persist
+  on disk across restarts.
 
 ## 9. References
 
@@ -218,6 +234,28 @@ cargo test --workspace
   #13 (adopted-build ownership at `build.rs:155`), #15 (cell homes, §4).
 - Verified-good as claimed: #7's cross-check closure, #8's site-3 premise
   (`remeasure_donor` always fills the adopted donor's hashes).
+
+## 11. Review round 2 disposition (CodeRabbit on PR #178)
+
+3 findings; all verified against current code and fixed:
+
+- **Major, stability — refresh error bypasses `drain_embedding_futures`:**
+  the Unchanged branch's `?` returned while embedding futures could still
+  be active in `running`, releasing operation permits with compute still
+  submitted. Fixed: explicit error handling that drains `running` before
+  returning (the embedding-outcome error path's pattern), cell H pins it.
+  Sibling sweep: the pre-existing early-error returns in the same loop
+  (`to_record()?`/`mark_file_failed?` in the prepare-error arm,
+  `commit_file?`, `ensure_model_prepared?`, the loop-top cancellation
+  check) share the hazard class but predate this diff — receipted in §7 as
+  a follow-up sweep, not silently expanded into this PR.
+- **Minor, documentation — steady-state claim wrong:** the read-only probe
+  drops content-identical mtime-only files from the delta, seeds no job for
+  them, and their mtimes stay stale; stat-only requires a writable index
+  operation whose scope includes the files. Fixed in §1 and D2.
+- **Minor, documentation — rollout missing the install step:** the
+  sequence backed up and restarted but never installed the new binary.
+  Fixed in §8.
 
 Baseline receipts (unmodified tree, reviewer-run): fmt `FMT_OK`; full
 workspace clippy clean in 2m07s; `cargo test -p zg-engine --lib` 709 passed,
