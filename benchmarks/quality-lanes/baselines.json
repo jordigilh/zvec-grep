@@ -4,6 +4,14 @@
   "provenance": {
     "binary_identities": [
       {
+        "label": "ubuntu-24.04-ci-52377893758-pr179",
+        "binary_sha256": "aad6ddc2e1cead0462355c40d89cd8527dd9fa80897e84718db696d4325b5f56",
+        "commit": "52892ee7",
+        "model": "auto",
+        "device": "cpu",
+        "note": "Identity added from PR #179 (0.5.2 version bump: Cargo.toml and Cargo.lock version fields only; no retrieval-path change). The identity gate skipped the floor comparison pending this pin; measured go-workflow-discovery-v1 nDCG@10 0.6451709117641494 (floor 0.6461172177559741, delta -9.5e-4 inside the 2e-3 cross-platform tolerance, same as the prior ubuntu pins) with mrr/recall/precision at their floors. No floor moved."
+      },
+      {
         "label": "ubuntu-24.04-ci-52366772659-pr178",
         "binary_sha256": "86364cf3127c351adcd9ffba0bec48880056ac422eea084cfafc6d12f5315751",
         "commit": "6c9d6ef0",
@@ -520,7 +528,7 @@
     "SCORE_NORMALIZATION_TRACE_2026-11-23.md": "34e27b59e7646f5d27ca17864159a65e5df81b35c8f992a3c2d9eb4262a056f0",
     "SHAPE_AWARE_FUSION_2026-11-22.md": "3325941483b63bb0c2ad40eff6bd1c8cbacf23b64d68735da6172fa8fc6d73fb",
     "adjudicate_graph.py": "58acef2b8308ef70af4bfede8d14b3080f82373eb1ad9e13e7608365c99739ba",
-    "baselines-multilanguage.json": "dc2dd7759d63f44de031a5efa9b5e0a51555e8afce199ed012214357a95eafff",
+    "baselines-multilanguage.json": "58ea84c3d226994bf047c946cf31b23a06c2fb49527abee199cfe32e1065ae88",
     "build_identity.py": "ee0e7ec6ff4de1b1b13e6571dde4be336536bcc54f36e2854f6c913c125498c9",
     "check_baselines.py": "8de0f88f23f06bdd9f8206e61d9dd39dc92dd83daf2a3fb63608455582365916",
     "check_baselines_multilanguage.py": "1d0e407bca3baced31303a107ae4740b5fb9657193e55466d320999f5a852f03",
