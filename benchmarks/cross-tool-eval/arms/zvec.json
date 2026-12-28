@@ -2,8 +2,8 @@
   "schema_version": 1,
   "arm": "zvec-grep",
   "description": "zvec-grep idiom expressions per fixture (combined)",
-  "zg_sha256": "712ab727ab789c5a8888ab1a5d373f58db6084d5b4599189d4f32c9c5c5f8653",
-  "zg_commit": "f270143 (release/0.5.1; workspace version bump to 0.5.1 for the zg-v0.5.1 tag plus the version-derived cli_help assertions \u2014 version fields and test code only: no retrieval scoring, lane model config, or dictionary content changed, so every fixture resolves its pinned model and candidates are unaffected)",
+  "zg_sha256": "d79ed6ae41927524d216ba97ecca64c06e21180a89c85c4f47c804f60c986357",
+  "zg_commit": "6c9d6ef0 (fix/177-mtime-writeback; post-scan mtime write-back for content-confirmed-unchanged files plus the review-round drain fix — a CAS-guarded snapshot-metadata refresh in the storage seam, wired at the delta probe and the index pass's unchanged branch, with seed-adoption mtime refresh at stage copy; a failed write-back now settles active embedding work before the pass returns. Storage metadata and indexing orchestration only: no retrieval scoring, lane model config, or dictionary content changed, so every fixture resolves its pinned model and candidates are unaffected)",
   "zg_sha256_platform": "macos-arm64",
   "zg_pin_policy": "zg_sha256 is the reference-platform (macos-arm64) build sha, verified fail-closed when collecting on that platform. On other platforms (CI builds zg from source) the sha check is replaced by the source pin, enforced by collect_zvec.py: the pinned zg_commit must exist in the repository and the repository's rust/ working tree must match that commit (a PR that changes rust/ must regenerate the out/ artifacts and re-pin zg_commit in the same reviewed change). Build shas are not byte-reproducible across environments and are excluded from the drift comparison; the pin checks are the enforcement points.",
   "fixtures": {

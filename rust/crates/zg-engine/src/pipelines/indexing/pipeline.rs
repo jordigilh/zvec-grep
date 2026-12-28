@@ -316,7 +316,7 @@ pub(crate) async fn workspace_index_delta(
     let (discovered_files, _) =
         classify_files(workspace_index, snapshot.files, &stored_files, &control).await?;
     let mut diff = compute_diff(discovered_files, &stored_files);
-    resolve_status_modifications(scanner, &control, &mut diff).await?;
+    resolve_status_modifications(scanner, storage, &control, &mut diff).await?;
 
     let pending_files = stored_files
         .iter()
@@ -695,6 +695,7 @@ impl DiffPlan {
 
 async fn resolve_status_modifications(
     scanner: &dyn WorkspaceScannerPort,
+    storage: &dyn IndexStorage,
     control: &TaskControl,
     diff: &mut DiffPlan,
 ) -> Result<(), EngineError> {
@@ -716,6 +717,17 @@ async fn resolve_status_modifications(
         }) {
             same_content += 1;
             keep[index] = false;
+            // The content is confirmed unchanged, so the fresh mtime is the
+            // only stale field: persist it or this file is re-hashed on
+            // every scan. Read-only stores no-op inside the seam.
+            if let Some(existing) = candidate.existing.as_ref() {
+                storage.refresh_file_mtime(
+                    existing.id,
+                    existing.snapshot.size_bytes,
+                    Some(hash.as_str()),
+                    candidate.scanned.discovered.modified_epoch_ms,
+                )?;
+            }
         }
     }
     diff.modified = diff.modified.saturating_sub(same_content);
@@ -810,6 +822,25 @@ async fn index_candidates(
         let prepared = match prepared {
             Ok(PreparedCandidate::Unchanged) => {
                 diff.resolve_modified_as_unchanged();
+                // prepare_candidate verified the stored fingerprint against
+                // the freshly hashed content, so persisting the fresh mtime
+                // keeps the stat pre-filter absorbing this file on later
+                // scans; entities and fragments are untouched.
+                if let Some(existing) = candidate.existing.as_ref()
+                    && let Err(error) = context.storage.refresh_file_mtime(
+                        existing.id,
+                        existing.snapshot.size_bytes,
+                        existing.snapshot.content_hash.as_deref(),
+                        candidate.scanned.discovered.modified_epoch_ms,
+                    )
+                {
+                    // Active embedding work settles before the pass
+                    // exits — dropping a future releases its operation
+                    // permit while the submitted compute keeps running,
+                    // so a retry could overlap it.
+                    drain_embedding_futures(&mut running).await;
+                    return Err(error);
+                }
                 continue;
             }
             Ok(PreparedCandidate::File(prepared)) => *prepared,
@@ -2566,7 +2597,7 @@ impl TimingCollector {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     use futures_util::FutureExt;
     use tempfile::tempdir;
@@ -2757,6 +2788,7 @@ mod tests {
         finalized: AtomicUsize,
         failed_markers: AtomicUsize,
         fail_replacements_once: Mutex<HashSet<FileId>>,
+        fail_refreshes_once: Mutex<HashSet<FileId>>,
     }
 
     #[test]
@@ -2871,6 +2903,38 @@ mod tests {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone())
+        }
+
+        fn refresh_file_mtime(
+            &self,
+            file_id: FileId,
+            size_bytes: u64,
+            content_hash: Option<&str>,
+            modified_epoch_ms: Option<u64>,
+        ) -> EngineResult<()> {
+            let Some(modified) = modified_epoch_ms else {
+                return Ok(());
+            };
+            if self
+                .fail_refreshes_once
+                .lock()
+                .expect("failure injection")
+                .remove(&file_id)
+            {
+                return Err(EngineError::storage_failure("injected refresh failure"));
+            }
+            let mut files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(file) = files.iter_mut().find(|file| file.id == file_id) else {
+                return Ok(());
+            };
+            if file.snapshot.size_bytes != size_bytes
+                || file.snapshot.content_hash.as_deref() != content_hash
+                || file.snapshot.modified_epoch_ms == Some(modified)
+            {
+                return Ok(());
+            }
+            file.snapshot.modified_epoch_ms = Some(modified);
+            Ok(())
         }
 
         fn replace_file(
@@ -3034,6 +3098,37 @@ mod tests {
         }
     }
 
+    /// A scanner whose discoveries report a controlled mtime: a test bumps
+    /// it between scans to reproduce a touch or a git-checkout rewrite
+    /// without touching the filesystem clock. Reads pass through and are
+    /// counted so cells can prove the re-hashing stopped.
+    struct TouchingScanner(NativeScanner, AtomicU64, AtomicUsize);
+
+    #[async_trait]
+    impl WorkspaceScannerPort for TouchingScanner {
+        async fn discover(
+            &self,
+            request: &ScanRequest,
+            control: &TaskControl,
+        ) -> Result<ScanSnapshot, HostError> {
+            let mut snapshot = self.0.discover(request, control).await?;
+            let mtime = self.1.load(Ordering::Acquire);
+            for file in &mut snapshot.files {
+                file.modified_epoch_ms = Some(mtime);
+            }
+            Ok(snapshot)
+        }
+
+        async fn read_batch(
+            &self,
+            request: &ReadBatchRequest,
+            control: &TaskControl,
+        ) -> Result<Vec<HostSource>, HostError> {
+            self.2.fetch_add(1, Ordering::AcqRel);
+            self.0.read_batch(request, control).await
+        }
+    }
+
     impl ConcurrentModel {
         fn new() -> Self {
             Self {
@@ -3114,6 +3209,106 @@ mod tests {
         fn release(&self) {
             self.released.store(true, Ordering::Release);
             self.release_changed.notify_waiters();
+        }
+    }
+
+    /// An embedding runtime whose calls return immediately until `hang` is
+    /// armed, then hold each call active until `release` — modeling native
+    /// work that entered a blocking inference runtime and must be settled by
+    /// the caller before an error path returns.
+    struct HangingModel {
+        info: EmbeddingModelInfo,
+        calls: AtomicUsize,
+        active: AtomicUsize,
+        calls_changed: Notify,
+        hang: AtomicBool,
+        released: AtomicBool,
+        release_changed: Notify,
+    }
+
+    impl HangingModel {
+        fn new() -> Self {
+            Self {
+                info: EmbeddingModelInfo {
+                    model: crate::domain::model::ModelInfo {
+                        provider: "local".to_owned(),
+                        name: "test".to_owned(),
+                        endpoint: None,
+                    },
+                    dimension: 2,
+                    metric: Metric::Cosine,
+                    max_batch_size: 1,
+                    max_input_tokens: Some(64),
+                    max_image_bytes: None,
+                    backend: None,
+                    dtype: None,
+                },
+                calls: AtomicUsize::new(0),
+                active: AtomicUsize::new(0),
+                calls_changed: Notify::new(),
+                hang: AtomicBool::new(false),
+                released: AtomicBool::new(false),
+                release_changed: Notify::new(),
+            }
+        }
+
+        async fn wait_for_release(&self) {
+            loop {
+                let notified = self.release_changed.notified();
+                if self.released.load(Ordering::Acquire) {
+                    return;
+                }
+                notified.await;
+            }
+        }
+
+        fn release(&self) {
+            self.released.store(true, Ordering::Release);
+            self.release_changed.notify_waiters();
+        }
+    }
+
+    #[async_trait]
+    impl IndexEmbeddingRuntime for HangingModel {
+        fn info(&self) -> &EmbeddingModelInfo {
+            &self.info
+        }
+
+        fn concurrency_defaults(&self) -> EmbeddingConcurrencyDefaults {
+            EmbeddingConcurrencyDefaults {
+                initial: 2,
+                maximum: 2,
+            }
+        }
+
+        async fn prepare(
+            &self,
+            _options: EmbeddingPrepareOptions,
+            _progress: Option<IndexProgressReporter>,
+        ) -> Result<(), ModelError> {
+            Ok(())
+        }
+
+        async fn embed(
+            &self,
+            contents: &[Vec<Content>],
+            _options: EmbeddingOptions,
+            _progress: Option<IndexProgressReporter>,
+        ) -> Result<EmbeddingResult, ModelError> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            self.active.fetch_add(1, Ordering::AcqRel);
+            self.calls_changed.notify_waiters();
+            if self.hang.load(Ordering::Acquire) {
+                // Intentionally ignore cancellation to model native work that
+                // has already entered a blocking inference runtime and must be
+                // drained by its caller.
+                self.wait_for_release().await;
+            }
+            self.active.fetch_sub(1, Ordering::AcqRel);
+            Ok(EmbeddingResult {
+                vectors: contents.iter().map(|_| vec![1.0, 0.0]).collect(),
+                truncated: Vec::new(),
+            })
         }
     }
 
@@ -3909,6 +4104,222 @@ mod tests {
         assert_eq!(status.files_failed, 1);
         assert_eq!(status.indexed_size_bytes, 0);
         assert_eq!(status.entities_indexed, 0);
+    }
+
+    /// A touched file with identical content is hashed once by
+    /// the index pass, its fresh mtime is written back onto the stored
+    /// record, and the second pass performs no read at all.
+    #[tokio::test]
+    async fn a_touched_file_with_identical_content_is_hashed_once() {
+        let directory = tempdir().expect("temporary directory");
+        std::fs::write(directory.path().join("file.txt"), "alpha").expect("source");
+        let workspace = workspace(directory.path());
+        let scanner = TouchingScanner(
+            NativeScanner::default(),
+            AtomicU64::new(1_000),
+            AtomicUsize::new(0),
+        );
+        let storage = MemoryStorage::default();
+        let model = ConcurrentModel::new();
+        let context = IndexingContext {
+            workspace_index: &workspace,
+            storage: &storage,
+            scanner: &scanner,
+            embedding_models: &[&model],
+            embedding_concurrency: None,
+            on_progress: None,
+            signal: None,
+            changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
+        };
+        index_workspace(&context).await.expect("initial index");
+        // Touch: same bytes, fresh mtime — the pass must hash once, write the
+        // mtime back, and count the file unchanged.
+        scanner.1.store(2_000, Ordering::Release);
+        let touched = index_workspace(&context).await.expect("touched index");
+        assert_eq!(touched.files_unchanged, 1);
+        assert_eq!(touched.files_modified, 0);
+        assert_eq!(
+            storage.list_files().expect("files")[0]
+                .snapshot
+                .modified_epoch_ms,
+            Some(2_000),
+            "#177: the fresh mtime must be written back"
+        );
+        // The stat pre-filter absorbs the file: the next pass reads nothing.
+        let reads = scanner.2.load(Ordering::Acquire);
+        let again = index_workspace(&context).await.expect("second index");
+        assert_eq!(again.files_unchanged, 1);
+        assert_eq!(
+            scanner.2.load(Ordering::Acquire),
+            reads,
+            "no read after the mtime write-back"
+        );
+    }
+
+    /// The delta probe hashes a touched-but-unchanged file
+    /// once, reports it unchanged without seeding a job, and writes the
+    /// fresh mtime back to the stored record.
+    #[tokio::test]
+    async fn a_touched_file_seeds_no_job_and_writes_back_its_mtime() {
+        let directory = tempdir().expect("temporary directory");
+        std::fs::write(directory.path().join("file.txt"), "alpha").expect("source");
+        let workspace = workspace(directory.path());
+        let scanner = TouchingScanner(
+            NativeScanner::default(),
+            AtomicU64::new(1_000),
+            AtomicUsize::new(0),
+        );
+        let storage = MemoryStorage::default();
+        let model = ConcurrentModel::new();
+        let context = IndexingContext {
+            workspace_index: &workspace,
+            storage: &storage,
+            scanner: &scanner,
+            embedding_models: &[&model],
+            embedding_concurrency: None,
+            on_progress: None,
+            signal: None,
+            changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
+        };
+        index_workspace(&context).await.expect("initial index");
+        scanner.1.store(2_000, Ordering::Release);
+        let delta = workspace_index_delta(&workspace, &storage, &scanner, None, true)
+            .await
+            .expect("delta");
+        assert_eq!(delta.stats.files_modified, 0);
+        assert_eq!(delta.stats.files_unchanged, 1);
+        assert!(
+            delta.changes.is_empty(),
+            "an mtime-only touch must not seed a job"
+        );
+        assert_eq!(
+            storage.list_files().expect("files")[0]
+                .snapshot
+                .modified_epoch_ms,
+            Some(2_000),
+            "#177: the delta probe must persist the fresh mtime"
+        );
+    }
+
+    /// A refresh failure on a writable store fails the index
+    /// pass — the error propagates like any storage failure, so the job's
+    /// retry re-runs the write-back.
+    #[tokio::test]
+    async fn a_failed_mtime_write_back_fails_the_index_pass() {
+        let directory = tempdir().expect("temporary directory");
+        std::fs::write(directory.path().join("file.txt"), "alpha").expect("source");
+        let workspace = workspace(directory.path());
+        let scanner = TouchingScanner(
+            NativeScanner::default(),
+            AtomicU64::new(1_000),
+            AtomicUsize::new(0),
+        );
+        let storage = MemoryStorage::default();
+        let model = ConcurrentModel::new();
+        let context = IndexingContext {
+            workspace_index: &workspace,
+            storage: &storage,
+            scanner: &scanner,
+            embedding_models: &[&model],
+            embedding_concurrency: None,
+            on_progress: None,
+            signal: None,
+            changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
+        };
+        index_workspace(&context).await.expect("initial index");
+        scanner.1.store(2_000, Ordering::Release);
+        let id = storage.list_files().expect("files")[0].id;
+        storage
+            .fail_refreshes_once
+            .lock()
+            .expect("failure injection")
+            .insert(id);
+        let error = index_workspace(&context)
+            .await
+            .expect_err("the write-back failure must fail the pass");
+        assert_eq!(error.code(), EngineError::STORAGE_FAILURE);
+    }
+
+    /// A failed mtime write-back settles active embedding work before the
+    /// index pass returns — the same drain the embedding-error paths
+    /// perform. Without it the dropped future releases its operation permit
+    /// while the submitted compute keeps running, so a retry could overlap.
+    #[tokio::test]
+    async fn a_failed_mtime_refresh_drains_active_embedding_work_before_returning() {
+        let directory = tempdir().expect("temporary directory");
+        std::fs::write(directory.path().join("first.txt"), "first text").expect("first source");
+        std::fs::write(directory.path().join("second.txt"), "second text").expect("second source");
+        let workspace = workspace(directory.path());
+        let scanner = TouchingScanner(
+            NativeScanner::default(),
+            AtomicU64::new(1_000),
+            AtomicUsize::new(0),
+        );
+        let storage = MemoryStorage::default();
+        let model = HangingModel::new();
+        let context = IndexingContext {
+            workspace_index: &workspace,
+            storage: &storage,
+            scanner: &scanner,
+            embedding_models: &[&model],
+            embedding_concurrency: Some(2),
+            on_progress: None,
+            signal: None,
+            changes: &[],
+            is_build: true,
+            expected_backend_identity: None,
+        };
+        index_workspace(&context).await.expect("initial index");
+        // A real edit on first.txt keeps its embedding active; the touch on
+        // second.txt is content-identical and its write-back fails.
+        std::fs::write(directory.path().join("first.txt"), "changed text").expect("edit first");
+        scanner.1.store(2_000, Ordering::Release);
+        model.hang.store(true, Ordering::Release);
+        let second_id = storage
+            .list_files()
+            .expect("files")
+            .iter()
+            .find(|file| file.relative_path.as_path() == Path::new("second.txt"))
+            .expect("second record")
+            .id;
+        storage
+            .fail_refreshes_once
+            .lock()
+            .expect("failure injection")
+            .insert(second_id);
+        let operation = index_workspace(&context);
+        tokio::pin!(operation);
+
+        loop {
+            let called = model.calls_changed.notified();
+            if model.calls.load(Ordering::Acquire) >= 3 {
+                break;
+            }
+            tokio::select! {
+                result = operation.as_mut() => {
+                    panic!(
+                        "indexing returned before the active embedding settled: result={result:?}, active={}",
+                        model.active.load(Ordering::Acquire)
+                    );
+                }
+                () = called => {}
+            }
+        }
+        assert_eq!(model.active.load(Ordering::Acquire), 1);
+        assert!(operation.as_mut().now_or_never().is_none());
+
+        model.release();
+        let error = operation
+            .await
+            .expect_err("the refresh failure must surface after the drain");
+        assert_eq!(error.code(), EngineError::STORAGE_FAILURE);
+        assert_eq!(model.active.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test]

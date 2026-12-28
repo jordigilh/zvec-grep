@@ -281,6 +281,43 @@ impl IndexStore {
         self.write(|state| state.files.resolve_ids(paths))
     }
 
+    /// CAS-guarded mtime write-back; see the trait docs in
+    /// `pipelines/indexing/storage.rs`. The guard lives here so the fetch,
+    /// the check, and the put share one hold of the single-writer lock.
+    pub(crate) fn refresh_file_mtime(
+        &self,
+        file_id: FileId,
+        size_bytes: u64,
+        content_hash: Option<&str>,
+        modified_epoch_ms: Option<u64>,
+    ) -> EngineResult<()> {
+        let Some(modified) = modified_epoch_ms else {
+            return Ok(());
+        };
+        if self.read_only {
+            return Ok(());
+        }
+        self.write(|state| {
+            let Some(mut file) = state
+                .files
+                .fetch(std::slice::from_ref(&file_id))?
+                .remove(&file_id)
+            else {
+                return Ok(());
+            };
+            if file.snapshot.size_bytes != size_bytes
+                || file.snapshot.content_hash.as_deref() != content_hash
+                || file.snapshot.modified_epoch_ms == Some(modified)
+            {
+                return Ok(());
+            }
+            file.snapshot.modified_epoch_ms = Some(modified);
+            file.validate()?;
+            let directories = state.directories.ensure(&file.relative_path)?;
+            state.files.put(&file, &directories)
+        })
+    }
+
     pub(crate) fn has_non_unicode_file_names(&self) -> EngineResult<bool> {
         self.read(|state| state.files.has_non_unicode_file_names())
     }
