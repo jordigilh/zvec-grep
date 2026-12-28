@@ -207,9 +207,13 @@ cargo test --workspace
   build merged HEAD → back up the installed binary
   (`cp ~/.local/zvec-grep-native/bin/zg zg.bak-<timestamp>`) → install the
   new build at the installed path (`cp <built-zg>
-  ~/.local/zvec-grep-native/bin/zg`) → `launchctl kickstart -k
-  gui/501/io.vectorize.zvec-grep-native`. No config change; indexes persist
-  on disk across restarts.
+  ~/.local/zvec-grep-native/bin/zg`) → re-sign the copied file ad hoc
+  (`codesign --force --sign - ~/.local/zvec-grep-native/bin/zg` — a manual
+  replacement invalidates the installed signature and AMFI kills the
+  service with exit 137 on first exec, `rust/NATIVE_MACOS.md:188-202`,
+  issue #111; re-sign the dylib too if it was replaced) → `launchctl
+  kickstart -k gui/501/io.vectorize.zvec-grep-native`. No config change;
+  indexes persist on disk across restarts.
 
 ## 9. References
 
