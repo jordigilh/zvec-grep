@@ -66,8 +66,11 @@ impl ParsedSymbol {
 }
 
 /// The constructor-union rule: the class symbol of a constructor method
-/// symbol, when the tail is `` #`<init>`(). `` (or a disambiguated
-/// `` #`<init>`(+N). ``). Returns the FULL class symbol string
+/// symbol, when the tail is `` #`<init>`(). `` or a disambiguated
+/// `` #`<init>`(...). ``. The disambiguator is implementation-defined by
+/// the SCIP spec (not guaranteed numeric), so any parenthesized content is
+/// accepted — the union's semantics do not depend on its shape (ensemble
+/// round-2 HIGH). Returns the FULL class symbol string
 /// (`scheme manager name version ` + class descriptor tail).
 #[must_use]
 pub fn constructor_class_symbol(symbol: &str) -> Option<String> {
@@ -79,16 +82,8 @@ pub fn constructor_class_symbol(symbol: &str) -> Option<String> {
     let init_marker = "#`<init>`(";
     let position = tail.rfind(init_marker)?;
     let after = &tail[position + init_marker.len()..];
-    // "()." or "(+N)." with nothing following
+    // "()." or "(<disambiguator>)." with nothing following
     if !after.ends_with(").") {
-        return None;
-    }
-    let disambiguator = &after[..after.len() - 2];
-    let valid_disambiguator = disambiguator.is_empty()
-        || disambiguator
-            .strip_prefix('+')
-            .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
-    if !valid_disambiguator {
         return None;
     }
     let class_tail = &tail[..=position]; // keep the trailing '#'
@@ -187,5 +182,23 @@ mod tests {
         );
         // locals never union
         assert_eq!(constructor_class_symbol("local 0"), None);
+    }
+
+    #[test]
+    fn symbol_constructor_union_accepts_any_disambiguator() {
+        // The SCIP spec's method disambiguator is implementation-defined;
+        // the union must not depend on its shape (ensemble round-2 HIGH).
+        const PKG: &str = "scip-java maven maven/com.example/app 1.0.0 ";
+        for tail in [
+            "`<init>`(+1).",
+            "`<init>`(string).",
+            "`<init>`(+overload-2).",
+        ] {
+            assert_eq!(
+                constructor_class_symbol(&format!("{PKG}com/example/App#{tail}")).as_deref(),
+                Some(format!("{PKG}com/example/App#").as_str()),
+                "tail {tail:?} must union to the class symbol"
+            );
+        }
     }
 }

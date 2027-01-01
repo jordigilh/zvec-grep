@@ -52,9 +52,10 @@ struct WorkspacePaths {
     served: PathBuf,
     scip_tmp: PathBuf,
     sqlite_tmp: PathBuf,
-    /// Armed until publish succeeds; Drop removes the per-job targetroot on
-    /// every other exit path — failure, timeout, cancellation, panic (R2,
-    /// finding M2).
+    /// Armed until publish succeeds; Drop removes the per-job targetroot
+    /// AND this job's tmp siblings on every other exit path — failure,
+    /// timeout, cancellation, panic (R2, finding M2; ensemble round-2: a
+    /// failed job left its .scip tmp behind for the age sweep).
     targetroot: Option<PathBuf>,
 }
 
@@ -72,6 +73,11 @@ impl Drop for WorkspacePaths {
             let _ = std::thread::Builder::new().spawn(move || {
                 let _ = std::fs::remove_dir_all(targetroot);
             });
+            // This job's tmp siblings are job-unique: removing them here
+            // cannot touch a concurrent job's files, and it closes the
+            // leftover-tmp class without waiting for the age sweep.
+            let _ = std::fs::remove_file(&self.scip_tmp);
+            let _ = std::fs::remove_file(&self.sqlite_tmp);
         }
     }
 }
@@ -150,12 +156,13 @@ impl PipelineExecutor {
     }
 
     /// R2/R6/R#N4: per-job targetroot outside the reactor (stale entries
-    /// from crashed jobs reaped here), tmp siblings unlinked at job start.
-    /// All fs work runs off the async workers (finding M3). The tmp names
-    /// carry the job's uuid: two jobs for one worktree (only possible
-    /// through distinct path spellings) cannot stomp each other's
-    /// in-progress files, and stale tmp files are reaped by age like the
-    /// targetroot (OCR round-2 finding on pipeline.rs:167).
+    /// from crashed jobs reaped here), tmp siblings swept by age at job
+    /// start (a running job's fresh files are never touched; this job's
+    /// own tmp is removed by the Drop guard or publish). All fs work runs
+    /// off the async workers (finding M3). The tmp names carry the job's
+    /// uuid: two jobs for one worktree (only possible through distinct
+    /// path spellings) cannot stomp each other's in-progress files (OCR
+    /// round-2 finding on pipeline.rs:167).
     async fn prepare_workspace(
         &self,
         root: &Path,
@@ -327,8 +334,9 @@ impl PipelineExecutor {
             .expect("a joined served path always has a parent");
         tokio::task::spawn_blocking(move || -> Result<(), std::io::Error> {
             std::fs::rename(&sqlite_tmp, &served)?;
-            // The intermediate .scip is transient; crash leftovers are
-            // healed by the next job's start-unlink (R6).
+            // The intermediate .scip is transient; the Drop guard removes
+            // it on failure paths and the age sweep heals crash leftovers
+            // (R6).
             let _ = std::fs::remove_file(&scip_tmp);
             // Supersede other heads' artifacts: keep exactly one served
             // file per worktree (finding M4).
