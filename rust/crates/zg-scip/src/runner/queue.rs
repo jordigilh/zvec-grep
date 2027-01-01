@@ -351,6 +351,11 @@ async fn dispatch_loop(inner: Arc<QueueInner>) {
         tokio::pin!(notified);
         notified.as_mut().enable();
         loop {
+            // The gate is evaluated on every dispatch attempt (R#F3),
+            // OUTSIDE the state lock: the production memory probe is
+            // syscall-heavy and must not block refreshes and lookups
+            // waiting on the lock (OCR round-3 finding on queue.rs:363).
+            let allowed = allowed_slots(&inner);
             let mut state = lock(&inner.state);
             if inner.closed.load(Ordering::Acquire) {
                 let stranded = std::mem::take(&mut state.waiters);
@@ -361,8 +366,6 @@ async fn dispatch_loop(inner: Arc<QueueInner>) {
                 return;
             }
             sweep_dead_waiters(&mut state);
-            // The gate is evaluated on every dispatch attempt (R#F3).
-            let allowed = allowed_slots(&inner);
             if inner.running.load(Ordering::Acquire) >= allowed {
                 break;
             }

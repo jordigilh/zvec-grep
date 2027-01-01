@@ -136,12 +136,17 @@ pub fn ensure_installed(
     std::fs::create_dir_all(cache_dir).map_err(ScipError::Io)?;
     // Serialize installs of the same artifact: two concurrent jobs must
     // not both download 84 MB and race the rename (OCR round-2 finding on
-    // install.rs:128). The lock file is removed on every exit; a
-    // crash-leaked lock ages out inside acquire_install_lock.
-    let (lock_handle, lock_path) = acquire_install_lock(cache_dir, &artifact.file_stem())?;
+    // install.rs:128). The holder writes its uuid into the lock; the
+    // release removes the file only when the uuid still matches, so a
+    // slow holder never deletes a successor's live lock (OCR round-3
+    // finding on install.rs:211). A crash-leaked lock ages out inside
+    // acquire_install_lock (bounded residual: a stolen lock means a
+    // duplicate verified download, never an unverified binary).
+    let holder = uuid::Uuid::new_v4().to_string();
+    let (lock_handle, lock_path) = acquire_install_lock(cache_dir, &artifact.file_stem(), &holder)?;
     let result = ensure_installed_locked(cache_dir, artifact, downloader);
+    release_install_lock(&lock_path, &holder);
     drop(lock_handle);
-    let _ = std::fs::remove_file(&lock_path);
     result
 }
 
@@ -190,12 +195,14 @@ fn ensure_installed_locked(
     Ok(binary_path)
 }
 
-/// One install at a time per artifact: create-new success is the mutex,
-/// the handle's drop plus an explicit remove-file is the release. A stale
-/// lock (crashed holder) ages out after 15 minutes and is retried.
+/// One install at a time per artifact: create-new success is the mutex;
+/// the holder's uuid is written into the file so the release can prove
+/// ownership. A stale lock (crashed holder) ages out after 15 minutes and
+/// is retried.
 fn acquire_install_lock(
     cache_dir: &Path,
     file_stem: &str,
+    holder: &str,
 ) -> Result<(std::fs::File, PathBuf), ScipError> {
     let lock_path = cache_dir.join(format!("{file_stem}.lock"));
     let stale_after = std::time::Duration::from_mins(15);
@@ -207,7 +214,14 @@ fn acquire_install_lock(
             .truncate(false)
             .open(&lock_path)
         {
-            Ok(file) => return Ok((file, lock_path)),
+            Ok(mut file) => {
+                use std::io::Write;
+                if let Err(error) = file.write_all(holder.as_bytes()) {
+                    let _ = std::fs::remove_file(&lock_path);
+                    return Err(ScipError::Io(error));
+                }
+                return Ok((file, lock_path));
+            }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 if started.elapsed() > stale_after {
                     let _ = std::fs::remove_file(&lock_path);
@@ -216,6 +230,16 @@ fn acquire_install_lock(
             }
             Err(error) => return Err(ScipError::Io(error)),
         }
+    }
+}
+
+/// Releases the lock only when its content still names this holder: a
+/// successor's freshly created lock is never deleted by a slow
+/// predecessor's exit path (OCR round-3 finding on install.rs:211).
+fn release_install_lock(lock_path: &Path, holder: &str) {
+    let owned = std::fs::read_to_string(lock_path).is_ok_and(|content| content.trim() == holder);
+    if owned {
+        let _ = std::fs::remove_file(lock_path);
     }
 }
 
@@ -344,6 +368,24 @@ mod tests {
         let again = ensure_installed(dir.path(), &pin, &downloader).expect("install again");
         assert_eq!(again, path);
         assert_eq!(downloader.calls(), 1);
+    }
+
+    #[test]
+    fn release_install_lock_owns_only_its_own_lock() {
+        // The release must never delete a successor's live lock: a slow
+        // holder finishing after a stale-steal only removes the file when
+        // its own uuid still names it (OCR round-3 finding on
+        // install.rs:211).
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let ours = dir.path().join("our.lock");
+        std::fs::write(&ours, "holder-a").expect("write");
+        release_install_lock(&ours, "holder-a");
+        assert!(!ours.exists(), "our own lock is removed");
+
+        let theirs = dir.path().join("their.lock");
+        std::fs::write(&theirs, "holder-b").expect("write");
+        release_install_lock(&theirs, "holder-a");
+        assert!(theirs.exists(), "a successor's live lock is left in place");
     }
 
     #[test]

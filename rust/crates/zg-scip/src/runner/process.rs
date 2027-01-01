@@ -142,20 +142,25 @@ impl ProcessRunner for GroupProcessRunner {
             .stderr
             .take();
         let waited = tokio::time::timeout(spec.timeout, async {
-            // Pipes are owned handles taken from the child: they read
-            // concurrently with the wait, so output buffers fill even when
-            // the timeout drops this future mid-read.
-            let reads = async {
+            // Pipes are owned handles taken from the child: both read
+            // CONCURRENTLY with the wait — a sequential drain deadlocks
+            // when the child fills one pipe before exiting (a verbose
+            // Maven run writes >64 KiB to stderr; OCR round-3 finding on
+            // process.rs:148), and the buffers fill even when the timeout
+            // drops this future mid-read.
+            let stdout_read = async {
                 if let Some(mut pipe) = stdout_pipe {
                     let _ = pipe.read_to_end(&mut stdout_buffer).await;
                 }
+            };
+            let stderr_read = async {
                 if let Some(mut pipe) = stderr_pipe {
                     let _ = pipe.read_to_end(&mut stderr_buffer).await;
                 }
             };
             let wait = guard.child.as_mut().expect("child present").wait();
             tokio::pin!(wait);
-            tokio::join!(reads, wait.as_mut()).1
+            tokio::join!(stdout_read, stderr_read, wait.as_mut()).2
         })
         .await;
         match waited {
@@ -191,6 +196,27 @@ fn lossy(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn captures_large_stderr_without_deadlock() {
+        // A verbose Maven run writes more than the OS pipe buffer to
+        // stderr before exiting; a sequential drain deadlocks (the child
+        // blocks on the full pipe, stdout never EOFs, the run times out)
+        // (OCR round-3 finding on process.rs:148).
+        let runner = GroupProcessRunner;
+        let spec = ProcessSpec::new("sh")
+            .arg("-c")
+            .arg("head -c 200000 /dev/zero >&2; echo done")
+            .timeout(Duration::from_secs(5));
+        let outcome = runner.run(spec).await.expect("run");
+        assert!(
+            !outcome.timed_out,
+            "the concurrent drain must not deadlock: {outcome:?}"
+        );
+        assert_eq!(outcome.exit_code, Some(0));
+        assert_eq!(outcome.stdout.trim(), "done");
+        assert_eq!(outcome.stderr.len(), 200_000);
+    }
 
     #[tokio::test]
     async fn runner_process_group_kill() {
