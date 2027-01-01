@@ -72,7 +72,10 @@ jobs:
       - name: Check packages independently
         shell: bash
         run: |
-          for package in zg-engine zg-codegraph zg-daemon-protocol zg-cli zg-host-native zg-testkit zg-transport-mcp zg-daemon zg-scip zg zg-zvec-fp16; do
+          # Derived from workspace members so a new crate cannot be
+          # silently skipped (owner directive: "Fix in this PR"); all 16
+          # members verified check-clean with --locked --all-targets.
+          for package in $(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; [print(m["name"]) for m in json.load(sys.stdin)["packages"]]'); do
             cargo check --locked --package "${package}" --all-targets
           done
       - name: Run Clippy
