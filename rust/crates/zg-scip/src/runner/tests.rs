@@ -280,6 +280,52 @@ fn runner_head_mismatch_flushing_then_serves() {
 }
 
 #[test]
+fn runner_rejects_non_hex_head() {
+    // A caller-supplied head_sha is interpolated into the served
+    // artifact's filename: anything that is not a git object id must be
+    // rejected before the filesystem sees it (OCR round-2 finding on
+    // runner.rs:124).
+    let runtime = paused();
+    runtime.block_on(async move {
+        let repo = tmp();
+        worktree(repo.path());
+        let cache = tmp();
+        let runner = ScipJavaRunner::new(
+            fast_runner_config(cache.path()),
+            scripted_runner(|spec: &ProcessSpec| {
+                panic!("no process call may happen for an invalid head: {spec:?}");
+            }),
+            downloader(),
+            memory(),
+        );
+        let bad_heads = [
+            "../../escape",
+            "zzzz",
+            // full length, non-hex character
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        ];
+        for bad in bad_heads {
+            match runner.lookup(repo.path(), bad).await {
+                Err(ScipError::InvalidArgument(_)) => {}
+                other => panic!("expected InvalidArgument for {bad:?}, got {other:?}"),
+            }
+        }
+        assert!(
+            !repo.path().join("escape").exists(),
+            "no path escape materialized"
+        );
+        // a valid 40-hex sha flows through to the flushing path
+        match runner
+            .lookup(repo.path(), "0123456789abcdef0123456789abcdef01234567")
+            .await
+        {
+            Err(ScipError::WorkspaceFlushing { .. }) => {}
+            other => panic!("expected WorkspaceFlushing, got {other:?}"),
+        }
+    });
+}
+
+#[test]
 fn runner_atomic_swap_and_stale_tmp() {
     let runtime = paused();
     runtime.block_on(async move {
@@ -287,14 +333,20 @@ fn runner_atomic_swap_and_stale_tmp() {
         worktree(repo.path());
         let scip_dir = repo.path().join(".zvec-grep/scip");
         std::fs::create_dir_all(&scip_dir).expect("create scip dir");
-        let stale_scip = scip_dir.join("java.tmp.scip");
-        let stale_sqlite = scip_dir.join("java.tmp.sqlite");
+        // crash-leaked tmp siblings from a previous job; the sweep is
+        // age-based (the tmp names are job-unique now), so the run
+        // timeout doubles as the sweep age
+        let stale_scip = scip_dir.join("java.tmp.deadbeef.scip");
+        let stale_sqlite = scip_dir.join("java.tmp.deadbeef.sqlite");
         std::fs::write(&stale_scip, b"stale").expect("stale scip");
         std::fs::write(&stale_sqlite, b"stale").expect("stale sqlite");
+        std::thread::sleep(Duration::from_millis(80));
 
         let cache = tmp();
+        let mut config = fast_runner_config(cache.path());
+        config.run_timeout = Duration::from_millis(40);
         let runner = ScipJavaRunner::new(
-            fast_runner_config(cache.path()),
+            config,
             scripted_runner(default_index_behavior()),
             downloader(),
             memory(),
@@ -304,11 +356,22 @@ fn runner_atomic_swap_and_stale_tmp() {
             .expect("request refresh");
         wait_until_idle(&runner, repo.path()).await;
 
-        // stale tmp files were unlinked at job start, and the swap left
-        // only the served artifact
+        // the aged tmp files were swept at job start, and the swap left
+        // only the served artifact (the fresh job-unique tmp is removed by
+        // publish)
         assert!(!stale_scip.exists());
         assert!(!stale_sqlite.exists());
         assert!(scip_dir.join(served_file()).exists());
+        let leftovers: Vec<_> = std::fs::read_dir(&scip_dir)
+            .expect("read scip dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(
+            leftovers.len(),
+            1,
+            "only the served artifact remains: {leftovers:?}"
+        );
         // the per-job targetroot was cleaned: the slug dir remains (shared
         // across the worktree's jobs) but contains no per-job entries
         let targetroot_parent = cache.path().join("scip-targetroots");

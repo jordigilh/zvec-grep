@@ -131,10 +131,14 @@ impl ScipJavaRunner {
     ///
     /// # Errors
     ///
+    /// [`ScipError::InvalidArgument`] when `head_sha` is not a 40- or
+    /// 64-hex git object id — caller-supplied strings never reach the
+    /// filesystem path (OCR round-2 finding on runner.rs:124);
     /// [`ScipError::WorkspaceFlushing`] while regeneration runs;
     /// [`ScipError::Io`] when the root cannot be canonicalized;
     /// [`ScipError::QueueClosed`] when the runner was shut down.
     pub async fn lookup(&self, root: &Path, head_sha: &str) -> Result<ServedIndex, ScipError> {
+        validate_head_sha(head_sha)?;
         let root = root.canonicalize().map_err(ScipError::Io)?;
         self.record_activity(&root);
         self.evict_idle().await;
@@ -263,4 +267,19 @@ pub(crate) fn worktree_slug(root: &Path) -> String {
     let mut hasher = Sha256::new();
     hasher.update(root.to_string_lossy().as_bytes());
     crate::runner::install::hex_lower(hasher.finalize())[..16].to_owned()
+}
+
+/// Rejects caller-supplied HEAD shas that are not git object ids: the sha
+/// is interpolated into the served artifact's filename, so a non-hex value
+/// must never reach the filesystem (OCR round-2 finding on runner.rs:124).
+fn validate_head_sha(head_sha: &str) -> Result<(), ScipError> {
+    let valid =
+        matches!(head_sha.len(), 40 | 64) && head_sha.chars().all(|c| c.is_ascii_hexdigit());
+    if valid {
+        Ok(())
+    } else {
+        Err(ScipError::InvalidArgument(format!(
+            "head_sha must be a 40- or 64-hex git object id, got {head_sha:?}"
+        )))
+    }
 }

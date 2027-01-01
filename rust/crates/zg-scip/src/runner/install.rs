@@ -119,13 +119,33 @@ pub fn verify_pinned(path: &Path) -> Result<(), ScipError> {
 
 /// Ensures the pinned artifact exists under `cache_dir`, downloading it via
 /// `downloader` when missing, and returns its path. Verification runs on
-/// every call — a corrupt cache cannot silently serve — and a failed
-/// download leaves no partial file behind.
+/// every call — a corrupt cache cannot silently serve, a corrupt cached
+/// copy self-heals through the verified re-download, a failed download
+/// leaves no partial file behind, crash-leaked `.download-*` temps are
+/// swept on entry, and a per-artifact lock serializes concurrent installs
+/// (OCR round-2 findings).
 ///
 /// # Errors
 ///
 /// [`ScipError::InstallFailed`] when the download or verification fails.
 pub fn ensure_installed(
+    cache_dir: &Path,
+    artifact: &PinnedArtifact,
+    downloader: &dyn Downloader,
+) -> Result<PathBuf, ScipError> {
+    std::fs::create_dir_all(cache_dir).map_err(ScipError::Io)?;
+    // Serialize installs of the same artifact: two concurrent jobs must
+    // not both download 84 MB and race the rename (OCR round-2 finding on
+    // install.rs:128). The lock file is removed on every exit; a
+    // crash-leaked lock ages out inside acquire_install_lock.
+    let (lock_handle, lock_path) = acquire_install_lock(cache_dir, &artifact.file_stem())?;
+    let result = ensure_installed_locked(cache_dir, artifact, downloader);
+    drop(lock_handle);
+    let _ = std::fs::remove_file(&lock_path);
+    result
+}
+
+fn ensure_installed_locked(
     cache_dir: &Path,
     artifact: &PinnedArtifact,
     downloader: &dyn Downloader,
@@ -136,13 +156,21 @@ pub fn ensure_installed(
             Ok(()) => return Ok(binary_path),
             // A corrupt cache (truncated write, bit rot) self-heals through
             // the verified re-download instead of wedging every future job
-            // on InstallFailed (OCR round-1 finding on install.rs:134).
+            // (OCR round-1 finding on install.rs:134). A failed removal is
+            // logged, not fatal: the fall-through rename surfaces the real
+            // error if the stale file truly cannot be replaced (OCR
+            // round-2 finding on install.rs:137).
             Err(_) => {
-                let _ = std::fs::remove_file(&binary_path);
+                if let Err(error) = std::fs::remove_file(&binary_path) {
+                    tracing::warn!(
+                        error = %error,
+                        "removing a corrupt cached binary failed; attempting the verified re-download anyway"
+                    );
+                }
             }
         }
     }
-    std::fs::create_dir_all(cache_dir).map_err(ScipError::Io)?;
+    sweep_stale_downloads(cache_dir, &artifact.file_stem());
     let temp_path = cache_dir.join(format!(
         "{}.download-{}",
         artifact.file_stem(),
@@ -160,6 +188,54 @@ pub fn ensure_installed(
     make_executable(&temp_path)?;
     std::fs::rename(&temp_path, &binary_path).map_err(ScipError::Io)?;
     Ok(binary_path)
+}
+
+/// One install at a time per artifact: create-new success is the mutex,
+/// the handle's drop plus an explicit remove-file is the release. A stale
+/// lock (crashed holder) ages out after 15 minutes and is retried.
+fn acquire_install_lock(
+    cache_dir: &Path,
+    file_stem: &str,
+) -> Result<(std::fs::File, PathBuf), ScipError> {
+    let lock_path = cache_dir.join(format!("{file_stem}.lock"));
+    let stale_after = std::time::Duration::from_mins(15);
+    let started = std::time::Instant::now();
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .truncate(false)
+            .open(&lock_path)
+        {
+            Ok(file) => return Ok((file, lock_path)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if started.elapsed() > stale_after {
+                    let _ = std::fs::remove_file(&lock_path);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(error) => return Err(ScipError::Io(error)),
+        }
+    }
+}
+
+/// Removes crash-leaked partial downloads for this artifact: the uuid
+/// suffix makes them uniquely attributable and safe to remove (OCR
+/// round-2 finding on install.rs:146).
+fn sweep_stale_downloads(cache_dir: &Path, file_stem: &str) {
+    let prefix = format!("{file_stem}.download-");
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(&prefix))
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -268,6 +344,28 @@ mod tests {
         let again = ensure_installed(dir.path(), &pin, &downloader).expect("install again");
         assert_eq!(again, path);
         assert_eq!(downloader.calls(), 1);
+    }
+
+    #[test]
+    fn ensure_installed_sweeps_crash_leaked_downloads() {
+        // A crash between the download and the rename leaks a
+        // `.download-<uuid>` temp; the next install sweeps it (OCR
+        // round-2 finding on install.rs:146).
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let pin = pin_for(b"pinned bytes");
+        let leaked = dir.path().join(format!(
+            "{}.download-{}",
+            pin.file_stem(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&leaked, b"partial download").expect("write leaked temp");
+        let downloader = BytesDownloader::new(b"pinned bytes");
+        let path = ensure_installed(dir.path(), &pin, &downloader).expect("install");
+        assert!(path.exists());
+        assert!(
+            !leaked.exists(),
+            "the crash-leaked partial download is swept on entry"
+        );
     }
 
     #[test]

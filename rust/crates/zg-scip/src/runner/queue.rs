@@ -186,6 +186,10 @@ impl ScipJobQueue {
     /// Panics outside a Tokio runtime context: the debounce task is
     /// `tokio::spawn`ed (OCR round-1 finding on queue.rs:203). Call from
     /// within the runtime that owns the runner.
+    ///
+    /// The root must be canonical (the runner canonicalizes before
+    /// queueing): distinct spellings of one worktree serialize
+    /// independently (OCR round-2 finding on pipeline.rs:167).
     pub fn request_refresh(&self, root: PathBuf) -> Result<(), ScipError> {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(ScipError::QueueClosed("the scip queue is shut down".into()));
@@ -594,6 +598,28 @@ mod tests {
                 (0, 0),
                 "one execution, no leftover pending or active entries"
             );
+
+            // The cancel-and-replace arm of promote: with jobs deferred by
+            // the memory gate, a second promote must cancel the first
+            // pending entry, leaving exactly one waiter (OCR round-2
+            // finding on queue.rs:582 — a promote that pushes without
+            // cancelling leaves two waiters here).
+            let memory = Arc::new(FakeMemory(StdMutex::new(0)));
+            let (executor_deferred, _release) = RecordingExecutor::new();
+            let dyn_deferred: Arc<dyn ScipJobExecutor> = executor_deferred.clone();
+            let queue = ScipJobQueue::new(dyn_deferred, memory, fast_config());
+            queue.request_refresh(root.clone()).expect("submit");
+            tokio::time::advance(Duration::from_millis(80)).await;
+            // pending entry 1 sits deferred at 0 slots
+            assert_eq!(queue_stats(&queue).0, 1);
+            queue.request_refresh(root.clone()).expect("submit");
+            tokio::time::advance(Duration::from_millis(80)).await;
+            tokio::task::yield_now().await;
+            assert_eq!(
+                queue_stats(&queue).0,
+                1,
+                "the first pending entry was cancelled and swept; only the newest remains"
+            );
         });
     }
 
@@ -755,8 +781,9 @@ mod tests {
         runtime.block_on(async move {
             let (executor, _release) = RecordingExecutor::new();
             let memory = Arc::new(FakeMemory(StdMutex::new(0)));
+            let dyn_executor: Arc<dyn ScipJobExecutor> = executor.clone();
             let queue = ScipJobQueue::new(
-                executor,
+                dyn_executor,
                 Arc::clone(&memory) as Arc<dyn MemoryProbe>,
                 fast_config(),
             );
@@ -771,6 +798,15 @@ mod tests {
                 lock(&queue.inner.state).waiters.is_empty(),
                 "the cancelled entry must not linger"
             );
+            // The discriminating observables: a no-op cancel_root would
+            // let the dispatcher grant the entry once memory recovered —
+            // the empty-waiters assertion alone cannot tell those apart
+            // (OCR round-2 finding on queue.rs:770).
+            assert!(
+                executor.roots().is_empty(),
+                "the cancelled entry must never execute"
+            );
+            assert!(!queue.is_active(&root));
         });
     }
 }
