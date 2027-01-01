@@ -120,9 +120,11 @@ impl ScipJavaRunner {
     /// The served artifact path for one `(root, HEAD, language)` key:
     /// head-suffixed, so one immutable file per key. A concurrent
     /// regeneration for a different HEAD publishes its own file and cannot
-    /// swap data under a served claim (finding M4).
+    /// swap data under a served claim (finding M4). Built ONLY through
+    /// [`served_artifact_path`] so the reader (lookup) and the writer
+    /// (pipeline publish) cannot drift apart (OCR round-4 finding).
     fn served_path(&self, root: &Path, head_sha: &str) -> PathBuf {
-        scip_artifact_dir(root).join(format!("{}.{}.sqlite", self.config.language, head_sha))
+        served_artifact_path(root, &self.config.language, head_sha)
     }
 
     /// Looks up the served index for `(root, HEAD, language)`. A HEAD
@@ -252,6 +254,15 @@ impl ScipJavaRunner {
 /// The `.zvec-grep/scip` directory holding a worktree's artifacts.
 fn scip_artifact_dir(root: &Path) -> PathBuf {
     root.join(".zvec-grep").join("scip")
+}
+
+/// The single construction point for the served artifact's filename —
+/// `<scip dir>/<language>.<head_sha>.sqlite` — shared by the reader
+/// (`ScipJavaRunner::lookup`) and the writer (`pipeline::publish`) so the
+/// two sides cannot drift apart (OCR round-4 finding on runner.rs:124).
+/// `head_sha` must already be validated as a 40/64-hex git object id.
+pub(crate) fn served_artifact_path(root: &Path, language: &str, head_sha: &str) -> PathBuf {
+    scip_artifact_dir(root).join(format!("{language}.{head_sha}.sqlite"))
 }
 
 fn lock_activity(
