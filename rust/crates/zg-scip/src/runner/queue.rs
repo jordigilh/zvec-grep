@@ -596,6 +596,10 @@ mod tests {
             release.send(()).await.expect("release");
             tokio::task::yield_now().await;
             tokio::time::advance(Duration::from_millis(10)).await;
+            // The discriminating observable: exactly one execution ran —
+            // a debounce that never fires also leaves (0, 0) (OCR round-5
+            // finding on queue.rs:596).
+            assert_eq!(executor.roots(), vec!["/wt".to_owned()]);
             assert_eq!(
                 queue_stats(&queue),
                 (0, 0),
