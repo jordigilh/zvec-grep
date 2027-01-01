@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Key/value rows recorded in the served SQLite's `meta` table: the durable
-/// `(worktree, HEAD sha, language)` key plus provenance (R#F8).
+/// `(worktree, HEAD sha, language)` key plus the indexer tool identity.
 pub const META_SCHEMA_VERSION: &str = "1";
 pub const META_KEY_SCHEMA_VERSION: &str = "schema_version";
 pub const META_KEY_WORKTREE: &str = "worktree";
@@ -862,6 +862,13 @@ mod tests {
             Some("0.14.2")
         );
         assert_eq!(read_meta(Path::new(&path), "missing"), None);
+        // the file-absent half of the None contract (n11): a read-only
+        // open of a missing artifact errors rather than materializing one
+        assert_eq!(
+            read_meta(&dir.path().join("absent.sqlite"), META_KEY_HEAD_SHA),
+            None
+        );
+        assert!(!dir.path().join("absent.sqlite").exists());
     }
 
     #[test]
