@@ -427,6 +427,39 @@ fn insert_symbol_information(
     Ok(())
 }
 
+/// Collects one `SymbolInformation`'s relationships into the OR-merge map,
+/// interning metadata-free rows for targets that lack their own entries.
+fn collect_relationship(
+    information: &SymbolInformation,
+    interner: &mut Interner,
+    symbol_statement: &mut rusqlite::Statement,
+    merged: &mut HashMap<(i64, i64), [bool; 4]>,
+    stats: &mut ConvertStats,
+) -> Result<(), ScipError> {
+    let subject = interner
+        .get(&information.symbol)
+        .unwrap_or_else(|| unreachable!("document and external symbols are interned above"));
+    for relationship in &information.relationships {
+        insert_symbol_row(
+            symbol_statement,
+            interner,
+            &relationship.symbol,
+            None,
+            false,
+            stats,
+        )?;
+        let related = interner
+            .get(&relationship.symbol)
+            .unwrap_or_else(|| unreachable!("just interned"));
+        let entry = merged.entry((subject, related)).or_insert([false; 4]);
+        entry[0] |= relationship.is_reference;
+        entry[1] |= relationship.is_implementation;
+        entry[2] |= relationship.is_type_definition;
+        entry[3] |= relationship.is_definition;
+    }
+    Ok(())
+}
+
 fn insert_relationships(
     transaction: &Transaction<'_>,
     index: &Index,
@@ -448,33 +481,29 @@ fn insert_relationships(
     // scip-java can emit the same (subject, related) pair from several
     // documents with DIFFERING flags: OR-merge them instead of first-wins
     // dropping the later sets (OCR round-1 finding on ingest.rs:412).
+    // External symbols' relationships are collected too — the schema
+    // allows relationships on `external_symbols` entries and dropping
+    // them would silently under-serve find-references (ensemble round-1).
     let mut merged: HashMap<(i64, i64), [bool; 4]> = HashMap::new();
     for document in &index.documents {
         for information in &document.symbols {
-            let subject = interner
-                .get(&information.symbol)
-                .unwrap_or_else(|| unreachable!("document symbols are interned above"));
-            for relationship in &information.relationships {
-                // Relationship targets may lack SymbolInformation entries;
-                // they are interned with metadata-free rows.
-                insert_symbol_row(
-                    &mut symbol_statement,
-                    interner,
-                    &relationship.symbol,
-                    None,
-                    false,
-                    stats,
-                )?;
-                let related = interner
-                    .get(&relationship.symbol)
-                    .unwrap_or_else(|| unreachable!("just interned"));
-                let entry = merged.entry((subject, related)).or_insert([false; 4]);
-                entry[0] |= relationship.is_reference;
-                entry[1] |= relationship.is_implementation;
-                entry[2] |= relationship.is_type_definition;
-                entry[3] |= relationship.is_definition;
-            }
+            collect_relationship(
+                information,
+                interner,
+                &mut symbol_statement,
+                &mut merged,
+                stats,
+            )?;
         }
+    }
+    for information in &index.external_symbols {
+        collect_relationship(
+            information,
+            interner,
+            &mut symbol_statement,
+            &mut merged,
+            stats,
+        )?;
     }
     for (
         (subject, related),
@@ -910,7 +939,7 @@ mod tests {
         let rows: Vec<i64> = connection
             .prepare(
                 "SELECT o.roles FROM occurrences o JOIN symbols s ON s.id = o.symbol_id \
-                 WHERE s.symbol LIKE '%java/lang/String#'",
+                 WHERE s.symbol LIKE '%java/lang/String#' ORDER BY o.roles",
             )
             .expect("prepare")
             .query_map([], |row| row.get(0))
@@ -1254,12 +1283,17 @@ mod tests {
             sqlite_size <= 20 * 1024 * 1024,
             "sqlite is {sqlite_size} bytes (ceiling 20 MB)"
         );
-        // Executed proto receipts (OCR round-5 refutation): the decoded
-        // metadata must carry the real indexer's identity and project
-        // root, and the deprecated enclosing_range field (tag 7) must
-        // produce non-NULL enc_* columns — a wrong tag would silently
-        // decode all of these to defaults.
-        let connection = rusqlite::Connection::open(&sqlite_path).expect("open probe artifact");
+        assert_proto_receipts(&sqlite_path, &stats);
+    }
+
+    /// Executed proto receipts over the real artifact: the decoded metadata
+    /// must carry the real indexer's identity and project root, the
+    /// deprecated `enclosing_range` field (tag 7) must produce non-NULL
+    /// enc_* columns, and the hand-tagged `SymbolInformation` fields must
+    /// decode non-default — a wrong tag would silently decode all of these
+    /// to defaults (OCR round-5 refutation; ensemble round-1 extension).
+    fn assert_proto_receipts(sqlite_path: &Path, stats: &ConvertStats) {
+        let connection = rusqlite::Connection::open(sqlite_path).expect("open probe artifact");
         let project_root: String = connection
             .query_row(
                 "SELECT value FROM meta WHERE key = ?",
@@ -1279,27 +1313,31 @@ mod tests {
             )
             .expect("tool name decoded");
         assert_eq!(tool_name, "scip-java");
-        let enc_rows: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM occurrences WHERE enc_start_line IS NOT NULL",
-                [],
-                |row| row.get(0),
-            )
-            .expect("enclosing range count");
+        let count = |sql: &str| {
+            connection
+                .query_row(sql, [], |row| row.get::<_, i64>(0))
+                .expect("count query")
+        };
         assert!(
-            enc_rows > 0,
+            count("SELECT COUNT(*) FROM occurrences WHERE enc_start_line IS NOT NULL") > 0,
             "the deprecated enclosing_range field (tag 7) must decode on the real index"
         );
-        let enclosing_symbols: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM symbols WHERE enclosing_symbol IS NOT NULL",
-                [],
-                |row| row.get(0),
-            )
-            .expect("enclosing symbol count");
         assert!(
-            enclosing_symbols > 0,
+            count("SELECT COUNT(*) FROM symbols WHERE enclosing_symbol IS NOT NULL") > 0,
             "SymbolInformation.enclosing_symbol (tag 8) must decode on the real index"
+        );
+        assert!(
+            count("SELECT COUNT(*) FROM symbols WHERE display_name IS NOT NULL") > 0,
+            "display_name (tag 6) must decode"
+        );
+        assert!(
+            count("SELECT COUNT(*) FROM symbols WHERE kind IS NOT NULL") > 0,
+            "kind (tag 5) must decode"
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM documents"),
+            i64::try_from(stats.documents).unwrap_or(i64::MAX),
+            "Document decode (relative_path tag 1) yields the exact doc set"
         );
     }
 }

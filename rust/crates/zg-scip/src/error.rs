@@ -17,7 +17,7 @@ pub enum ScipError {
     /// The index was produced by a JDK that does not match the repo
     /// toolchain; the artifact is never served (R5).
     #[error(
-        "compiler identity mismatch: repo toolchain requires JDK {expected}, index was built with {observed:?} (toolchain bypassed by the scip-java javac shim)"
+        "compiler identity mismatch for {worktree:?}: repo toolchain requires JDK {expected}, index was built with {observed:?} (toolchain bypassed by the scip-java javac shim)"
     )]
     ToolchainBypassed {
         expected: u32,
@@ -26,7 +26,7 @@ pub enum ScipError {
     },
 
     /// The scip-java run failed the failure predicate (R3).
-    #[error("scip-java indexing failed: {reason}")]
+    #[error("scip-java indexing failed for {worktree:?}: {reason}")]
     RunFailed { worktree: PathBuf, reason: String },
 
     /// The pinned scip-java binary is missing or failed verification (R1).

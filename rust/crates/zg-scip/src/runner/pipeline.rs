@@ -332,15 +332,15 @@ impl PipelineExecutor {
             let _ = std::fs::remove_file(&scip_tmp);
             // Supersede other heads' artifacts: keep exactly one served
             // file per worktree (finding M4).
+            let keep = served
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
             if let Ok(entries) = std::fs::read_dir(&scip_dir) {
                 for entry in entries.flatten() {
                     let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                         continue;
                     };
-                    let keep = served
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default();
                     if name == keep {
                         continue;
                     }

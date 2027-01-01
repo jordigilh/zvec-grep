@@ -75,7 +75,12 @@ jobs:
           # Derived from workspace members so a new crate cannot be
           # silently skipped (owner directive: "Fix in this PR"); all 16
           # members verified check-clean with --locked --all-targets.
-          for package in $(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; [print(m["name"]) for m in json.load(sys.stdin)["packages"]]'); do
+          # Assign-then-assert, never a bare for-in-$(): a command
+          # substitution in a for-list swallows pipeline failures and the
+          # step would go green on an empty list (ensemble round-1 HIGH).
+          packages=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; [print(m["name"]) for m in json.load(sys.stdin)["packages"]]')
+          test -n "$packages"
+          for package in $packages; do
             cargo check --locked --package "${package}" --all-targets
           done
       - name: Run Clippy

@@ -395,3 +395,6 @@ Discriminating tests; each names the line-level defect it catches.
   atomic (a TOCTOU window in the same class): a slow holder can remove a
   successor's freshly recreated lock in one narrow interleaving — same
   bounded consequence.
+- `ensure_installed` has no overall deadline; the `Downloader` seam carries
+  no timeout parameter. The production downloader (3.3.3/3.3.4 wiring)
+  must enforce its own deadline.
