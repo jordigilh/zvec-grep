@@ -55,6 +55,12 @@ pub enum ScipError {
     #[error("scip job queue rejected the submission: {0}")]
     QueueClosed(String),
 
+    /// The job was cancelled (eviction, close, or an explicit cancel) —
+    /// distinct from [`ScipError::QueueClosed`], which is only for real
+    /// shutdown rejections (OCR round-3 finding on pipeline.rs:387).
+    #[error("the scip-java indexing job was cancelled")]
+    JobCancelled,
+
     /// The run exceeded its timeout and was group-killed (R8).
     #[error("scip-java run exceeded its timeout and was killed")]
     RunTimedOut { worktree: PathBuf },

@@ -211,7 +211,7 @@ impl PipelineExecutor {
         tokio::select! {
             () = token.cancelled() => {
                 // the select drop group-kills; the caller sees Cancelled
-                Err(ScipError::QueueClosed("the job was cancelled".into()))
+                Err(ScipError::JobCancelled)
             }
             outcome = self.process.run(run_spec) => outcome,
         }
@@ -386,7 +386,10 @@ impl PipelineExecutor {
 
 fn throw_if_cancelled(token: &CancellationToken) -> Result<(), ScipError> {
     if token.is_cancelled() {
-        return Err(ScipError::QueueClosed("the job was cancelled".into()));
+        // JobCancelled, never QueueClosed: routine eviction/refresh
+        // cancellation must not read as a shutdown (OCR round-3 finding
+        // on pipeline.rs:387).
+        return Err(ScipError::JobCancelled);
     }
     Ok(())
 }
