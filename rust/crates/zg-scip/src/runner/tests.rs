@@ -303,6 +303,9 @@ fn runner_rejects_non_hex_head() {
             "zzzz",
             // full length, non-hex character
             "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+            // uppercase spelling passes hexdigit but never matches the
+            // lowercase git output — rejected (OCR round-6 finding)
+            "0123456789ABCDEF0123456789ABCDEF01234567",
         ];
         for bad in bad_heads {
             match runner.lookup(repo.path(), bad).await {
