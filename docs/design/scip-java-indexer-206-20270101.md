@@ -1,0 +1,355 @@
+# SCIP Java indexer: runner + ingestion (issue #206, tickets 3.3.1 / 3.3.2)
+
+Status: ratified on the implementation approval for #206 (owner, composite
+confidence 0.913). Scope: exactly two components — the scip-java index runner
+(3.3.1) and SCIP proto → SQLite ingestion (3.3.2). The 5-tool read adapter
+(3.3.3), freshness hooks (3.3.4), parity gates (3.3.5) and SLO validation
+(3.3.6) are out of scope; `zg-scip` ends at serving a verified SQLite
+artifact keyed by `(worktree, HEAD sha, language)` and returning typed
+errors (`WorkspaceFlushing`, `ToolchainBypassed`) — the read path consumes
+both in 3.3.3.
+
+Evidence base: the five helios08 spikes (`~/spikes/scip-206*`), the de-risk
+axis artifacts (real failure examples), and the owner's adopted-policy comment
+(github.com/jordigilh/engram/issues/206#issuecomment-8285831436). Amendments
+from the pre-implementation adversarial review are folded in and marked (R#).
+
+## Requirements
+
+R1 — Pinned indexer. Run scip-java v0.14.2 only. The pinned artifact is the
+`scip-java-v0.14.2` release asset (84,813,734 bytes, GitHub digest
+`sha256:6620a8f2af822ccfa23fbf8a852560edd05c3834dc8cf779ca507abce71586dc`).
+Install verifies the sha256 before first use; a binary that fails verification
+is never executed. `--version` output must report the pinned version (cell).
+
+R2 — Per-workspace run shape. `scip-java index --output <served>.tmp.scip
+--targetroot <dir outside the reactor>`, with `JAVA_TOOL_OPTIONS=-Xmx1024m`.
+The output path is unlinked at job start (`rm -f` semantics: a stale file from
+a previous run can never satisfy the index-exists predicate). The targetroot
+is a per-job unique directory under the cache root
+(`<cache>/zvec-grep/scip-targetroots/<worktree-slug>/<job-uuid>`) so two
+concurrent worktrees never mix shards, and it is removed when the job ends
+on EVERY exit path — success, failure, timeout, cancellation, panic — via
+an armed guard disarmed at publish (R#F11, finding M2); a hard crash that
+skips the guard is healed by a sweep at each job start that reaps this
+worktree's targetroot entries older than the run timeout (R#N4).
+
+R3 — Failure predicate. A run fails when: exit status != 0, OR the output
+`.scip` is missing, OR any error marker appears in stdout OR stderr, matched
+as a case-sensitive substring over the full streams. Markers, each receipted
+from a real spike failure and each verified absent from every healthy spike
+run log (6 logs checked, zero hits): `No SCIP shards found` (axis 4a: stderr
+only, exit may be 0), `BUILD FAILURE` and `[ERROR]` (fleet quarkus compile
+failure: stdout), `error: cannot find symbol` (javac fork output).
+
+R4 — Doc-set check (gate). Expected documents are computed AFTER the
+scip-java run (generated sources exist only post-Maven; R#F6), by one
+recursive walk of the worktree root using the `ignore` crate's `WalkBuilder`
+with ALL gitignore-family handling disabled (`git_ignore(false)`,
+`ignore(false)`, `parents(false)`, `git_global(false)`, `git_exclude(false)`;
+hidden entries stay skipped, which excludes `.git`) — Maven `target/` is
+gitignored everywhere AND excluded via machine-global config and
+`.git/info/exclude` just as often, so any of those doors would silently
+kill the generated-sources arm of this check (R#N1; post-implementation
+finding M1). Symlinks are not followed,
+matching the schema's regular-file constraint. Every `*.java` file whose
+path contains a `src` component is expected, minus files under a
+`src/test/resources` component sequence; plus every `*.java` under a
+`target/generated-sources` component sequence. Component predicates (not
+literal prefixes) make nested modules (`module-a/src/…`,
+`module-a/target/generated-sources/…`) work from the reactor root. Stated
+assumption: a non-compiled directory literally named `src` that is not
+gitignored (vendored examples) over-reports; accepted because the policy
+walk is deliberately gitignore-blind (R#N6). Receipt: scip-java indexes
+`src/test/java` (130 documents in the 352-doc spike index), so only
+`src/test/resources` is excluded. Any expected document missing from
+the index fails the run (the axis-2 MapStruct false-positive and the
+build-spike silent-skip both require exactly this amended set). Indexed
+documents outside the expected set are recorded in the job result as a
+warning, not a failure (the expected set is policy-fixed; scip-java may
+legitimately index more, e.g. `target/generated-test-sources`) (R#F13).
+
+R5 — Compiler-identity check (gate). Distinct JDK majors are extracted from
+index symbols whose package name is `jdk` (e.g.
+`scip-java maven jdk 25 java/util/Set#`). If the caller supplies an expected
+toolchain major and the index's JDK set does not contain it, the run is
+flagged `ToolchainBypassed` and the artifact is never served (axis 3: Maven
+toolchains are silently bypassed by the scip-java javac shim — the build log
+still shows `BUILD SUCCESS`). An empty observed set with an expected value
+supplied fails the run fail-closed (identity unverifiable → not served)
+(R#F7). No expected value supplied = the observed set is recorded in the
+job's log line and the check passes (finding m5).
+
+R6 — Atomic swap. Work happens on `<served>.tmp.scip` and `<served>.tmp.sqlite`;
+the SQLite result is renamed into its HEAD-suffixed served path only after
+R3–R5 pass, and the rename superseded-cleans other heads' artifacts so one
+immutable file exists per `(worktree, HEAD, language)` key — a served claim
+can never have data swapped under it; the failure mode degrades to a loud
+missing-file error, never wrong data (finding M4).
+Cancellation, timeout, panic and abort kill the scip-java process group (the
+shim spawns a forked `javac` and an `mvn` child that a direct-child kill
+would orphan) via the `command-group` crate's `AsyncGroupChild::kill` —
+safe Rust under the workspace's `unsafe_code = "forbid"`, and on Windows it
+uses Job Objects, so both platforms get group semantics (R#F1). Stale tmp
+files are unlinked at job start. Cancellation after the gates may still
+publish: the artifact is fully verified and immutable per key, so serving
+it is always safe. The served SQLite is a read-only artifact from the
+reader's perspective — `journal_mode=OFF` is a per-connection build-time
+setting, not a property persisted in the file (finding m6: only WAL
+persists); the read path must open it read-only (`SQLITE_OPEN_READ_ONLY`,
+finding n11).
+
+R7 — Keying. The served index is keyed by `(worktree, HEAD sha, language)`.
+The key is durable: the served SQLite's `meta` table records the canonical
+worktree path, the HEAD sha captured when the job starts executing (not at
+submit), the language, and the creation time (R#F8). A lookup whose HEAD
+does not match the served artifact's returns a typed `WorkspaceFlushing`
+error while regeneration runs. Runner queue state is memory-only; a restart
+re-reads keys from the served artifacts, so a matching HEAD serves without
+reindexing, and the memory-only idle clock resets on restart (eviction is
+delayed, never violated) (R#N3).
+
+R8 — Adopted admission policy. Max-concurrent scip-java builds = 2,
+memory-gated: host available memory < 8 GiB → 1 slot, < 4 GiB → 0 slots
+(jobs defer, never drop). The gate is re-evaluated at every dispatch attempt
+and on a periodic tick (default 30 s) while deferred jobs wait, so a
+deferred job resumes when memory recovers without any external trigger
+(R#F3). Debounce 15 s quiet window, 60 s max wait from the first queued
+event. Latest-wins: at most one pending job per worktree (a newer request
+replaces the pending one). Each run has a timeout (default 15 min,
+configurable); timeout kills the process group and fails the job — a late
+completion after the kill can only surface as exit != 0 (R#F2). Served
+artifacts, runner state AND the cached scip-targetroot directories for a
+worktree idle ≥ 24 h are evicted (the job-start sweep is the crash-heal
+backstop; eviction is the steady-state one); "idle" is runner-side activity
+(last lookup or regeneration), since the read path arrives only in 3.3.3
+(R#F18). Shutdown (`close`): pending jobs are
+cancelled, running jobs are group-killed, the queue rejects new submissions
+(closed-queue rejection), and the close waits for slots to drain. A panic or
+abort mid-job finalizes the job and group-kills via a drop guard (the daemon
+scheduler's `FinishOnDrop` invariant) (R#F4). All durations, the clock and
+the memory probe are injectable (`SchedulerConfig`-style config + trait
+seams), so the debounce/eviction/timeout cells run in seconds, not CI hours
+(R#F9).
+
+R9 — Ingestion. SCIP proto (the scip-code schema as emitted by v0.14.2,
+including BOTH typed-range oneofs — `typed_range` (`single_line_range` /
+`multi_line_range`) and `typed_enclosing_range`
+(`single_line_enclosing_range` / `multi_line_enclosing_range`) — and the
+`scip-java maven <package-name> <version> <symbol>` scheme with `jdk <major>`
+and `.` placeholder packages) converts to SQLite with no JVM in the process.
+Occurrences normalize both typed forms to
+`(start_line, start_character, end_line, end_character)` — a
+`multi_line_range` whose range happens to fit one line is accepted and
+normalized, per the schema's consumer-MUST (R#F14). The deprecated packed
+`repeated int32 range`/`enclosing_range` fields decode in both packed and
+unpacked wire forms (prost accepts both; fixtures cover both). All rows —
+documents, symbols, relationships, occurrences, definitions, aliases, meta —
+land in ONE transaction (finding m8). Occurrences without a usable range are
+counted and warned, never dropped silently (finding n16). Tables and
+their key layout (R#N2):
+
+- `symbols` (rowid; `UNIQUE(symbol)`) — the uniqueness constraint serves
+  exact interning lookups; pattern/substring `find_symbol` queries scan the
+  (small) table. The scip-java descriptor tail (`normalized`) is NOT
+  stored: it is a pure suffix of `symbol`, and the P1 size ceiling forced
+  the subtraction — 3.3.3 derives it by parsing (R#N2, applied at P1).
+- `documents` (rowid; `UNIQUE(relative_path)`).
+- `definitions` — `WITHOUT ROWID`, PK
+  `(document_id, start_line, start_character, symbol_id, roles)`:
+  `get_symbols_overview` reads per-document, position-ordered; `roles` is in
+  the PK because the axis-1 index emits duplicate (symbol, document, range)
+  definition rows with differing roles (R#D-new-1).
+- `occurrences` — ordinary rowid table (the axis-1 index emits duplicate
+  (symbol, document, range) occurrence pairs with differing roles; a
+  clustered PK would silently drop them — R#D-new-1) with ONE index
+  `(symbol_id, document_id, start_line, start_character)`:
+  `find_referencing_symbols` (the highest-traffic read tool) is symbol-led
+  and index-served. P1 blew the 20 MB ceiling with the second
+  (document-led) index present (24.65 MB), so the R9-recorded fallback was
+  applied: the doc-side position-containment queries (`find_declaration`)
+  scan the ≤ 20 MB table — projected within the latency envelope 3.3.6
+  will measure (projected, not measured here — P1 measures conversion time
+  + size only) (R#D-new-2).
+- `relationships` — `WITHOUT ROWID`, PK `(symbol_id, related_symbol_id)`,
+  carrying all of `is_reference`, `is_implementation`, `is_type_definition`,
+  `is_definition` (find-references semantics need `is_reference`; storing
+  all four now avoids a format change in 3.3.3) (R#F10).
+- external symbol metadata — `is_external` flag on `symbols` (R#D5).
+- `meta` — the durable `(worktree, HEAD sha, language)` key (R#F8).
+- `constructor_alias` (PK `method_symbol_id`) + `union_occurrences` VIEW —
+  the constructor-union rule (class symbol ↔ its `` #`<init>`(). `` method
+  symbol, including disambiguated `` (+1) `` constructors), replicating
+  jdtls reference semantics.
+
+The whole-index decode and the SQLite writes run inside `spawn_blocking` —
+they are CPU/IO-blocking work and must stay off Tokio's async workers
+(R#F5).
+
+R10 — Performance. A 352-file / 29 MB `.scip` index (the issue's "34 MB" is
+the textproto rendering; the binary artifact is 28,992,030 bytes) converts
+in ~2 s and the resulting SQLite is ≤ 20 MB. P1 receipt (debug build,
+M1-class host): decode 184 ms, convert 1.27 s, 352 documents, 228,862
+occurrences, 12,924 symbols, 1,647 relationships, 780 constructor aliases;
+SQLite 19,345,408 bytes (18.4 MiB) with the R9 layout after the recorded
+fallback was applied.
+
+## Design
+
+One new sibling crate: `rust/crates/zg-scip` (pure library; the daemon wiring
+is 3.3.3/3.3.4). Modules:
+
+- `proto.rs` — hand-written `prost` message definitions for the SCIP schema
+  fields we consume (unknown fields are skipped by prost, so adding fields
+  upstream is safe). No `protoc` at build time: `prost`'s derive macros on
+  explicit field numbers keep CI free of a protoc dependency (a past miss
+  class in this repo: CI lanes that cannot build on their target).
+- `symbol.rs` — the scip-java v0.14.2 symbol scheme: parse the
+  `scheme manager package-name version descriptor+` head (space-separated,
+  `local ` prefix for locals). The head split assumes scip-java v0.14.2
+  emits no escaped spaces in the head (Maven coordinates, `jdk`, `.` and
+  versions cannot contain spaces in its output); the descriptor tail is kept
+  verbatim as the normalized string, and that tail is where backtick-escaped
+  identifiers, `<init>` and `(+1)` disambiguators live and where the
+  constructor-union suffix rule operates (R#F15). Also: JDK-major
+  extraction, and the union suffix rule (`` …#`<init>`(). `` → `…#`).
+- `ingest.rs` — decode the whole `Index` with prost and write SQLite
+  (`rusqlite`, bundled feature — already a workspace dependency in
+  `zg-graph-projection`, so the CI build-time cost is already paid): the
+  tables and key layout of R9, split into named ingest passes
+  (documents → symbol information → relationships →
+  occurrences/definitions/aliases) with one interner over explicit rowids.
+  `PRAGMA journal_mode=OFF, synchronous=OFF` during build; all inserts in
+  one transaction.
+- `error.rs` — typed errors incl. `WorkspaceFlushing`, `ToolchainBypassed`.
+- `runner.rs` — the lookup/eviction facade (`ScipJavaRunner`,
+  `ScipRunnerConfig`, `ServedIndex`), keyed by `(worktree, HEAD sha,
+  language)`.
+- `runner/` — `install.rs` (pin + verify), `process.rs` (the command seam:
+  `command-group` spawn, concurrent pipe reads, group kill via an explicit
+  drop guard — the crate's builder `kill_on_drop` is honored on Windows job
+  objects only, so unix group-kill is the guard's job), `checks.rs`
+  (R3/R4/R5), `queue.rs` (R8), `pipeline.rs` (the per-job pipeline R2/R6,
+  split into named steps: pinned install → workspace preparation → indexer
+  run → checks+convert → publish).
+
+Design decisions with rationale:
+
+D1 — Sibling crate, not a `zg-daemon` module. The daemon's
+`IndexJobScheduler` is `pub(crate)` and hard-wired to `IndexOptions` /
+`EngineError` (embedding-index jobs with a large options-merge surface).
+Genericizing it would rewrite the daemon's most concurrency-sensitive file in
+a PR whose subject is two new components. `zg-scip` implements the same
+proven invariants — per-root serialization, latest-wins pending slot
+(replace, not the daemon's options-merge), bounded concurrency, debounce
+quiet-window + hard cap (implemented, as in the daemon, in the submit loop
+that feeds the queue), plus shutdown/drain, closed-queue rejection and
+panic/drop repair (`FinishOnDrop` analogue) — against a `ScipJobExecutor`
+seam. That seam carries one production implementation and real test doubles
+(the daemon's `IndexExecutor` is the precedent for exactly this shape; the
+doubles are genuine second implementations, satisfying ARCHITECTURE.md's
+two-real-implementations rule). Residual: 3.3.4 (freshness hooks) decides
+whether the two schedulers unify.
+
+D2 — Whole-index prost decode, not streaming. The schema recommends
+field-at-a-time consumption for huge indexes; the target corpus is 29 MB
+(352 files) and the decode is a one-shot conversion step inside
+`spawn_blocking`, not the resident query path (the <500 MB budget applies
+to the resident layer). Memory note: a whole-index decode peaks a few
+hundred MB transiently on the 29 MB corpus, and with max-concurrent=2 two
+decodes plus two 1 GiB JVM heaps can coexist — the memory gate (R8) admits
+them only with ≥ 8 GiB free.
+
+D3 — Process-group lifecycle via `command-group` (`with-tokio` feature):
+`tokio::process::Command::group_spawn()` → `AsyncGroupChild`; `kill()`
+signals the whole group on unix and the Job Object on Windows. No `unsafe`
+anywhere (workspace `unsafe_code = "forbid"`), no `libc` dependency, and
+the Windows gap the draft carried is retired. Note: command-group is in
+successor-maintenance mode (`process-wrap` is its declared successor);
+pinned 2.1.0 is fine for this slice, recorded so the successor swap is a
+deliberate later decision, not a surprise (R#N5).
+
+D4 — `position_encoding` is stored per document as present in the index
+(scip-java emits unspecified, contrary to the schema's own guidance). The
+de facto encoding is JVM UTF-16 code units; positions were validated
+byte-identical only on the ASCII parity corpus. Interpreting positions for
+non-ASCII sources is the adapter's (3.3.3) concern; recorded as residual
+(R#F20).
+
+D5 — External symbols live in the interned `symbols` table with an
+`is_external` flag (the brief's "external symbol metadata" table; one
+interning point keeps the schema minimal).
+
+D6 — The perf probe (R10) runs as an `#[ignore]`d test reading the index
+path from `ZG_SCIP_TEST_INDEX` — the 29 MB spike artifact is not committed.
+A synthetic-corpus size cell (committed fixture) guards the interning
+regression in CI.
+
+## Acceptance cells
+
+Discriminating tests; each names the line-level defect it catches.
+
+| Cell | Defect it catches |
+| --- | --- |
+| `proto_decodes_typed_and_deprecated_ranges` | typed-range oneof ignored, or deprecated `range` preferred when both set; packed and unpacked wire forms of the deprecated field |
+| `proto_both_enclosing_range_oneofs` | `typed_enclosing_range` (10/11) confused with `typed_range` (8/9) |
+| `proto_multi_line_range_fits_one_line` | schema's consumer-MUST violated by rejecting single-line multi_line encodings |
+| `proto_unknown_fields_are_skipped` | forward-compat broken by strict decoding |
+| `symbol_scheme_parses_scip_java_maven_head` | `scip-java maven maven/<group>/<artifact> <ver> <sym>` head misparsed (slashes/`.` placeholders) |
+| `symbol_jdk_major_extracted` | `jdk 25` package missed → R5 check blind |
+| `symbol_constructor_union_suffix` | `` #`<init>`(+1). `` not mapped to its class symbol |
+| `ingest_counts_and_positions_exact` | occurrences/definitions dropped or positions rounded |
+| `ingest_relationships_carry_all_flags` | `is_reference` dropped → find-references broken in 3.3.3 |
+| `ingest_external_symbols_flagged` | external symbols dropped (no hover metadata later) |
+| `ingest_union_view_both_directions` | constructor-union only one direction |
+| `ingest_size_under_ceiling` (synthetic corpus, CI) | interning regression → DB over R10 ceiling |
+| `ingest_meta_records_key` | served key not durable → post-restart lookups always flushing |
+| `check_failure_predicate_stderr_only_marker` | exit 0 + `No SCIP shards found` on stderr served as healthy |
+| `check_failure_predicate_stdout_markers` | `[ERROR]`/`BUILD FAILURE` on stdout with a stale index file present |
+| `check_failure_predicate_missing_index` | stale `.scip` from a previous run satisfies existence |
+| `check_docset_generated_sources_and_test_resources` | MapStruct false-positive (axis 2) or `src/test/resources` over-report; fixture's `.gitignore` ignores `target/`, so a gitignore-respecting walk passes for the wrong reason |
+| `check_docset_ignores_machine_global_excludes` | `.git/info/exclude` (and core.excludesFile) kills the generated-sources arm (finding M1) |
+| `runner_publish_supersedes_other_heads` | a served (worktree, HEAD, language) claim has data swapped under it (finding M4); fixtures cover both SHA-1 (40-hex) and SHA-256 (64-hex) heads (finding B) |
+| `check_docset_extra_indexed_docs_warn_not_fail` | `target/generated-test-sources` docs fail a healthy run |
+| `check_compiler_identity_toolchain_bypassed` | axis-3 shape: JDK 25 indexed, JDK 17 required, served anyway |
+| `check_compiler_identity_empty_set_fails_closed` | identity unverifiable yet served |
+| `check_compiler_identity_no_expected_passes` | check fails healthy runs when the caller gave no toolchain |
+| `install_pin_verification` | unverified binary executed |
+| `runner_version_reports_pinned` | wrong version executed despite correct hash (exact token match — finding m9) |
+| `runner_latest_wins_single_pending` | two pending jobs per worktree stack up |
+| `runner_memory_gate_slots` | OOM host still granted 2 slots; deferred job resumes when memory recovers |
+| `runner_debounce_and_max_wait` | debounce never fires or never caps |
+| `runner_eviction_24h` | idle artifacts retained forever |
+| `runner_run_timeout_kills_group` | hung Maven run holds a slot forever; grandchildren orphaned |
+| `runner_atomic_swap_and_stale_tmp` | partial DB visible; stale tmp reused |
+| `runner_head_mismatch_flushing_then_serves` | HEAD mismatch served stale symbols silently |
+| `runner_restart_serves_without_reindex` | restart reindexes a matching HEAD instead of serving the durable key |
+| `runner_targetroot_isolation_and_sweep` | two worktrees share a targetroot; a crashed job's targetroot never reaped |
+| `runner_shutdown_cancels_and_drains` | shutdown strands pending/running jobs or accepts new submits |
+| `runner_panic_finalizes_job` | panic mid-job wedges a slot forever |
+| `runner_process_group_kill` | cancel leaves forked javac/mvn orphaned |
+
+## Probes
+
+- P1 — Real-index perf probe (D6) against the spike's 29 MB
+  `java-analysis-adapter/index.scip`: conversion time and SQLite size.
+- P2 — The fabricated failure fixtures are derived from the axis/silent-skip
+  spike artifacts (stderr text quoted from `run-axis4a-forkconflict-app.err`,
+  the silent-skip shape from `scip-206-build/silent-*`).
+
+## Gates
+
+`cargo fmt --all --check`; per-package `cargo check --locked --all-targets`
+(the CI package loop gains `zg-scip`);
+`cargo clippy --locked --workspace --all-targets -- -D warnings`;
+`cargo test --locked --workspace --all-targets`.
+
+## Residuals
+
+- Anonymous classes missing from `is_implementation` (parity gap, ticket 3.3
+  known gap; unchanged by this slice).
+- Flat multi-module layouts / orphan poms need per-pom orchestration
+  (ticket 3.3 known gap); the doc-set check reports them as failures rather
+  than serving a partial index. Nested-module walks are covered (R4).
+- Non-ASCII position encoding (D4).
+- Scheduler unification decision (D1) deferred to 3.3.4.
