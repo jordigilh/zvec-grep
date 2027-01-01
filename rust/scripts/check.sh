@@ -8,8 +8,14 @@ cd "${workspace_dir}"
 cargo fmt --all --check
 # Derived from workspace members, mirroring the CI lane's derivation so
 # the local mirror cannot drift (owner directive: "Fix in this PR").
-for package in $(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; [print(m["name"]) for m in json.load(sys.stdin)["packages"]]'); do
-  cargo check --package "${package}" --all-targets
+# python3 is a repo prerequisite (scripts/*.py already require it).
+# Assign-then-assert, never a bare for-in-$(): a command substitution in
+# a for-list swallows pipeline failures even under set -e (ensemble
+# round-1 HIGH).
+packages=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; [print(m["name"]) for m in json.load(sys.stdin)["packages"]]')
+test -n "$packages"
+for package in $packages; do
+  cargo check --locked --package "${package}" --all-targets
 done
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

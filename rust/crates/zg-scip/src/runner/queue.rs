@@ -374,6 +374,10 @@ async fn dispatch_loop(inner: Arc<QueueInner>) {
             };
             let entry = state.waiters.remove(index).expect("index just found");
             if entry.finished.load(Ordering::Acquire) || entry.job.cancellation.is_cancelled() {
+                // Drop the pending-map entry too: a granted-but-dead
+                // waiter must not leave its Arc in pending_by_root
+                // (ensemble round-1 finding on queue.rs:375).
+                drop_pending(&mut state, &entry);
                 continue;
             }
             drop_pending(&mut state, &entry);
