@@ -158,6 +158,22 @@ pub fn convert(
             ),
         )));
     }
+    let result = convert_into_new_file(index, sqlite_path, options);
+    if result.is_err() {
+        // A partially built artifact must not linger: the caller's tmp is
+        // job-unique, but a failed conversion still removes its own
+        // partial output on every error path (OCR round-5 finding on
+        // ingest.rs:161).
+        let _ = std::fs::remove_file(sqlite_path);
+    }
+    result
+}
+
+fn convert_into_new_file(
+    index: &Index,
+    sqlite_path: &Path,
+    options: &ConvertOptions,
+) -> Result<ConvertStats, ScipError> {
     let mut connection = Connection::open(sqlite_path).map_err(ScipError::from)?;
     connection
         .execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")
@@ -1184,6 +1200,53 @@ mod tests {
         assert!(
             sqlite_size <= 20 * 1024 * 1024,
             "sqlite is {sqlite_size} bytes (ceiling 20 MB)"
+        );
+        // Executed proto receipts (OCR round-5 refutation): the decoded
+        // metadata must carry the real indexer's identity and project
+        // root, and the deprecated enclosing_range field (tag 7) must
+        // produce non-NULL enc_* columns — a wrong tag would silently
+        // decode all of these to defaults.
+        let connection = rusqlite::Connection::open(&sqlite_path).expect("open probe artifact");
+        let project_root: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?",
+                [META_KEY_PROJECT_ROOT],
+                |row| row.get(0),
+            )
+            .expect("project_root decoded");
+        assert!(
+            project_root.contains("spikes"),
+            "decoded project_root must be the spike repo: {project_root:?}"
+        );
+        let tool_name: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?",
+                [META_KEY_TOOL_NAME],
+                |row| row.get(0),
+            )
+            .expect("tool name decoded");
+        assert_eq!(tool_name, "scip-java");
+        let enc_rows: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM occurrences WHERE enc_start_line IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .expect("enclosing range count");
+        assert!(
+            enc_rows > 0,
+            "the deprecated enclosing_range field (tag 7) must decode on the real index"
+        );
+        let enclosing_symbols: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM symbols WHERE enclosing_symbol IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .expect("enclosing symbol count");
+        assert!(
+            enclosing_symbols > 0,
+            "SymbolInformation.enclosing_symbol (tag 8) must decode on the real index"
         );
     }
 }

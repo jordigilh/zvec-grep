@@ -82,7 +82,7 @@ impl PipelineExecutor {
         let token = &job.cancellation;
 
         // R7: HEAD is captured when the job starts executing.
-        let head_sha = self.head_sha(&root).await?;
+        let head_sha = self.head_sha(&root, token).await?;
         throw_if_cancelled(token)?;
         let binary_path = self.ensure_pinned_binary(token).await?;
         let paths = self.prepare_workspace(&root, &head_sha).await?;
@@ -118,8 +118,18 @@ impl PipelineExecutor {
         })??;
         throw_if_cancelled(token)?;
 
-        let version_spec = ProcessSpec::new(binary_path.to_string_lossy()).arg("--version");
-        let version_outcome = self.process.run(version_spec).await?;
+        let version_spec = ProcessSpec::new(binary_path.to_string_lossy())
+            .arg("--version")
+            // A --version call completes in milliseconds; a wedged JVM must
+            // not hold a slot for the 15-minute default (OCR round-5).
+            .timeout(Duration::from_secs(30));
+        let version_outcome = tokio::select! {
+            () = token.cancelled() => {
+                // the select drop group-kills; the job ends cancelled
+                return Err(ScipError::JobCancelled);
+            }
+            outcome = self.process.run(version_spec) => outcome?,
+        };
         // Exact token match: "0.14.20" or "0.14.2-rc1" must not pass a
         // substring check against "0.14.2" (finding m9).
         if !version_outcome
@@ -369,13 +379,22 @@ impl PipelineExecutor {
         Ok(())
     }
 
-    async fn head_sha(&self, root: &Path) -> Result<String, ScipError> {
+    async fn head_sha(&self, root: &Path, token: &CancellationToken) -> Result<String, ScipError> {
         let spec = ProcessSpec::new("git")
             .arg("rev-parse")
             .arg("HEAD")
             .cwd(root)
             .timeout(Duration::from_secs(10));
-        let outcome = self.process.run(spec).await?;
+        // Cancellation is observed here, not only at the next checkpoint:
+        // a cancelled job must not block the slot drain on a wedged git
+        // (the same class as the indexer run — OCR round-5, closing the
+        // round-3 sibling-sweep miss).
+        let outcome = tokio::select! {
+            () = token.cancelled() => {
+                return Err(ScipError::JobCancelled);
+            }
+            outcome = self.process.run(spec) => outcome?,
+        };
         if !outcome.exited_zero() {
             return Err(ScipError::RunFailed {
                 worktree: root.to_owned(),
