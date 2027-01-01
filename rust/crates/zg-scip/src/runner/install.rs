@@ -206,7 +206,7 @@ fn acquire_install_lock(
 ) -> Result<(std::fs::File, PathBuf), ScipError> {
     let lock_path = cache_dir.join(format!("{file_stem}.lock"));
     let stale_after = std::time::Duration::from_mins(15);
-    let started = std::time::Instant::now();
+    let mut started = std::time::Instant::now();
     loop {
         match std::fs::OpenOptions::new()
             .write(true)
@@ -225,6 +225,13 @@ fn acquire_install_lock(
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 if started.elapsed() > stale_after {
                     let _ = std::fs::remove_file(&lock_path);
+                    // ONE-SHOT: re-arm the full window so a successor that
+                    // grabs the lock after this steal is respected for
+                    // another complete stale period — without the reset,
+                    // every later iteration would delete each fresh lock
+                    // every 100 ms and mutual exclusion would collapse
+                    // (OCR round-7 finding on install.rs:225).
+                    started = std::time::Instant::now();
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
