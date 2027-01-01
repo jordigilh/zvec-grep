@@ -326,8 +326,8 @@ mod tests {
     fn check_failure_predicate_missing_index() {
         let dir = TempDir::new().expect("tempdir");
         let missing = dir.path().join("index.tmp.scip");
-        // exit 0, no markers — but the pre-run unlink removed the stale
-        // file and scip-java produced nothing
+        // exit 0, no markers — and this job's unique tmp path never
+        // existed, so a stale sibling cannot satisfy the predicate
         let failed = evaluate_failure_predicate(
             Path::new("/wt"),
             &outcome(Some(0), "[INFO] BUILD SUCCESS", HEALTHY_STDERR),

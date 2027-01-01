@@ -398,3 +398,9 @@ Discriminating tests; each names the line-level defect it catches.
 - `ensure_installed` has no overall deadline; the `Downloader` seam carries
   no timeout parameter. The production downloader (3.3.3/3.3.4 wiring)
   must enforce its own deadline.
+- Eviction removes the worktree's whole `.zvec-grep/scip` directory —
+  per-worktree by design (R8). A future multi-language deployment running
+  one runner per language against the same worktree would have each
+  runner's eviction delete the others' artifacts for an idle worktree;
+  harmless for a single-language slice, revisit when a second language
+  adapter lands.

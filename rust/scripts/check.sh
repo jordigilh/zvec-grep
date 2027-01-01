@@ -17,7 +17,7 @@ test -n "$packages"
 for package in $packages; do
   cargo check --locked --package "${package}" --all-targets
 done
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo metadata --no-deps --format-version 1 >/dev/null
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo metadata --locked --no-deps --format-version 1 >/dev/null
 node --test scripts/npm-local.test.mjs npm/meta/install.test.cjs
