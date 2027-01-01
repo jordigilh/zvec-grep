@@ -45,6 +45,12 @@ pub enum ScipError {
     #[error("scip index decode failed: {0}")]
     Decode(String),
 
+    /// A blocking worker panicked or the runtime shut down mid-task.
+    /// Distinct from [`ScipError::Decode`]: nothing is wrong with the
+    /// index payload (OCR round-1 finding on runner.rs:145).
+    #[error("scip background task failed: {0}")]
+    WorkerFailed(String),
+
     /// Writing the SQLite artifact failed.
     #[error("scip sqlite write failed: {0}")]
     Sqlite(String),
@@ -70,7 +76,8 @@ impl ScipError {
             | Self::ToolchainBypassed { .. }
             | Self::InstallFailed { .. }
             | Self::Decode(_)
-            | Self::Sqlite(_) => false,
+            | Self::Sqlite(_)
+            | Self::WorkerFailed(_) => false,
         }
     }
 }

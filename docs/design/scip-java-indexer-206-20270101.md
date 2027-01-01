@@ -20,7 +20,10 @@ R1 — Pinned indexer. Run scip-java v0.14.2 only. The pinned artifact is the
 `scip-java-v0.14.2` release asset (84,813,734 bytes, GitHub digest
 `sha256:6620a8f2af822ccfa23fbf8a852560edd05c3834dc8cf779ca507abce71586dc`).
 Install verifies the sha256 before first use; a binary that fails verification
-is never executed. `--version` output must report the pinned version (cell).
+is never executed, and a corrupt cached copy self-heals through the verified
+re-download instead of wedging future jobs (OCR round-1 finding on
+install.rs:134). `--version` output must report the pinned version as an
+exact whitespace token (cell).
 
 R2 — Per-workspace run shape. `scip-java index --output <served>.tmp.scip
 --targetroot <dir outside the reactor>`, with `JAVA_TOOL_OPTIONS=-Xmx1024m`.
@@ -123,7 +126,9 @@ artifacts, runner state AND the cached scip-targetroot directories for a
 worktree idle ≥ 24 h are evicted (the job-start sweep is the crash-heal
 backstop; eviction is the steady-state one); "idle" is runner-side activity
 (last lookup or regeneration), since the read path arrives only in 3.3.3
-(R#F18). Shutdown (`close`): pending jobs are
+(R#F18), and idleness is re-validated under the activity lock immediately
+before the cancel/delete so a concurrently re-activated root is skipped
+(OCR round-1 finding on runner.rs:192). Shutdown (`close`): pending jobs are
 cancelled, running jobs are group-killed, the queue rejects new submissions
 (closed-queue rejection), and the close waits for slots to drain. A panic or
 abort mid-job finalizes the job and group-kills via a drop guard (the daemon
@@ -153,13 +158,19 @@ their key layout (R#N2):
   exact interning lookups; pattern/substring `find_symbol` queries scan the
   (small) table. The scip-java descriptor tail (`normalized`) is NOT
   stored: it is a pure suffix of `symbol`, and the P1 size ceiling forced
-  the subtraction — 3.3.3 derives it by parsing (R#N2, applied at P1).
+  the subtraction — 3.3.3 derives it by parsing (R#N2, applied at P1). A
+  symbol appearing in both a document's `symbols` and `external_symbols`
+  keeps its first-seen metadata and gains the external flag — the lists are
+  not guaranteed disjoint (OCR round-1 finding on ingest.rs:310).
 - `documents` (rowid; `UNIQUE(relative_path)`).
 - `definitions` — `WITHOUT ROWID`, PK
   `(document_id, start_line, start_character, symbol_id, roles)`:
   `get_symbols_overview` reads per-document, position-ordered; `roles` is in
   the PK because the axis-1 index emits duplicate (symbol, document, range)
-  definition rows with differing roles (R#D-new-1).
+  definition rows with differing roles (R#D-new-1). Exact duplicates
+  (identical in every key column) are deduped and warned rather than
+  failing the conversion — the sibling occurrences table tolerates them by
+  design (OCR round-1 finding on ingest.rs:506).
 - `occurrences` — ordinary rowid table (the axis-1 index emits duplicate
   (symbol, document, range) occurrence pairs with differing roles; a
   clustered PK would silently drop them — R#D-new-1) with ONE index
@@ -174,7 +185,9 @@ their key layout (R#N2):
 - `relationships` — `WITHOUT ROWID`, PK `(symbol_id, related_symbol_id)`,
   carrying all of `is_reference`, `is_implementation`, `is_type_definition`,
   `is_definition` (find-references semantics need `is_reference`; storing
-  all four now avoids a format change in 3.3.3) (R#F10).
+  all four now avoids a format change in 3.3.3) (R#F10). The same
+  (subject, related) pair emitted from several documents with differing
+  flags OR-merges — never first-wins (OCR round-1 finding on ingest.rs:412).
 - external symbol metadata — `is_external` flag on `symbols` (R#D5).
 - `meta` — the durable `(worktree, HEAD sha, language)` key (R#F8).
 - `constructor_alias` (PK `method_symbol_id`) + `union_occurrences` VIEW —
@@ -192,7 +205,9 @@ in ~2 s and the resulting SQLite is ≤ 20 MB. P1 receipt (debug build,
 M1-class host): decode 184 ms, convert 1.27 s, 352 documents, 228,862
 occurrences, 12,924 symbols, 1,647 relationships, 780 constructor aliases;
 SQLite 19,345,408 bytes (18.4 MiB) with the R9 layout after the recorded
-fallback was applied.
+fallback was applied; refreshed after the OCR round-1 WITHOUT ROWID fix at
+18,677,760 bytes (17.8 MiB) — a busy-host run measured decode 503 ms /
+convert 4.62 s, within the probe's 5 s bound.
 
 ## Design
 
@@ -302,6 +317,10 @@ Discriminating tests; each names the line-level defect it catches.
 | `ingest_relationships_carry_all_flags` | `is_reference` dropped → find-references broken in 3.3.3 |
 | `ingest_external_symbols_flagged` | external symbols dropped (no hover metadata later) |
 | `ingest_union_view_both_directions` | constructor-union only one direction |
+| `ingest_overlapping_external_symbol_gains_the_flag` | external flag dropped on a document/external overlap (OCR r1) |
+| `ingest_relationship_flags_or_merge_across_documents` | first-wins drops differing relationship flags (OCR r1) |
+| `ingest_duplicate_identical_definitions_do_not_fail_convert` | duplicate definitions crash the conversion (OCR r1) |
+| `ensure_installed_heals_a_corrupt_cache` | corrupt cache wedges every future job (OCR r1) |
 | `ingest_size_under_ceiling` (synthetic corpus, CI) | interning regression → DB over R10 ceiling |
 | `ingest_meta_records_key` | served key not durable → post-restart lookups always flushing |
 | `check_failure_predicate_stderr_only_marker` | exit 0 + `No SCIP shards found` on stderr served as healthy |

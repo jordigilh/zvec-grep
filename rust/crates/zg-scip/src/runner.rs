@@ -143,7 +143,7 @@ impl ScipJavaRunner {
             let path = served_path.clone();
             tokio::task::spawn_blocking(move || ingest::read_meta(&path, ingest::META_KEY_HEAD_SHA))
                 .await
-                .map_err(|error| ScipError::Decode(error.to_string()))?
+                .map_err(|error| ScipError::WorkerFailed(error.to_string()))?
         };
         if served_head.as_deref() == Some(head_sha) {
             return Ok(ServedIndex {
@@ -168,6 +168,11 @@ impl ScipJavaRunner {
     ///
     /// [`ScipError::Io`] when the root cannot be canonicalized;
     /// [`ScipError::QueueClosed`] when the runner was shut down.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a Tokio runtime context (the queue spawns its
+    /// debounce task; OCR round-1 finding on queue.rs:203).
     pub fn request_refresh(&self, root: &Path) -> Result<(), ScipError> {
         let root = root.canonicalize().map_err(ScipError::Io)?;
         self.record_activity(&root);
@@ -176,7 +181,12 @@ impl ScipJavaRunner {
 
     /// Evicts served artifacts, cached targetroots and runner state for
     /// worktrees idle past `idle_ttl` (R8). Called opportunistically from
-    /// [`Self::lookup`].
+    /// [`Self::lookup`]. Idleness is re-validated under the activity lock
+    /// immediately before the cancel/delete: a concurrent lookup that
+    /// re-activated a snapshotted root in the gap is skipped (OCR
+    /// round-1 finding on runner.rs:192). A residual micro-window between
+    /// the re-validation and `cancel_root` remains; its consequence is
+    /// bounded (the cancelled job's next lookup regenerates).
     pub async fn evict_idle(&self) {
         let now = tokio::time::Instant::now();
         let ttl = self.config.idle_ttl;
@@ -190,8 +200,24 @@ impl ScipJavaRunner {
             }
         }
         for root in idle {
+            // Re-validate under the lock: a concurrent lookup may have
+            // re-activated this root since the snapshot above (OCR
+            // round-1 finding on runner.rs:192).
+            let still_idle = {
+                let mut activity = lock_activity(&self.activity);
+                let still = activity
+                    .get(&root)
+                    .is_some_and(|last| now.saturating_duration_since(*last) >= ttl)
+                    && !self.queue.is_active(&root);
+                if still {
+                    activity.remove(&root);
+                }
+                still
+            };
+            if !still_idle {
+                continue;
+            }
             self.queue.cancel_root(&root);
-            lock_activity(&self.activity).remove(&root);
             let scip_dir = scip_artifact_dir(&root);
             let targetroots = self.targetroot_dir(&root);
             let _ = tokio::task::spawn_blocking(move || {

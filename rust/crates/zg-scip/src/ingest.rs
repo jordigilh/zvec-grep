@@ -82,8 +82,10 @@ CREATE TABLE definitions (
     end_line INTEGER NOT NULL,
     end_character INTEGER NOT NULL,
     roles INTEGER NOT NULL,
+    -- roles is in the key: the axis-1 index emits duplicate (symbol,
+    -- document, range) definition rows with DIFFERING roles (R#D-new-1)
     PRIMARY KEY (document_id, start_line, start_character, symbol_id, roles)
-);
+) WITHOUT ROWID;
 CREATE TABLE occurrences (
     symbol_id INTEGER NOT NULL,
     document_id INTEGER NOT NULL,
@@ -106,7 +108,7 @@ CREATE TABLE relationships (
     is_type_definition INTEGER NOT NULL,
     is_definition INTEGER NOT NULL,
     PRIMARY KEY (symbol_id, related_symbol_id)
-);
+) WITHOUT ROWID;
 CREATE TABLE constructor_alias (
     method_symbol_id INTEGER PRIMARY KEY,
     class_symbol_id INTEGER NOT NULL
@@ -298,7 +300,10 @@ fn insert_documents<'a>(
 
 /// Inserts one symbols row, interning the symbol. `information` is `None`
 /// for occurrence/relationship symbols that carry no `SymbolInformation`
-/// entry — they get metadata-free rows (R9).
+/// entry — they get metadata-free rows (R9). A symbol appearing in BOTH a
+/// document's symbols and `external_symbols` keeps its first-seen metadata
+/// and gains the external flag (the two lists are not guaranteed disjoint;
+/// OCR round-1 finding on ingest.rs:310).
 fn insert_symbol_row(
     statement: &mut rusqlite::Statement,
     interner: &mut Interner,
@@ -358,7 +363,26 @@ fn insert_symbol_information(
             )?;
         }
     }
+    // A symbol in BOTH a document's symbols and external_symbols keeps its
+    // document metadata and gains the external flag — the lists are not
+    // guaranteed disjoint (OCR round-1 finding on ingest.rs:310).
+    let mut flag_statement = transaction
+        .prepare("UPDATE symbols SET is_external = 1 WHERE id = ? AND is_external = 0")
+        .map_err(ScipError::from)?;
     for information in &index.external_symbols {
+        if !interner.is_new(&information.symbol) {
+            let id = interner
+                .get(&information.symbol)
+                .unwrap_or_else(|| unreachable!("a non-new symbol is interned"));
+            if flag_statement
+                .execute(rusqlite::params![id])
+                .map_err(ScipError::from)?
+                > 0
+            {
+                stats.external_symbols += 1;
+            }
+            continue;
+        }
         insert_symbol_row(
             &mut statement,
             interner,
@@ -389,7 +413,10 @@ fn insert_relationships(
              VALUES (?, ?, ?, ?, ?, ?)",
         )
         .map_err(ScipError::from)?;
-    let mut seen: BTreeSet<(i64, i64)> = BTreeSet::new();
+    // scip-java can emit the same (subject, related) pair from several
+    // documents with DIFFERING flags: OR-merge them instead of first-wins
+    // dropping the later sets (OCR round-1 finding on ingest.rs:412).
+    let mut merged: HashMap<(i64, i64), [bool; 4]> = HashMap::new();
     for document in &index.documents {
         for information in &document.symbols {
             let subject = interner
@@ -409,23 +436,85 @@ fn insert_relationships(
                 let related = interner
                     .get(&relationship.symbol)
                     .unwrap_or_else(|| unreachable!("just interned"));
-                if seen.insert((subject, related)) {
-                    relationship_statement
-                        .execute(rusqlite::params![
-                            subject,
-                            related,
-                            i64::from(relationship.is_reference),
-                            i64::from(relationship.is_implementation),
-                            i64::from(relationship.is_type_definition),
-                            i64::from(relationship.is_definition),
-                        ])
-                        .map_err(ScipError::from)?;
-                    stats.relationships += 1;
-                }
+                let entry = merged.entry((subject, related)).or_insert([false; 4]);
+                entry[0] |= relationship.is_reference;
+                entry[1] |= relationship.is_implementation;
+                entry[2] |= relationship.is_type_definition;
+                entry[3] |= relationship.is_definition;
             }
         }
     }
+    for (
+        (subject, related),
+        [
+            is_reference,
+            is_implementation,
+            is_type_definition,
+            is_definition,
+        ],
+    ) in merged
+    {
+        relationship_statement
+            .execute(rusqlite::params![
+                subject,
+                related,
+                i64::from(is_reference),
+                i64::from(is_implementation),
+                i64::from(is_type_definition),
+                i64::from(is_definition),
+            ])
+            .map_err(ScipError::from)?;
+        stats.relationships += 1;
+    }
     Ok(())
+}
+
+/// Dedups identical definition occurrences so a duplicate emitter cannot
+/// fail the conversion; duplicates are counted and warned (OCR round-1
+/// finding on ingest.rs:506).
+struct DefinitionDedup {
+    seen: BTreeSet<(i64, i32, i32, i64, i32)>,
+    duplicates: usize,
+}
+
+impl DefinitionDedup {
+    fn new() -> Self {
+        Self {
+            seen: BTreeSet::new(),
+            duplicates: 0,
+        }
+    }
+
+    /// Records one definition; `false` means an exact duplicate.
+    fn record(
+        &mut self,
+        document_id: i64,
+        range: crate::proto::SourceRange,
+        symbol_id: i64,
+        roles: i32,
+    ) -> bool {
+        if self.seen.insert((
+            document_id,
+            range.start_line,
+            range.start_character,
+            symbol_id,
+            roles,
+        )) {
+            true
+        } else {
+            self.duplicates += 1;
+            false
+        }
+    }
+
+    fn warn(&self) {
+        if self.duplicates > 0 {
+            tracing::warn!(
+                count = self.duplicates,
+                "dropped duplicate definition occurrences"
+            );
+        }
+    }
 }
 
 fn insert_occurrences(
@@ -459,6 +548,7 @@ fn insert_occurrences(
     // Rangeless occurrences are unsendable; a non-zero count warns so the
     // silent-drop class is observable (finding n16).
     let mut rangeless = 0usize;
+    let mut definitions = DefinitionDedup::new();
 
     for document in &index.documents {
         let document_id = document_ids
@@ -503,7 +593,9 @@ fn insert_occurrences(
                 ])
                 .map_err(ScipError::from)?;
             stats.occurrences += 1;
-            if occurrence.symbol_roles & proto::SYMBOL_ROLE_DEFINITION != 0 {
+            if occurrence.symbol_roles & proto::SYMBOL_ROLE_DEFINITION != 0
+                && definitions.record(document_id, range, symbol_id, occurrence.symbol_roles)
+            {
                 definition_statement
                     .execute(rusqlite::params![
                         document_id,
@@ -530,6 +622,7 @@ fn insert_occurrences(
             "dropped occurrences without a usable source range"
         );
     }
+    definitions.warn();
     Ok(())
 }
 
@@ -798,6 +891,74 @@ mod tests {
     }
 
     #[test]
+    fn ingest_relationship_flags_or_merge_across_documents() {
+        // The same (subject, related) pair emitted from two documents with
+        // DIFFERING flags merges, not first-wins (OCR round-1 finding on
+        // ingest.rs:412).
+        let mut index = fixture_index();
+        let mut second = index.documents[0].clone();
+        second.relative_path = "src/main/java/com/example/Other.java".into();
+        second.occurrences = vec![];
+        second.symbols = vec![SymbolInformation {
+            symbol: format!("{PKG}com/example/Greeter#"),
+            documentation: vec![],
+            // the mirror flags: is_reference only
+            relationships: vec![Relationship {
+                symbol: "scip-java maven jdk 25 java/lang/Object#".into(),
+                is_reference: true,
+                is_implementation: false,
+                is_type_definition: false,
+                is_definition: false,
+            }],
+            kind: 7,
+            display_name: "Greeter".into(),
+            enclosing_symbol: String::new(),
+        }];
+        index.documents.push(second);
+
+        let dir = TempDir::new().expect("tempdir");
+        let sqlite_path = dir.path().join("java.sqlite");
+        let stats = convert(&index, &sqlite_path, &options()).expect("convert");
+        assert_eq!(stats.relationships, 1, "one merged pair, not two rows");
+        let (is_reference, is_implementation): (i64, i64) = Connection::open(&sqlite_path)
+            .expect("open")
+            .query_row(
+                "SELECT r.is_reference, r.is_implementation \
+                 FROM relationships r JOIN symbols s ON s.id = r.symbol_id \
+                 WHERE s.symbol LIKE '%com/example/Greeter#'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("merged row");
+        assert_eq!((is_reference, is_implementation), (1, 1));
+    }
+
+    #[test]
+    fn ingest_duplicate_identical_definitions_do_not_fail_convert() {
+        // An index emitting the same definition occurrence twice must not
+        // crash the conversion; the duplicate is dropped and counted
+        // (OCR round-1 finding on ingest.rs:506).
+        let mut index = fixture_index();
+        let duplicate = index.documents[0].occurrences[0].clone();
+        index.documents[0].occurrences.push(duplicate);
+
+        let dir = TempDir::new().expect("tempdir");
+        let sqlite_path = dir.path().join("java.sqlite");
+        let stats = convert(&index, &sqlite_path, &options()).expect("convert");
+        assert_eq!(
+            stats.definitions, 4,
+            "the duplicate is deduped, not crashed"
+        );
+        assert_eq!(
+            scalar(
+                &Connection::open(&sqlite_path).expect("open"),
+                "SELECT COUNT(*) FROM definitions"
+            ),
+            4
+        );
+    }
+
+    #[test]
     fn ingest_external_symbols_flagged() {
         let dir = TempDir::new().expect("tempdir");
         let (path, stats) = convert_fixture(&dir);
@@ -811,6 +972,50 @@ mod tests {
             )
             .expect("external row");
         assert_eq!(external, 1);
+    }
+
+    #[test]
+    fn ingest_overlapping_external_symbol_gains_the_flag() {
+        // A symbol in BOTH a document's symbols and external_symbols keeps
+        // its document metadata and gains the external flag (OCR round-1
+        // finding on ingest.rs:310).
+        let mut index = fixture_index();
+        let greet = index.documents[0]
+            .symbols
+            .iter()
+            .map(|information| information.symbol.clone())
+            .find(|symbol| symbol.ends_with("greet()."))
+            .expect("greet symbol");
+        index.external_symbols.push(SymbolInformation {
+            symbol: greet,
+            documentation: vec![],
+            relationships: vec![],
+            kind: 26,
+            display_name: "greet".into(),
+            enclosing_symbol: String::new(),
+        });
+        let dir = TempDir::new().expect("tempdir");
+        let sqlite_path = dir.path().join("java.sqlite");
+        let stats = convert(&index, &sqlite_path, &options()).expect("convert");
+        // String (a plain external) + the greet overlap
+        assert_eq!(stats.external_symbols, 2);
+        assert_eq!(
+            scalar(
+                &Connection::open(&sqlite_path).expect("open"),
+                "SELECT COUNT(*) FROM symbols WHERE is_external = 1"
+            ),
+            2
+        );
+        // the document metadata survives
+        let display: String = Connection::open(&sqlite_path)
+            .expect("open")
+            .query_row(
+                "SELECT display_name FROM symbols WHERE symbol LIKE '%greet().'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("display name");
+        assert_eq!(display, "greet");
     }
 
     #[test]
