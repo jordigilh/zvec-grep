@@ -283,14 +283,19 @@ pub(crate) fn worktree_slug(root: &Path) -> String {
 /// Rejects caller-supplied HEAD shas that are not git object ids: the sha
 /// is interpolated into the served artifact's filename, so a non-hex value
 /// must never reach the filesystem (OCR round-2 finding on runner.rs:124).
+/// Lowercase only: `git rev-parse HEAD` emits lowercase, and the served
+/// comparison is byte-exact — an uppercase spelling would pass validation
+/// yet never match, regenerating forever (OCR round-6 finding).
 fn validate_head_sha(head_sha: &str) -> Result<(), ScipError> {
-    let valid =
-        matches!(head_sha.len(), 40 | 64) && head_sha.chars().all(|c| c.is_ascii_hexdigit());
+    let valid = matches!(head_sha.len(), 40 | 64)
+        && head_sha
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, 'a'..='f'));
     if valid {
         Ok(())
     } else {
         Err(ScipError::InvalidArgument(format!(
-            "head_sha must be a 40- or 64-hex git object id, got {head_sha:?}"
+            "head_sha must be a lowercase 40- or 64-hex git object id, got {head_sha:?}"
         )))
     }
 }

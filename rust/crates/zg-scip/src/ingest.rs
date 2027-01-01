@@ -82,9 +82,13 @@ CREATE TABLE definitions (
     end_line INTEGER NOT NULL,
     end_character INTEGER NOT NULL,
     roles INTEGER NOT NULL,
-    -- roles is in the key: the axis-1 index emits duplicate (symbol,
-    -- document, range) definition rows with DIFFERING roles (R#D-new-1)
-    PRIMARY KEY (document_id, start_line, start_character, symbol_id, roles)
+    -- The full range is in the key: a whole-declaration definition and a
+    -- name-token definition emitted at the same start are distinct rows,
+    -- and only truly identical rows dedup (OCR round-6 finding on
+    -- ingest.rs:512); roles stays in the key because the axis-1 index
+    -- emits duplicate (symbol, document, range) definition rows with
+    -- DIFFERING roles (R#D-new-1).
+    PRIMARY KEY (document_id, start_line, start_character, end_line, end_character, symbol_id, roles)
 ) WITHOUT ROWID;
 CREATE TABLE occurrences (
     symbol_id INTEGER NOT NULL,
@@ -149,15 +153,27 @@ pub fn convert(
     sqlite_path: &Path,
     options: &ConvertOptions,
 ) -> Result<ConvertStats, ScipError> {
-    if sqlite_path.exists() {
-        return Err(ScipError::Io(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            format!(
-                "refusing to overwrite existing artifact {}",
-                sqlite_path.display()
-            ),
-        )));
-    }
+    // Atomic reservation: create_new fails if the target exists, so the
+    // "must not already exist" invariant is enforced, not advisory, and
+    // the error cleanup below can only ever delete a file this call
+    // created (OCR round-6 finding on ingest.rs:161).
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(sqlite_path)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                ScipError::Io(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "refusing to overwrite existing artifact {}",
+                        sqlite_path.display()
+                    ),
+                ))
+            } else {
+                ScipError::Io(error)
+            }
+        })?;
     let result = convert_into_new_file(index, sqlite_path, options);
     if result.is_err() {
         // A partially built artifact must not linger: the caller's tmp is
@@ -485,11 +501,14 @@ fn insert_relationships(
     Ok(())
 }
 
-/// Dedups identical definition occurrences so a duplicate emitter cannot
-/// fail the conversion; duplicates are counted and warned (OCR round-1
-/// finding on ingest.rs:506).
+/// Dedups truly identical definition occurrences so a duplicate emitter
+/// cannot fail the conversion; duplicates are counted and warned (OCR
+/// round-1 finding on ingest.rs:506). The key matches the table's PRIMARY
+/// KEY exactly — the full range plus roles — so near-duplicates (same
+/// start, different end) are preserved as distinct rows, never dropped
+/// (OCR round-6 finding on ingest.rs:512).
 struct DefinitionDedup {
-    seen: BTreeSet<(i64, i32, i32, i64, i32)>,
+    seen: BTreeSet<(i64, i32, i32, i32, i32, i64, i32)>,
     duplicates: usize,
 }
 
@@ -513,6 +532,8 @@ impl DefinitionDedup {
             document_id,
             range.start_line,
             range.start_character,
+            range.end_line,
+            range.end_character,
             symbol_id,
             roles,
         )) {
@@ -692,17 +713,33 @@ fn joined(values: &[String]) -> Option<String> {
 
 /// Reads a `meta` value from a served artifact. `None` when the file or key
 /// is absent (the caller decides whether that means "not indexed" or
-/// "flushing"). Opens read-only: the read path must never materialize a
+/// "flushing"). An unreadable-but-present artifact (corrupt, truncated,
+/// wrong schema) is ALSO `None` — regeneration self-heals it — but is
+/// warned first so the class is observable (OCR round-6 finding on
+/// ingest.rs:698). Opens read-only: the read path must never materialize a
 /// placeholder artifact (finding n11).
 #[must_use]
 pub fn read_meta(sqlite_path: &Path, key: &str) -> Option<String> {
+    // Open failures are silent: the absent-artifact case is the common
+    // "not indexed" path. Corruption surfaces at the query below (SQLite
+    // opens lazily), where it is warned so the class is observable (OCR
+    // round-6 finding on ingest.rs:698).
     let connection =
         Connection::open_with_flags(sqlite_path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    connection
-        .query_row("SELECT value FROM meta WHERE key = ?", [key], |row| {
-            row.get::<_, String>(0)
-        })
-        .ok()
+    match connection.query_row("SELECT value FROM meta WHERE key = ?", [key], |row| {
+        row.get::<_, String>(0)
+    }) {
+        Ok(value) => Some(value),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                path = %sqlite_path.display(),
+                "reading meta from a served artifact failed; treating as not indexed"
+            );
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -953,24 +990,33 @@ mod tests {
     fn ingest_duplicate_identical_definitions_do_not_fail_convert() {
         // An index emitting the same definition occurrence twice must not
         // crash the conversion; the duplicate is dropped and counted
-        // (OCR round-1 finding on ingest.rs:506).
+        // (OCR round-1 finding on ingest.rs:506). A near-duplicate — same
+        // start and roles, different end — is a distinct row, never
+        // deduped (OCR round-6 finding on ingest.rs:512).
         let mut index = fixture_index();
         let duplicate = index.documents[0].occurrences[0].clone();
         index.documents[0].occurrences.push(duplicate);
+        let mut near = index.documents[0].occurrences[0].clone();
+        if let Some(crate::proto::occurrence::TypedRange::SingleLine(range)) =
+            near.typed_range.as_mut()
+        {
+            range.end_character += 5;
+        }
+        index.documents[0].occurrences.push(near);
 
         let dir = TempDir::new().expect("tempdir");
         let sqlite_path = dir.path().join("java.sqlite");
         let stats = convert(&index, &sqlite_path, &options()).expect("convert");
         assert_eq!(
-            stats.definitions, 4,
-            "the duplicate is deduped, not crashed"
+            stats.definitions, 5,
+            "exact duplicate deduped; near-duplicate preserved"
         );
         assert_eq!(
             scalar(
                 &Connection::open(&sqlite_path).expect("open"),
                 "SELECT COUNT(*) FROM definitions"
             ),
-            4
+            5
         );
     }
 
