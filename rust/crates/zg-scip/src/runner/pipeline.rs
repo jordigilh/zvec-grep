@@ -67,8 +67,8 @@ impl Drop for WorkspacePaths {
             // covers (finding A). Detached on purpose — the sweep at the
             // next job start is the backstop if this thread dies first,
             // and Builder::spawn over thread::spawn makes creation
-            // failure during a panic unwind degrade to that backstop
-            // instead of aborting the process (round-3 nit).
+            // failure degrade to that backstop instead of aborting the
+            // process.
             let _ = std::thread::Builder::new().spawn(move || {
                 let _ = std::fs::remove_dir_all(targetroot);
             });

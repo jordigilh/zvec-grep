@@ -10,13 +10,13 @@ use crate::{ScipError, proto::Index, symbol::ParsedSymbol};
 
 use super::process::ProcessOutcome;
 
-/// Error markers, each receipted from a real spike failure and each
-/// verified absent from every healthy spike run log (6 logs, zero hits).
-/// Matched as case-sensitive substrings over the full streams.
+/// Error markers observed in real scip-java failure modes, each verified
+/// absent from every healthy spike run log (6 logs, zero hits). Matched as
+/// case-sensitive substrings over the full streams (R3).
 pub const FAILURE_MARKERS: [&str; 4] = [
-    // axis 4a: stderr only, exit may be 0
+    // stderr only, exit may be 0
     "No SCIP shards found",
-    // fleet quarkus compile failure: stdout
+    // Maven compile failures: stdout
     "BUILD FAILURE",
     "[ERROR]",
     "error: cannot find symbol",
