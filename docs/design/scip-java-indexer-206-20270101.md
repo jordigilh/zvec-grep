@@ -22,13 +22,20 @@ R1 — Pinned indexer. Run scip-java v0.14.2 only. The pinned artifact is the
 Install verifies the sha256 before first use; a binary that fails verification
 is never executed, and a corrupt cached copy self-heals through the verified
 re-download instead of wedging future jobs (OCR round-1 finding on
-install.rs:134). `--version` output must report the pinned version as an
+install.rs:134). A per-artifact lock serializes concurrent installs,
+crash-leaked `.download-*` temps are swept on entry, and a removal failure on
+the heal path is logged and surfaced by the fall-through rename (OCR round-2
+findings). `--version` output must report the pinned version as an
 exact whitespace token (cell).
 
 R2 — Per-workspace run shape. `scip-java index --output <served>.tmp.scip
 --targetroot <dir outside the reactor>`, with `JAVA_TOOL_OPTIONS=-Xmx1024m`.
-The output path is unlinked at job start (`rm -f` semantics: a stale file from
-a previous run can never satisfy the index-exists predicate). The targetroot
+The tmp siblings carry the job's uuid: two jobs for one worktree (possible
+only through distinct path spellings — the queue requires canonical roots,
+which the runner supplies) cannot stomp each other's in-progress files;
+stale tmp files are reaped by age like the targetroot (OCR round-2 finding
+on pipeline.rs:167). A stale output file can never satisfy the
+index-exists predicate. The targetroot
 is a per-job unique directory under the cache root
 (`<cache>/zvec-grep/scip-targetroots/<worktree-slug>/<job-uuid>`) so two
 concurrent worktrees never mix shards, and it is removed when the job ends
@@ -103,6 +110,9 @@ persists); the read path must open it read-only (`SQLITE_OPEN_READ_ONLY`,
 finding n11).
 
 R7 — Keying. The served index is keyed by `(worktree, HEAD sha, language)`.
+The HEAD sha is caller-supplied and must be a 40- or 64-hex git object id —
+anything else is rejected with a typed error before the value reaches the
+filesystem (OCR round-2 finding on runner.rs:124).
 The key is durable: the served SQLite's `meta` table records the canonical
 worktree path, the HEAD sha captured when the job starts executing (not at
 submit), the language, and the creation time (R#F8). A lookup whose HEAD
@@ -321,6 +331,8 @@ Discriminating tests; each names the line-level defect it catches.
 | `ingest_relationship_flags_or_merge_across_documents` | first-wins drops differing relationship flags (OCR r1) |
 | `ingest_duplicate_identical_definitions_do_not_fail_convert` | duplicate definitions crash the conversion (OCR r1) |
 | `ensure_installed_heals_a_corrupt_cache` | corrupt cache wedges every future job (OCR r1) |
+| `ensure_installed_sweeps_crash_leaked_downloads` | crash-leaked partial downloads accumulate (OCR r2) |
+| `runner_rejects_non_hex_head` | caller-supplied head_sha escapes the artifact directory (OCR r2) |
 | `ingest_size_under_ceiling` (synthetic corpus, CI) | interning regression → DB over R10 ceiling |
 | `ingest_meta_records_key` | served key not durable → post-restart lookups always flushing |
 | `check_failure_predicate_stderr_only_marker` | exit 0 + `No SCIP shards found` on stderr served as healthy |
@@ -365,6 +377,11 @@ Discriminating tests; each names the line-level defect it catches.
 
 ## Residuals
 
+- Windows: `std::fs::rename` is not an atomic overwrite there, and no
+  Windows build exists or is planned — deployment scope is macOS/Linux per
+  D3. Registered as jordigilh/zvec-grep#180 on the owner's ruling
+  (registered residual, no cfg(windows) code: never-executed, untestable
+  lines with no named demand).
 - Anonymous classes missing from `is_implementation` (parity gap, ticket 3.3
   known gap; unchanged by this slice).
 - Flat multi-module layouts / orphan poms need per-pom orchestration
@@ -372,3 +389,6 @@ Discriminating tests; each names the line-level defect it catches.
   than serving a partial index. Nested-module walks are covered (R4).
 - Non-ASCII position encoding (D4).
 - Scheduler unification decision (D1) deferred to 3.3.4.
+- Install-lock staleness: a holder slower than the 15-minute ageout has its
+  lock stolen; the consequence is a duplicate verified download, never an
+  unverified binary.

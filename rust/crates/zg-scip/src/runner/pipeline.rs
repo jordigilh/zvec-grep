@@ -141,18 +141,24 @@ impl PipelineExecutor {
 
     /// R2/R6/R#N4: per-job targetroot outside the reactor (stale entries
     /// from crashed jobs reaped here), tmp siblings unlinked at job start.
-    /// All fs work runs off the async workers (finding M3).
+    /// All fs work runs off the async workers (finding M3). The tmp names
+    /// carry the job's uuid: two jobs for one worktree (only possible
+    /// through distinct path spellings) cannot stomp each other's
+    /// in-progress files, and stale tmp files are reaped by age like the
+    /// targetroot (OCR round-2 finding on pipeline.rs:167).
     async fn prepare_workspace(
         &self,
         root: &Path,
         head_sha: &str,
     ) -> Result<WorkspacePaths, ScipError> {
+        super::validate_head_sha(head_sha)?;
+        let job_id = uuid::Uuid::new_v4().to_string();
         let targetroot_parent = self
             .config
             .cache_dir
             .join("scip-targetroots")
             .join(worktree_slug(root));
-        let targetroot = targetroot_parent.join(uuid::Uuid::new_v4().to_string());
+        let targetroot = targetroot_parent.join(&job_id);
         let scip_dir = root.join(".zvec-grep").join("scip");
         let language = self.config.language.clone();
         let sweep_age = self.config.run_timeout;
@@ -161,15 +167,8 @@ impl PipelineExecutor {
         let blocking_targetroot = targetroot.clone();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             sweep_stale_targetroots(&targetroot_parent, sweep_age)?;
+            sweep_stale_tmp(&blocking_scip_dir, &blocking_language, sweep_age)?;
             std::fs::create_dir_all(&blocking_scip_dir)?;
-            // A stale file from a previous run can never satisfy the
-            // index-exists predicate (R2's `rm -f`).
-            let _ = std::fs::remove_file(
-                blocking_scip_dir.join(format!("{blocking_language}.tmp.scip")),
-            );
-            let _ = std::fs::remove_file(
-                blocking_scip_dir.join(format!("{blocking_language}.tmp.sqlite")),
-            );
             // The targetroot is created LAST: a failure in any earlier
             // step leaves nothing unguarded behind (finding E).
             std::fs::create_dir_all(&blocking_targetroot)?;
@@ -183,8 +182,8 @@ impl PipelineExecutor {
             // language) key; a concurrent regeneration for another HEAD
             // publishes a different file (finding M4).
             served: scip_dir.join(format!("{language}.{head_sha}.sqlite")),
-            scip_tmp: scip_dir.join(format!("{language}.tmp.scip")),
-            sqlite_tmp: scip_dir.join(format!("{language}.tmp.sqlite")),
+            scip_tmp: scip_dir.join(format!("{language}.tmp.{job_id}.scip")),
+            sqlite_tmp: scip_dir.join(format!("{language}.tmp.{job_id}.sqlite")),
             targetroot: Some(targetroot),
         })
     }
@@ -252,7 +251,6 @@ impl PipelineExecutor {
                     doc_set.missing.len(),
                     DocSetReport::summary(&doc_set)
                 ),
-                retryable: false,
             });
         }
         if !doc_set.extra.is_empty() {
@@ -380,7 +378,6 @@ impl PipelineExecutor {
             return Err(ScipError::RunFailed {
                 worktree: root.to_owned(),
                 reason: format!("git rev-parse HEAD failed: {:?}", outcome.exit_code),
-                retryable: false,
             });
         }
         Ok(outcome.stdout.trim().to_owned())
@@ -420,6 +417,39 @@ fn sweep_stale_targetroots(parent: &Path, max_age: Duration) -> Result<(), std::
             .unwrap_or_else(|_| std::time::SystemTime::now());
         if modified < cutoff {
             let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+    Ok(())
+}
+
+/// Reaps `{language}.tmp.*` siblings older than `max_age` (OCR round-2
+/// finding on pipeline.rs:167): a running job's fresh tmp files are never
+/// touched; a crashed job's leftovers age out like its targetroot.
+fn sweep_stale_tmp(scip_dir: &Path, language: &str, max_age: Duration) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(scip_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let prefix = format!("{language}.tmp.");
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(max_age)
+        .unwrap_or(std::time::UNIX_EPOCH);
+    for entry in entries {
+        let entry = entry?;
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(&prefix))
+        {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or_else(|_| std::time::SystemTime::now());
+        if modified < cutoff {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
     Ok(())

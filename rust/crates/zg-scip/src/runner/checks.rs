@@ -49,14 +49,12 @@ pub fn evaluate_failure_predicate(
                 tail(&outcome.stdout),
                 tail(&outcome.stderr)
             ),
-            retryable: true,
         });
     }
     if !scip_path.exists() {
         return Err(ScipError::RunFailed {
             worktree: root.to_owned(),
             reason: "scip-java exited 0 but produced no index.scip".to_owned(),
-            retryable: true,
         });
     }
     for stream in [&outcome.stdout, &outcome.stderr] {
@@ -65,7 +63,6 @@ pub fn evaluate_failure_predicate(
                 return Err(ScipError::RunFailed {
                     worktree: root.to_owned(),
                     reason: format!("scip-java output contained the failure marker {marker:?}"),
-                    retryable: false,
                 });
             }
         }

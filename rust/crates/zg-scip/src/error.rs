@@ -27,11 +27,7 @@ pub enum ScipError {
 
     /// The scip-java run failed the failure predicate (R3).
     #[error("scip-java indexing failed: {reason}")]
-    RunFailed {
-        worktree: PathBuf,
-        reason: String,
-        retryable: bool,
-    },
+    RunFailed { worktree: PathBuf, reason: String },
 
     /// The pinned scip-java binary is missing or failed verification (R1).
     #[error("scip-java install failed: {reason}")]
@@ -62,22 +58,10 @@ pub enum ScipError {
     /// The run exceeded its timeout and was group-killed (R8).
     #[error("scip-java run exceeded its timeout and was killed")]
     RunTimedOut { worktree: PathBuf },
-}
 
-impl ScipError {
-    /// Whether a retry may succeed without operator intervention.
-    #[must_use]
-    pub fn retryable(&self) -> bool {
-        match self {
-            Self::WorkspaceFlushing { .. } | Self::RunTimedOut { .. } => true,
-            Self::RunFailed { retryable, .. } => *retryable,
-            Self::Io(error) => error.kind() == std::io::ErrorKind::Interrupted,
-            Self::QueueClosed { .. }
-            | Self::ToolchainBypassed { .. }
-            | Self::InstallFailed { .. }
-            | Self::Decode(_)
-            | Self::Sqlite(_)
-            | Self::WorkerFailed(_) => false,
-        }
-    }
+    /// A caller-supplied argument has an invalid shape (OCR round-2
+    /// finding on runner.rs:124: a non-hex `head_sha` must not reach the
+    /// filesystem path).
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
 }
