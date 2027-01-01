@@ -646,7 +646,14 @@ fn insert_occurrences(
                     .map_err(ScipError::from)?;
                 stats.definitions += 1;
             }
-            if let Some(class_symbol) = constructor_class_symbol(&occurrence.symbol) {
+            if occurrence.symbol.contains("`<init>`(")
+                && let Some(class_symbol) = constructor_class_symbol(&occurrence.symbol)
+            {
+                // One alias per constructor method symbol, deduped from
+                // the per-call-site occurrences (R9). The substring
+                // precheck keeps the ~99% non-constructor occurrences out
+                // of the parse's allocations (OCR round-8 finding on
+                // symbol.rs:73).
                 alias_pending.insert((symbol_id, class_symbol));
             }
         }
