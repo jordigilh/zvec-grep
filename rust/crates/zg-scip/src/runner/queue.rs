@@ -180,6 +180,12 @@ impl ScipJobQueue {
     /// # Errors
     ///
     /// [`ScipError::QueueClosed`] when the queue is shut down.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a Tokio runtime context: the debounce task is
+    /// `tokio::spawn`ed (OCR round-1 finding on queue.rs:203). Call from
+    /// within the runtime that owns the runner.
     pub fn request_refresh(&self, root: PathBuf) -> Result<(), ScipError> {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(ScipError::QueueClosed("the scip queue is shut down".into()));

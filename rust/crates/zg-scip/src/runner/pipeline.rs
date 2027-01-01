@@ -176,7 +176,7 @@ impl PipelineExecutor {
             Ok(())
         })
         .await
-        .map_err(|error| ScipError::Decode(error.to_string()))?
+        .map_err(|error| ScipError::WorkerFailed(error.to_string()))?
         .map_err(ScipError::Io)?;
         Ok(WorkspacePaths {
             // Head-suffixed: one immutable artifact per (worktree, HEAD,
@@ -232,7 +232,7 @@ impl PipelineExecutor {
             let scip_tmp = paths.scip_tmp.clone();
             tokio::task::spawn_blocking(move || ingest::decode_index(&scip_tmp))
                 .await
-                .map_err(|error| ScipError::Decode(error.to_string()))??
+                .map_err(|error| ScipError::WorkerFailed(error.to_string()))??
         };
         throw_if_cancelled(token)?;
 
@@ -240,7 +240,7 @@ impl PipelineExecutor {
             let root = root.to_owned();
             tokio::task::spawn_blocking(move || checks::expected_document_set(&root))
                 .await
-                .map_err(|error| ScipError::Decode(error.to_string()))?
+                .map_err(|error| ScipError::WorkerFailed(error.to_string()))?
                 .map_err(ScipError::Io)?
         };
         let doc_set = checks::check_doc_set(&index, &expected);
@@ -281,11 +281,13 @@ impl PipelineExecutor {
             created_at_unix: unix_now(),
         };
         let stats = {
-            let index = index.clone();
             let sqlite_tmp = paths.sqlite_tmp.clone();
+            // `index` is not used after this point: move it into the
+            // closure instead of deep-cloning a potentially huge payload
+            // (OCR round-1 finding on pipeline.rs:283).
             tokio::task::spawn_blocking(move || ingest::convert(&index, &sqlite_tmp, &options))
                 .await
-                .map_err(|error| ScipError::Decode(error.to_string()))??
+                .map_err(|error| ScipError::WorkerFailed(error.to_string()))??
         };
         throw_if_cancelled(token)?;
         Ok(stats)
@@ -352,7 +354,7 @@ impl PipelineExecutor {
             Ok(())
         })
         .await
-        .map_err(|error| ScipError::Decode(error.to_string()))?
+        .map_err(|error| ScipError::WorkerFailed(error.to_string()))?
         .map_err(ScipError::Io)?;
         // published: disarm the Drop guard so the targetroot is not
         // removed twice (it is already gone).

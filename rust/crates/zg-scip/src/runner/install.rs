@@ -132,8 +132,15 @@ pub fn ensure_installed(
 ) -> Result<PathBuf, ScipError> {
     let binary_path = cache_dir.join(artifact.file_stem());
     if binary_path.exists() {
-        verify_digest(&binary_path, &artifact.sha256)?;
-        return Ok(binary_path);
+        match verify_digest(&binary_path, &artifact.sha256) {
+            Ok(()) => return Ok(binary_path),
+            // A corrupt cache (truncated write, bit rot) self-heals through
+            // the verified re-download instead of wedging every future job
+            // on InstallFailed (OCR round-1 finding on install.rs:134).
+            Err(_) => {
+                let _ = std::fs::remove_file(&binary_path);
+            }
+        }
     }
     std::fs::create_dir_all(cache_dir).map_err(ScipError::Io)?;
     let temp_path = cache_dir.join(format!(
@@ -287,18 +294,27 @@ mod tests {
     }
 
     #[test]
-    fn ensure_installed_reverifies_existing_cache_without_downloading() {
+    fn ensure_installed_heals_a_corrupt_cache() {
+        // A corrupt cached binary must self-heal through the verified
+        // re-download instead of wedging every future job (OCR round-1
+        // finding on install.rs:134).
         let dir = tempfile::TempDir::new().expect("tempdir");
         let pin = pin_for(b"pinned bytes");
         let binary_path = dir.path().join(pin.file_stem());
         std::fs::write(&binary_path, b"stale corrupt cache").expect("write");
         let downloader = BytesDownloader::new(b"pinned bytes");
-        match ensure_installed(dir.path(), &pin, &downloader) {
-            Err(ScipError::InstallFailed { reason }) => {
-                assert!(reason.contains("sha256 mismatch"), "{reason}");
-            }
-            other => panic!("expected InstallFailed, got {other:?}"),
-        }
-        assert_eq!(downloader.calls(), 0);
+        let path = ensure_installed(dir.path(), &pin, &downloader).expect("install heals");
+        assert_eq!(path, binary_path);
+        assert_eq!(downloader.calls(), 1, "the corrupt cache was re-downloaded");
+        assert_eq!(
+            std::fs::read(&binary_path).expect("read"),
+            b"pinned bytes",
+            "the cache now holds the verified artifact"
+        );
+
+        // a verified cache still serves without downloading
+        let again = ensure_installed(dir.path(), &pin, &downloader).expect("install again");
+        assert_eq!(again, binary_path);
+        assert_eq!(downloader.calls(), 1);
     }
 }
