@@ -233,9 +233,16 @@ fn acquire_install_lock(
     }
 }
 
-/// Releases the lock only when its content still names this holder: a
-/// successor's freshly created lock is never deleted by a slow
-/// predecessor's exit path (OCR round-3 finding on install.rs:211).
+/// Releases the lock when its content still names this holder. The
+/// ownership check and the removal are not atomic: a holder whose install
+/// exceeded the 15-minute stale threshold can read its own uuid, lose the
+/// lock to a successor's steal-and-recreate, and remove the successor's
+/// live file — a narrow interleaving whose consequence is bounded (a
+/// duplicate sha256-verified download, never an unverified binary;
+/// receipted as a DD residual). Short of that interleaving, a successor's
+/// freshly created lock is never deleted by a slow predecessor's exit
+/// path (OCR round-3 finding; TOCTOU bound narrowed per the round-4
+/// finding).
 fn release_install_lock(lock_path: &Path, holder: &str) {
     let owned = std::fs::read_to_string(lock_path).is_ok_and(|content| content.trim() == holder);
     if owned {

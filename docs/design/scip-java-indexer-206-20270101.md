@@ -391,4 +391,7 @@ Discriminating tests; each names the line-level defect it catches.
 - Scheduler unification decision (D1) deferred to 3.3.4.
 - Install-lock staleness: a holder slower than the 15-minute ageout has its
   lock stolen; the consequence is a duplicate verified download, never an
-  unverified binary.
+  unverified binary. The release's ownership check and removal are not
+  atomic (a TOCTOU window in the same class): a slow holder can remove a
+  successor's freshly recreated lock in one narrow interleaving — same
+  bounded consequence.

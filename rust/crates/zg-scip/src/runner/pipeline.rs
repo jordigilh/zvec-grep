@@ -180,8 +180,10 @@ impl PipelineExecutor {
         Ok(WorkspacePaths {
             // Head-suffixed: one immutable artifact per (worktree, HEAD,
             // language) key; a concurrent regeneration for another HEAD
-            // publishes a different file (finding M4).
-            served: scip_dir.join(format!("{language}.{head_sha}.sqlite")),
+            // publishes a different file (finding M4). The path comes from
+            // the shared helper so the writer cannot drift from the
+            // reader's lookup (OCR round-4 finding).
+            served: super::served_artifact_path(root, &language, head_sha),
             scip_tmp: scip_dir.join(format!("{language}.tmp.{job_id}.scip")),
             sqlite_tmp: scip_dir.join(format!("{language}.tmp.{job_id}.sqlite")),
             targetroot: Some(targetroot),
