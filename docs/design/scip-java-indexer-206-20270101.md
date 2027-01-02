@@ -82,9 +82,17 @@ line comment containing `\u000A` followed by real code is a false
 EXCLUSION — the omission is caught by the gate ONLY when the index
 still carries the document (it then lands in the extra set → warning;
 if the indexer omits it too, the path is in neither set and the gate
-passes silently — the exact false-exclusion corner), and
-`\u002F\u002A`-escaped delimiters are a false
-REQUIRED (the pre-existing permanent-fail direction). Stated
+passes silently — the exact false-exclusion corner) — and an escape
+that DECODES to a line break (`// \u000a …`) terminates the comment
+under javac while the byte-level scanner does not, making the tail look
+like content: a false REQUIRED — the gate fails the run LOUDLY
+(recoverable by fixing or removing the file; never wrong data), same
+class as the `\u002F\u002A`-escaped delimiters corner (the
+pre-existing permanent-fail direction). An escape-translation pre-pass
+was evaluated and DECLINED per the addition budget: a JLS-3.3-faithful
+translator (even-backslash rule, `\uuXXXX` forms) is subtle machinery
+whose mis-implementation would create new SILENT-EXCLUSION corners —
+the worse class — for an adversarial-adjacent input. Stated
 assumption: a non-compiled directory literally named `src` that is not
 gitignored (vendored examples) over-reports; accepted because the policy
 walk is deliberately gitignore-blind (R#N6). Receipt: scip-java indexes
