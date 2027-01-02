@@ -1260,6 +1260,25 @@ mod tests {
             )
             .expect("init rows");
         assert_eq!(init_rows, 1);
+        // constructor -> alias -> class union: a CONSTRUCTOR lookup
+        // resolves through constructor_alias and returns the class's
+        // occurrences via the union — the adapter path the both-directions
+        // claim names (OCR r2: previously only the constructor's own row
+        // was checked)
+        let via_alias: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM union_occurrences u \
+                 JOIN constructor_alias ca ON ca.class_symbol_id = u.union_symbol_id \
+                 JOIN symbols ctor ON ctor.id = ca.method_symbol_id \
+                 WHERE ctor.symbol LIKE '%com/example/Greeter#`<init>`().'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("constructor-anchored union rows");
+        assert_eq!(
+            via_alias, 2,
+            "a constructor lookup must return the class's occurrences through the union"
+        );
     }
 
     #[test]

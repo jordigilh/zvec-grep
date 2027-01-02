@@ -191,6 +191,30 @@ impl ScipJobQueue {
     /// queueing): distinct spellings of one worktree serialize
     /// independently.
     pub fn request_refresh(&self, root: PathBuf) -> Result<(), ScipError> {
+        self.submit(root, false)
+    }
+
+    /// Submits only when no debounce window, pending job, or running job
+    /// exists for the root — the lookup path's idempotent arm: polling
+    /// during a regeneration must not schedule a second full build
+    /// (OCR r2 on runner.rs). Explicit [`request_refresh`] stays
+    /// unconditional so freshness events always enqueue follow-up work;
+    /// once the in-flight job ends (success or failure) the next lookup
+    /// finds the root idle and submits again.
+    ///
+    /// # Errors
+    ///
+    /// [`ScipError::QueueClosed`] when the queue is shut down.
+    pub fn request_refresh_if_idle(&self, root: PathBuf) -> Result<(), ScipError> {
+        self.submit(root, true)
+    }
+
+    /// Shared submission path. `only_if_idle` skips the submission when
+    /// any work (window, pending, or running) exists for the root; the
+    /// closed flag is checked BOTH before and under the state lock,
+    /// exactly like the public surface, so a submission racing `close()`
+    /// can never insert a window after the shutdown cleanup pass.
+    fn submit(&self, root: PathBuf, only_if_idle: bool) -> Result<(), ScipError> {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(ScipError::QueueClosed("the scip queue is shut down".into()));
         }
@@ -198,6 +222,13 @@ impl ScipJobQueue {
         let mut state = lock(&self.inner.state);
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(ScipError::QueueClosed("the scip queue is shut down".into()));
+        }
+        if only_if_idle
+            && (state.windows.contains_key(&root)
+                || state.pending_by_root.contains_key(&root)
+                || state.active_by_root.contains_key(&root))
+        {
+            return Ok(());
         }
         ensure_dispatcher(&self.inner, &mut state);
         if let Some(window) = state.windows.get_mut(&root) {

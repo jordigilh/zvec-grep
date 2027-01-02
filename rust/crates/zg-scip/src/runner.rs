@@ -155,7 +155,10 @@ impl ScipJavaRunner {
         self.record_activity(&root);
         self.evict_idle().await;
         let Some(served_path) = self.served_path(&root, head_sha) else {
-            self.queue.request_refresh(root.clone())?;
+            // Idempotent submission: a poller during an active build must
+            // not schedule a second full run (OCR r2). The flushing
+            // contract is unchanged — the in-flight build serves it.
+            self.queue.request_refresh_if_idle(root.clone())?;
             return Err(ScipError::WorkspaceFlushing {
                 worktree: root,
                 language: self.config.language.clone(),
@@ -197,8 +200,10 @@ impl ScipJavaRunner {
                 });
             }
         }
-        // Mismatch or missing: regenerate, report flushing (R7).
-        self.queue.request_refresh(root.clone())?;
+        // Mismatch or missing: regenerate, report flushing (R7). The
+        // submission is idempotent — a poller during a regeneration the
+        // mismatch already requested must not schedule a second run.
+        self.queue.request_refresh_if_idle(root.clone())?;
         Err(ScipError::WorkspaceFlushing {
             worktree: root,
             language: self.config.language.clone(),

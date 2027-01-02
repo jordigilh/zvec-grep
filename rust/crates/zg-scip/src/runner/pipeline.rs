@@ -90,6 +90,13 @@ impl PipelineExecutor {
         // R7: HEAD is captured when the job starts executing.
         let head_sha = self.head_sha(&root, token).await?;
         throw_if_cancelled(token)?;
+        // Checkout-stability marker: the HEAD reflog's top entry changes
+        // on every HEAD movement, so a worktree that leaves and RETURNS
+        // to the captured HEAD mid-job (A→B→A) is caught at publish where
+        // the sha comparison alone sees no change. Fail-closed: a missing
+        // marker means no revision-stability proof (OCR r2).
+        let head_marker = self.head_marker(&root, token).await?;
+        throw_if_cancelled(token)?;
         let binary_path = self.ensure_pinned_binary(token).await?;
         let paths = self.prepare_workspace(&root, &head_sha).await?;
 
@@ -118,6 +125,20 @@ impl PipelineExecutor {
                 ),
             });
         }
+        // The marker re-read catches the leave-and-return shape the sha
+        // comparison cannot: HEAD is back to the captured value, but the
+        // reflog proves the worktree moved away in between.
+        let current_marker = self.head_marker(&root, token).await?;
+        if current_marker != head_marker {
+            return Err(ScipError::RunFailed {
+                worktree: root.clone(),
+                reason: format!(
+                    "HEAD reflog marker changed during indexing \
+                     ({head_marker:?} -> {current_marker:?}); refusing to publish: \
+                     the worktree left and returned to the captured HEAD mid-job"
+                ),
+            });
+        }
         self.publish(&root, paths, &head_sha, &stats).await?;
         Ok(())
     }
@@ -129,8 +150,9 @@ impl PipelineExecutor {
         let cache_dir = self.config.cache_dir.clone();
         let downloader = Arc::clone(&self.downloader);
         let pinned = pin.clone();
+        let install_token = CancellationToken::clone(token);
         let binary_path = tokio::task::spawn_blocking(move || {
-            install::ensure_installed(&cache_dir, &pinned, downloader.as_ref())
+            install::ensure_installed(&cache_dir, &pinned, downloader.as_ref(), &install_token)
         })
         .await
         .map_err(|error| ScipError::InstallFailed {
@@ -433,6 +455,46 @@ impl PipelineExecutor {
             return Err(ScipError::RunFailed {
                 worktree: root.to_owned(),
                 reason: format!("git rev-parse HEAD failed: {:?}", outcome.exit_code),
+            });
+        }
+        Ok(outcome.stdout.trim().to_owned())
+    }
+
+    /// The checkout-stability marker: the HEAD reflog's top entry. Every
+    /// HEAD movement (checkout, commit, reset, branch switch) appends a
+    /// distinct entry, so the marker differs after a mid-job checkout —
+    /// including the leave-and-return shape where HEAD ends where it
+    /// started. Deliberately conservative: same-commit symref touches and
+    /// `git gc` reflog pruning also change it and fail the run (bounded
+    /// false-fail, never wrong data — DD residuals). Unavailable or empty
+    /// output fails the run: no reflog means no revision-stability proof.
+    async fn head_marker(
+        &self,
+        root: &Path,
+        token: &CancellationToken,
+    ) -> Result<String, ScipError> {
+        let spec = ProcessSpec::new("git")
+            .arg("reflog")
+            .arg("-1")
+            .cwd(root)
+            .timeout(Duration::from_secs(10));
+        // Select-guarded like head_sha: a cancelled job must not block the
+        // slot drain on a wedged git.
+        let outcome = tokio::select! {
+            () = token.cancelled() => {
+                return Err(ScipError::JobCancelled);
+            }
+            outcome = self.process.run(spec) => outcome?,
+        };
+        if !outcome.exited_zero() || outcome.stdout.trim().is_empty() {
+            return Err(ScipError::RunFailed {
+                worktree: root.to_owned(),
+                reason: format!(
+                    "git reflog unavailable (exit {:?}, output {:?}): the \
+                     checkout-stability marker is required to publish (fail-closed)",
+                    outcome.exit_code,
+                    outcome.stdout.trim()
+                ),
             });
         }
         Ok(outcome.stdout.trim().to_owned())

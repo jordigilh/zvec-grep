@@ -138,6 +138,103 @@ fn fixture_scip_bytes() -> Vec<u8> {
     buffer
 }
 
+/// The union acceptance cell's fixture: ONE document carrying BOTH a
+/// class occurrence and its `<init>` constructor occurrence, so the
+/// served artifact can answer a constructor-union query end-to-end
+/// (dedicated builder — `fixture_scip_bytes` stays untouched for the
+/// cells that don't assert union shapes).
+fn fixture_union_bytes() -> Vec<u8> {
+    let class_symbol = "scip-java maven jdk 25 com/example/App#".to_owned();
+    let init_symbol = "scip-java maven jdk 25 com/example/App#`<init>`().".to_owned();
+    let index = proto::Index {
+        metadata: Some(proto::Metadata {
+            tool_info: Some(proto::ToolInfo {
+                name: "scip-java".into(),
+                version: "0.14.2-fixture".into(),
+            }),
+            project_root: "file:///fixture".into(),
+        }),
+        documents: vec![proto::Document {
+            // must match the worktree() walk or the doc-set gate fails
+            // the run before the union query can assert
+            relative_path: "src/main/java/com/example/App.java".into(),
+            occurrences: vec![
+                proto::Occurrence {
+                    range: vec![],
+                    symbol: class_symbol.clone(),
+                    symbol_roles: proto::SYMBOL_ROLE_DEFINITION,
+                    enclosing_range: vec![],
+                    typed_range: Some(proto::occurrence::TypedRange::SingleLine(
+                        proto::SingleLineRange {
+                            line: 2,
+                            start_character: 13,
+                            end_character: 20,
+                        },
+                    )),
+                    typed_enclosing_range: None,
+                },
+                proto::Occurrence {
+                    range: vec![],
+                    symbol: init_symbol.clone(),
+                    symbol_roles: proto::SYMBOL_ROLE_DEFINITION,
+                    enclosing_range: vec![],
+                    typed_range: Some(proto::occurrence::TypedRange::SingleLine(
+                        proto::SingleLineRange {
+                            line: 2,
+                            start_character: 13,
+                            end_character: 20,
+                        },
+                    )),
+                    typed_enclosing_range: None,
+                },
+            ],
+            // the occurrence interner resolves against document symbols:
+            // both must be declared or the conversion is unreachable
+            symbols: vec![
+                proto::SymbolInformation {
+                    symbol: class_symbol,
+                    documentation: vec![],
+                    relationships: vec![],
+                    kind: 7,
+                    display_name: "App".into(),
+                    enclosing_symbol: String::new(),
+                },
+                proto::SymbolInformation {
+                    symbol: init_symbol,
+                    documentation: vec![],
+                    relationships: vec![],
+                    kind: 9,
+                    display_name: "<init>".into(),
+                    enclosing_symbol: String::new(),
+                },
+            ],
+            language: "java".into(),
+            position_encoding: 0,
+        }],
+        external_symbols: vec![],
+    };
+    let mut buffer = Vec::new();
+    index.encode(&mut buffer).expect("encode union fixture");
+    buffer
+}
+
+/// Writes the union fixture to `--output` — the index behavior for the
+/// union acceptance cell.
+fn union_index_behavior() -> impl Fn(&ProcessSpec) -> BoxFuture + Send + Sync + 'static {
+    move |spec: &ProcessSpec| {
+        let output = argument_after(spec, "--output").expect("--output");
+        Box::pin(async move {
+            std::fs::write(&output, fixture_union_bytes()).expect("write union fixture");
+            ProcessOutcome {
+                exit_code: Some(0),
+                timed_out: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            }
+        })
+    }
+}
+
 fn worktree(root: &Path) {
     let app = root.join("src/main/java/com/example/App.java");
     std::fs::create_dir_all(app.parent().expect("parent")).expect("create dirs");
@@ -159,30 +256,64 @@ fn fast_runner_config(cache_dir: &Path) -> ScipRunnerConfig {
 /// A scripted runner whose `git rev-parse HEAD` DRIFTS: the first call
 /// returns the fixture HEAD, every later call a different sha — the
 /// checkout-mid-job shape the publish-time re-verification must catch.
+/// The reflog marker returns a constant (the drift is caught by the HEAD
+/// check before the marker compare) and `--version` is scripted like
+/// `scripted_runner`'s, so the job reaches the indexer and the drift
+/// check instead of dying on an unscripted call (OCR r2: the drift cell
+/// previously panicked inside the fake's fall-through before any of the
+/// code under test ran). Returns the runner and the rev-parse call
+/// counter so the cell can assert the check actually executed.
 fn scripted_git_drift(
     index_behavior: impl Fn(&ProcessSpec) -> BoxFuture + Send + Sync + 'static,
-) -> Arc<FakeRunner> {
-    let git_calls = std::sync::atomic::AtomicUsize::new(0);
-    FakeRunner::new(Arc::new(move |spec: &ProcessSpec| {
+) -> (Arc<FakeRunner>, Arc<std::sync::atomic::AtomicUsize>) {
+    let index_behavior: FakeHandler = Arc::new(index_behavior);
+    let rev_parse_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let rev_parse_counted = Arc::clone(&rev_parse_calls);
+    let fake = FakeRunner::new(Arc::new(move |spec: &ProcessSpec| {
         if spec.program == "git" {
-            let calls = git_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let sha = if calls == 0 {
-                "0123456789abcdef0123456789abcdef01234567"
+            if spec.args == ["reflog".to_owned(), "-1".to_owned()] {
+                Box::pin(async {
+                    ProcessOutcome {
+                        exit_code: Some(0),
+                        timed_out: false,
+                        stdout: format!(
+                            "{GIT_SHA} HEAD@{{0}}: checkout: moving from main to feature\n"
+                        ),
+                        stderr: String::new(),
+                    }
+                })
             } else {
-                "fedcba9876543210fedcba9876543210fedcba98"
-            };
-            Box::pin(async move {
+                let calls = rev_parse_counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let sha = if calls == 0 {
+                    GIT_SHA.to_owned()
+                } else {
+                    "fedcba9876543210fedcba9876543210fedcba98".to_owned()
+                };
+                Box::pin(async move {
+                    ProcessOutcome {
+                        exit_code: Some(0),
+                        timed_out: false,
+                        stdout: format!("{sha}\n"),
+                        stderr: String::new(),
+                    }
+                })
+            }
+        } else if spec.args == ["--version".to_owned()] {
+            Box::pin(async {
                 ProcessOutcome {
                     exit_code: Some(0),
                     timed_out: false,
-                    stdout: format!("{sha}\n"),
+                    stdout: "scip-java version 0.14.2-fixture\n".into(),
                     stderr: String::new(),
                 }
             })
         } else {
-            index_behavior(spec)
+            let spec = spec.clone();
+            let index_behavior = Arc::clone(&index_behavior);
+            Box::pin(async move { index_behavior(&spec).await })
         }
-    }))
+    }));
+    (fake, rev_parse_calls)
 }
 
 /// Scripts git/version/index calls. `index_behavior` customizes the index
@@ -542,15 +673,35 @@ fn runner_publish_supersedes_other_heads() {
 fn runner_head_drift_fails_before_publish() {
     // HEAD moves between the job's capture and publish (a checkout
     // mid-job): the pipeline must fail loudly rather than publish
-    // changed-revision contents under the captured HEAD.
+    // changed-revision contents under the captured HEAD. The counters
+    // pin the flow: the index ran exactly once and HEAD was captured
+    // and re-verified — the cell cannot pass without reaching the
+    // check (OCR r2: the previous fake died on --version before any of
+    // this ran).
     let runtime = paused();
     runtime.block_on(async move {
         let repo = tmp();
         worktree(repo.path());
         let cache = tmp();
+        let index_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let index_counted = Arc::clone(&index_calls);
+        let behavior = move |spec: &ProcessSpec| -> BoxFuture {
+            let output = argument_after(spec, "--output").expect("--output");
+            index_counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                std::fs::write(&output, fixture_scip_bytes()).expect("write fixture");
+                ProcessOutcome {
+                    exit_code: Some(0),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }
+            })
+        };
+        let (fake, rev_parse_calls) = scripted_git_drift(behavior);
         let runner = ScipJavaRunner::new(
             fast_runner_config(cache.path()),
-            scripted_git_drift(default_index_behavior()),
+            fake,
             downloader(),
             memory(),
         );
@@ -558,6 +709,133 @@ fn runner_head_drift_fails_before_publish() {
         wait_until_idle(&runner, repo.path()).await;
         // nothing published: the re-verified HEAD no longer matches
         assert!(served_artifact(repo.path()).is_none());
+        assert_eq!(
+            index_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the index run must happen before the drift check"
+        );
+        assert_eq!(
+            rev_parse_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "HEAD is captured at job start and re-verified at publish"
+        );
+    });
+}
+
+#[test]
+fn runner_publish_refuses_leave_and_return_checkout() {
+    // A→B→A: rev-parse returns the SAME sha before and after the run, but
+    // the reflog marker changed — the sha check passes and the marker
+    // check must refuse: the index reflects the detour even though HEAD
+    // is back.
+    let runtime = paused();
+    runtime.block_on(async move {
+        let repo = tmp();
+        worktree(repo.path());
+        let cache = tmp();
+        let reflog_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rev_parse_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let index_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reflog_counted = Arc::clone(&reflog_calls);
+        let rev_parse_counted = Arc::clone(&rev_parse_calls);
+        let index_counted = Arc::clone(&index_calls);
+        let runner = ScipJavaRunner::new(
+            fast_runner_config(cache.path()),
+            FakeRunner::new(Arc::new(move |spec: &ProcessSpec| {
+                if spec.program == "git" {
+                    if spec.args == ["reflog".to_owned(), "-1".to_owned()] {
+                        let calls =
+                            reflog_counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        // the worktree left and returned: HEAD is the
+                        // same, the reflog proves the detour
+                        let line = if calls == 0 {
+                            "aaaa HEAD@{0}: checkout: moving from main to abc".to_owned()
+                        } else {
+                            "bbbb HEAD@{0}: checkout: moving from def to abc".to_owned()
+                        };
+                        Box::pin(async move {
+                            ProcessOutcome {
+                                exit_code: Some(0),
+                                timed_out: false,
+                                stdout: format!("{line}\n"),
+                                stderr: String::new(),
+                            }
+                        })
+                    } else {
+                        rev_parse_counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Box::pin(async {
+                            ProcessOutcome {
+                                exit_code: Some(0),
+                                timed_out: false,
+                                stdout: format!("{GIT_SHA}\n"),
+                                stderr: String::new(),
+                            }
+                        })
+                    }
+                } else if spec.args == ["--version".to_owned()] {
+                    Box::pin(async {
+                        ProcessOutcome {
+                            exit_code: Some(0),
+                            timed_out: false,
+                            stdout: "scip-java version 0.14.2-fixture\n".into(),
+                            stderr: String::new(),
+                        }
+                    })
+                } else if spec.args.first().is_some_and(|arg| arg.as_str() == "index") {
+                    index_counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let output = argument_after(spec, "--output").expect("--output");
+                    Box::pin(async move {
+                        std::fs::write(&output, fixture_scip_bytes()).expect("write fixture");
+                        ProcessOutcome {
+                            exit_code: Some(0),
+                            timed_out: false,
+                            stdout: String::new(),
+                            stderr: String::new(),
+                        }
+                    })
+                } else {
+                    let program = spec.program.clone();
+                    Box::pin(async move {
+                        ProcessOutcome {
+                            exit_code: Some(127),
+                            timed_out: false,
+                            stdout: String::new(),
+                            stderr: format!("unscripted call to {program}"),
+                        }
+                    })
+                }
+            })),
+            downloader(),
+            memory(),
+        );
+        runner.request_refresh(repo.path()).expect("refresh");
+        wait_until_idle(&runner, repo.path()).await;
+        // The failure point is pinned by the call sequence (the
+        // subscriber-capture mechanism proved timing-fragile under
+        // parallel cells): the second reflog read happens ONLY after the
+        // HEAD re-verify passed, and the only exits after it are the
+        // marker compare (fail) or publish (artifact). No artifact +
+        // reflog == 2 + index == 1 therefore means the marker compare
+        // refused the publish — no other gate can produce this shape.
+        assert!(
+            served_artifact(repo.path()).is_none(),
+            "nothing is published under a drifted marker"
+        );
+        assert_eq!(
+            index_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the index ran before the marker re-read"
+        );
+        assert_eq!(
+            rev_parse_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "HEAD was captured and re-verified (and matched, so the sha check passed)"
+        );
+        assert_eq!(
+            reflog_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the marker was captured at job start and re-read at publish"
+        );
     });
 }
 
@@ -614,6 +892,91 @@ fn runner_cached_artifact_enforces_current_jdk_expectation() {
             .await
             .expect("serves");
         assert_eq!(served.head_sha, GIT_SHA);
+    });
+}
+
+#[test]
+fn runner_lookup_poll_does_not_duplicate_work() {
+    // The lookup path submits IDEMPOTENTLY: a poll during an active build
+    // never schedules a second full run (OCR r2 on runner.rs), and once
+    // the run ends in FAILURE the next poll submits again — the decline
+    // arm must not wedge the caller. Discriminating shape: under the old
+    // unconditional submission the mid-run poll promotes a second job and
+    // the index runs twice.
+    let runtime = paused();
+    runtime.block_on(async move {
+        let repo = tmp();
+        worktree(repo.path());
+        let cache = tmp();
+        let index_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let release = Arc::new(tokio::sync::Notify::new());
+        let index_counted = Arc::clone(&index_calls);
+        let release_run = Arc::clone(&release);
+        let behavior = move |spec: &ProcessSpec| -> BoxFuture {
+            let output = argument_after(spec, "--output").expect("--output");
+            let call = index_counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let release = Arc::clone(&release_run);
+            Box::pin(async move {
+                if call == 0 {
+                    // park the FIRST run until the test releases it: the
+                    // poll happens while this run is active
+                    let notified = release.notified();
+                    tokio::pin!(notified);
+                    notified.await;
+                }
+                // fail the run: no .scip is written, exit is nonzero —
+                // nothing publishes, so the next lookup is a miss
+                let _ = output;
+                ProcessOutcome {
+                    exit_code: Some(1),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: "simulated indexer failure".into(),
+                }
+            })
+        };
+        let runner = ScipJavaRunner::new(
+            fast_runner_config(cache.path()),
+            scripted_runner(behavior),
+            downloader(),
+            memory(),
+        );
+        runner.request_refresh(repo.path()).expect("refresh");
+        // wait for the first index run to actually start
+        for _ in 0..1_000 {
+            if index_calls.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            index_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the first index run is active"
+        );
+        // poll while the build is active: flushing, and NO duplicate job
+        match runner.lookup(repo.path(), GIT_SHA).await {
+            Err(ScipError::WorkspaceFlushing { .. }) => {}
+            other => panic!("expected WorkspaceFlushing during the active build, got {other:?}"),
+        }
+        release.notify_one();
+        wait_until_idle(&runner, repo.path()).await;
+        assert_eq!(
+            index_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the mid-run poll must not schedule a second index run"
+        );
+        // after the failure the root is idle again: the next poll submits
+        match runner.lookup(repo.path(), GIT_SHA).await {
+            Err(ScipError::WorkspaceFlushing { .. }) => {}
+            other => panic!("expected WorkspaceFlushing on the post-failure miss, got {other:?}"),
+        }
+        wait_until_idle(&runner, repo.path()).await;
+        assert_eq!(
+            index_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a post-failure lookup must submit a new job"
+        );
     });
 }
 
@@ -897,7 +1260,14 @@ fn runner_cancel_mid_run_publishes_nothing() {
 
 #[test]
 fn ingest_pipeline_serves_queryable_union_view() {
-    // end-to-end: the served artifact answers a constructor-union query
+    // end-to-end: the served artifact answers a constructor-union query.
+    // The fixture carries BOTH a class occurrence and its `<init>`
+    // constructor occurrence, and the cell resolves the constructor
+    // through constructor_alias into the class union on the SERVED
+    // artifact — a pipeline regression that drops constructor occurrences
+    // before conversion cannot pass this cell (OCR r2: previously only
+    // the document count and language metadata were asserted and the
+    // fixture had no constructor at all).
     let runtime = paused();
     runtime.block_on(async move {
         let repo = tmp();
@@ -905,7 +1275,7 @@ fn ingest_pipeline_serves_queryable_union_view() {
         let cache = tmp();
         let runner = ScipJavaRunner::new(
             fast_runner_config(cache.path()),
-            scripted_runner(default_index_behavior()),
+            scripted_runner(union_index_behavior()),
             downloader(),
             memory(),
         );
@@ -921,5 +1291,22 @@ fn ingest_pipeline_serves_queryable_union_view() {
             .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))
             .expect("documents");
         assert_eq!(documents, 1);
+        // constructor -> constructor_alias -> class union: the combined
+        // result includes BOTH the class occurrence and the constructor
+        // occurrence attributed to the class
+        let via_alias: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM union_occurrences u \
+                 JOIN constructor_alias ca ON ca.class_symbol_id = u.union_symbol_id \
+                 JOIN symbols ctor ON ctor.id = ca.method_symbol_id \
+                 WHERE ctor.symbol LIKE '%`<init>`().'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("constructor-anchored union rows");
+        assert_eq!(
+            via_alias, 2,
+            "the served artifact must answer the constructor-union query"
+        );
     });
 }

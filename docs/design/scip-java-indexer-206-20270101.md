@@ -128,8 +128,17 @@ typed `WorkspaceFlushing` error while regeneration runs; a matching HEAD
 whose artifact does not satisfy the CURRENT `expected_jdk` (against the
 persisted observed set) ALSO flushes — a cached artifact cannot serve
 under an expectation it was never verified against. HEAD is re-verified at
-publish: a checkout mid-job fails the run loudly rather than publishing
-changed-revision contents under the captured HEAD. Served paths are
+publish, together with a checkout-stability marker (the HEAD reflog's top
+entry, captured at job start and re-read at publish): a checkout mid-job
+fails the run loudly rather than publishing changed-revision contents
+under the captured HEAD — including the leave-and-return shape (A→B→A)
+where the sha comparison alone sees no change. The marker is
+deliberately conservative and fail-closed: unavailable or empty reflog
+output fails the run (no reflog, no revision-stability proof), and
+same-commit symref touches or reflog pruning also fail it (bounded
+false-fail, never wrong data — see Residuals). Uncommitted working-tree
+edits during a run are not checkouts and stay outside this check. Served
+paths are
 generation-suffixed (`<language>.<head>.<gen>.sqlite`, one immutable file
 per publish): lookup serves the newest generation for the head, and a
 superseded generation goes missing rather than silently changing content
@@ -160,8 +169,15 @@ cancelled, running jobs are group-killed, the queue rejects new submissions
 abort mid-job finalizes the job and group-kills via a drop guard (the daemon
 scheduler's `FinishOnDrop` invariant) (R#F4). All durations, the clock and
 the memory probe are injectable (`SchedulerConfig`-style config + trait
-seams), so the debounce/eviction/timeout cells run in seconds, not CI hours
-(R#F9).
+seams), so the debounce/eviction/timeout cells run in seconds, not CI
+hours (R#F9) — with deliberate exceptions, all fixed constants whose
+cells discriminate AT the real value: the install-lock staleness
+threshold and the download-sweep age gate (both 15 minutes — the lock
+cells discriminate via the mtime-anchored steal and the fresh-lock
+observe window, the sweep cells via touch-aging; an injected small
+value would let arrival-anchored code pass green), and the
+checkout-marker git calls' 10-second timeout (their fail-closed shape
+is the contract, not their speed) — OCR round-2 plan review.
 
 R9 — Ingestion. SCIP proto (the scip-code schema as emitted by v0.14.2,
 including BOTH typed-range oneofs — `typed_range` (`single_line_range` /
@@ -193,18 +209,22 @@ their key layout (R#N2):
   so same-id locals from different files are distinct rows, never merged.
   The `enclosing_symbol` field is not stored as a column: it exists only
   for locals in the wire schema, and the enclosing definition is derived
-  from the occurrence rows' `enc_*` ranges (which overlap the parent's
-  definition range) — a ~3.9 MB saving on the real corpus that the
-  ceiling demanded.
+  from the occurrence rows' `enc_*` ranges WHERE PRESENT — an occurrence
+  without an enclosing range (locals included) stores NULL `enc_*`, so
+  the derivation covers only occurrences that carry one and an adapter
+  must fall back (e.g. a document-scoped lookup) for the rest — a ~3.9
+  MB saving on the real corpus that the ceiling demanded.
 - `documents` (rowid; `UNIQUE(relative_path)`).
 - `definitions` — `WITHOUT ROWID`, PK
-  `(document_id, start_line, start_character, symbol_id, roles)`:
-  `get_symbols_overview` reads per-document, position-ordered; `roles` is in
-  the PK because the axis-1 index emits duplicate (symbol, document, range)
-  definition rows with differing roles (R#D-new-1). Exact duplicates
-  (identical in every key column) are deduped and warned rather than
-  failing the conversion — the sibling occurrences table tolerates them by
-  design (OCR round-1 finding on ingest.rs:506).
+  `(document_id, start_line, start_character, end_line, end_character,
+  symbol_id, roles)` — the end coordinates are in the key, so
+  definitions sharing a start but differing in their end stay distinct
+  rows: `get_symbols_overview` reads per-document, position-ordered;
+  `roles` is in the PK because the axis-1 index emits duplicate (symbol,
+  document, range) definition rows with differing roles (R#D-new-1).
+  Exact duplicates (identical in every key column) are deduped and
+  warned rather than failing the conversion — the sibling occurrences
+  table tolerates them by design (OCR round-1 finding on ingest.rs:506).
 - `occurrences` — ordinary rowid table (the axis-1 index emits duplicate
   (symbol, document, range) occurrence pairs with differing roles; a
   clustered PK would silently drop them — R#D-new-1) with ONE index
@@ -357,6 +377,13 @@ Discriminating tests; each names the line-level defect it catches.
 | `ensure_installed_heals_a_corrupt_cache` | corrupt cache wedges every future job (OCR r1) |
 | `ensure_installed_sweeps_crash_leaked_downloads` | crash-leaked partial downloads accumulate (OCR r2) |
 | `runner_rejects_non_hex_head` | caller-supplied head_sha escapes the artifact directory (OCR r2) |
+| `runner_head_drift_fails_before_publish` | a checkout mid-job publishes changed-revision contents under the captured HEAD (the cell asserts the index ran and rev-parse was read twice — CodeRabbit r2) |
+| `runner_publish_refuses_leave_and_return_checkout` | an A→B→A checkout passes the HEAD re-verify and publishes the detour's contents under the returning HEAD (CodeRabbit r2) |
+| `runner_lookup_poll_does_not_duplicate_work` | a lookup poll during an active build schedules a duplicate full run; a post-failure poll stops submitting (CodeRabbit r2) |
+| `install_lock_wait_honors_cancellation` | a cancelled job waits out the install lock, blocking close()'s slot drain (CodeRabbit r2) |
+| `install_lock_staleness_anchored_to_lock_mtime` | lock staleness anchored to the waiter's arrival: an hours-old leaked lock costs the full wait, and a fresh lock is stolen (CodeRabbit r2) |
+| `ensure_installed_sweeps_before_cache_hit` | the crash-leaked temp sweep skips the cache-hit path (CodeRabbit r2) |
+| `ingest_pipeline_serves_queryable_union_view` | the end-to-end pipeline drops constructor occurrences before conversion (CodeRabbit r2) |
 | `ingest_size_under_ceiling` (synthetic corpus, CI) | interning regression → DB over R10 ceiling |
 | `ingest_meta_records_key` | served key not durable → post-restart lookups always flushing |
 | `check_failure_predicate_stderr_only_marker` | exit 0 + `No SCIP shards found` on stderr served as healthy |
@@ -427,6 +454,25 @@ Discriminating tests; each names the line-level defect it catches.
 - `ensure_installed` has no overall deadline; the `Downloader` seam carries
   no timeout parameter. The production downloader (3.3.3/3.3.4 wiring)
   must enforce its own deadline.
+- Checkout-stability marker, reflog-disabled worktrees: repos with
+  `core.logAllRefUpdates=false` (or a git shim without reflog support)
+  fail every job at the marker capture — fail-closed by design (the
+  OCR-r2 thread's instruction); the deployment boundary excludes
+  reflog-disabled worktrees.
+- Checkout-stability marker, conservative false-fails: same-commit
+  symref touches (`git checkout -b` at the same commit, `update-ref` to
+  the same sha) and mid-run `git gc` reflog pruning change the marker
+  while HEAD and content are identical — the run fails loudly. Bounded
+  false-fail, never wrong data: any mid-job HEAD-symref touch fails
+  rather than risking wrong-revision content.
+- Two same-language runner instances over one worktree can annihilate
+  each other's served artifacts at publish (the supersede removes every
+  other served file for the language). Within one runner the queue
+  serializes per root, so the shape requires duplicate same-language
+  runners — outside the contemplated one-runner-per-language deployment
+  — and the consequence is the dispositioned supersede family: zero
+  artifacts remain, the next lookup misses loudly and regenerates;
+  never wrong data.
 - Eviction removes this runner's `{language}.*` artifacts and its own
   targetroot cache for an idle worktree — language-scoped since ensemble
   round-14, so a future one-runner-per-language deployment against a shared
