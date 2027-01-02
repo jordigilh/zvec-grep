@@ -79,8 +79,11 @@ BOM counts as content and keeps the file required; any read error also
 keeps it required, fail-closed). Bounded residuals of the lexical scan:
 javac preprocesses `\uXXXX` escapes before comment recognition, so a
 line comment containing `\u000A` followed by real code is a false
-EXCLUSION (the document lands in the extra set → warning, never a
-silent gate pass) and `\u002F\u002A`-escaped delimiters are a false
+EXCLUSION — the omission is caught by the gate ONLY when the index
+still carries the document (it then lands in the extra set → warning;
+if the indexer omits it too, the path is in neither set and the gate
+passes silently — the exact false-exclusion corner), and
+`\u002F\u002A`-escaped delimiters are a false
 REQUIRED (the pre-existing permanent-fail direction). Stated
 assumption: a non-compiled directory literally named `src` that is not
 gitignored (vendored examples) over-reports; accepted because the policy

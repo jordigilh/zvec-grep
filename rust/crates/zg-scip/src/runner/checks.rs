@@ -210,7 +210,11 @@ fn java_has_code_content(bytes: &[u8]) -> bool {
             b'/' => match chars.next() {
                 Some(b'/') => {
                     for c2 in chars.by_ref() {
-                        if c2 == b'\n' {
+                        // Java accepts CR, LF and CRLF as line
+                        // terminators: a bare CR must also end the
+                        // comment, or `// header\rclass App {}` would
+                        // consume the declaration as comment text
+                        if c2 == b'\r' || c2 == b'\n' {
                             break;
                         }
                     }
@@ -501,6 +505,18 @@ mod tests {
                     "src/main/java/com/example/Commented.java",
                     "// fully commented out\n/* nothing else */\n",
                 ),
+                // CR-only line terminator: Java accepts a bare CR, so
+                // the comment must END at it and the class stays
+                // REQUIRED (the LF-only scan consumed the declaration)
+                (
+                    "src/main/java/com/example/CrOnly.java",
+                    "// header\rclass CrOnly {}\r",
+                ),
+                // CRLF comment-only file stays declaration-less
+                (
+                    "src/main/java/com/example/CrlfCommented.java",
+                    "// fully commented out\r\n/* nothing else */\r\n",
+                ),
                 ("src/main/java/com/example/Empty.java", ""),
                 (
                     "src/main/java/com/example/package-info.java",
@@ -519,6 +535,14 @@ mod tests {
         assert!(
             !expected.contains("src/main/java/com/example/Commented.java"),
             "a comments-only file is declaration-less and not required"
+        );
+        assert!(
+            expected.contains("src/main/java/com/example/CrOnly.java"),
+            "a bare CR ends a line comment: the class after it stays required"
+        );
+        assert!(
+            !expected.contains("src/main/java/com/example/CrlfCommented.java"),
+            "a CRLF comments-only file is declaration-less and not required"
         );
         assert!(
             !expected.contains("src/main/java/com/example/Empty.java"),
@@ -543,7 +567,7 @@ mod tests {
                 ),
                 (
                     "src/test/resources/fixtures/Sample.java",
-                    "// resource fixture, never compiled\n",
+                    "// resource fixture, never compiled\nclass Sample {}\n",
                 ),
                 (
                     "target/generated-sources/annotations/com/example/Generated.java",
@@ -599,9 +623,18 @@ mod tests {
             &root,
             &[
                 ("src/main/java/com/example/App.java", "class App {}\n"),
-                ("src/main/resources/templates/Sample.java", "// template\n"),
-                ("src/it/resources/it/Sample.java", "// integration\n"),
-                ("module-a/src/main/resources/x/T.java", "// template\n"),
+                (
+                    "src/main/resources/templates/Sample.java",
+                    "// template\nclass Sample {}\n",
+                ),
+                (
+                    "src/it/resources/it/Sample.java",
+                    "// integration\nclass It {}\n",
+                ),
+                (
+                    "module-a/src/main/resources/x/T.java",
+                    "// template\nclass T {}\n",
+                ),
                 // a compiled Java PACKAGE literally named resources stays
                 // in the expected set — the windowed predicate must not
                 // over-match it
@@ -664,7 +697,10 @@ mod tests {
             &root,
             &[
                 ("module-a/src/main/java/A.java", "class A {}\n"),
-                ("module-a/src/test/resources/T.java", "// excluded\n"),
+                (
+                    "module-a/src/test/resources/T.java",
+                    "// excluded\nclass T {}\n",
+                ),
                 (
                     "module-a/target/generated-sources/x/B.java",
                     "// generated\nclass Gen {}\n",
