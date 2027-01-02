@@ -47,14 +47,14 @@ impl ScipJobExecutor for PipelineExecutor {
 /// siblings; the SQLite result renames over the served path. The served
 /// path is head-suffixed and therefore immutable per key: a concurrent
 /// regeneration for a different HEAD publishes its own file and cannot
-/// swap data under a served `(worktree, HEAD, language)` claim (finding M4).
+/// swap data under a served `(worktree, HEAD, language)` claim.
 struct WorkspacePaths {
     served: PathBuf,
     scip_tmp: PathBuf,
     sqlite_tmp: PathBuf,
     /// Armed until publish succeeds; Drop removes the per-job targetroot
     /// AND this job's tmp siblings on every other exit path — failure,
-    /// timeout, cancellation, panic (R2, finding M2; ensemble round-2: a
+    /// timeout, cancellation, panic
     /// failed job left its .scip tmp behind for the age sweep).
     targetroot: Option<PathBuf>,
 }
@@ -65,7 +65,7 @@ impl Drop for WorkspacePaths {
             // Offloaded, not inline: a Drop impl cannot spawn_blocking (no
             // runtime guarantee), and an inline remove_dir_all would stall
             // the async worker on exactly the failure paths this guard
-            // covers (finding A). Detached on purpose — the sweep at the
+            // covers. Detached on purpose — the sweep at the
             // next job start is the backstop if this thread dies first,
             // and Builder::spawn over thread::spawn makes creation
             // failure degrade to that backstop instead of aborting the
@@ -127,7 +127,7 @@ impl PipelineExecutor {
         let version_spec = ProcessSpec::new(binary_path.to_string_lossy())
             .arg("--version")
             // A --version call completes in milliseconds; a wedged JVM must
-            // not hold a slot for the 15-minute default (OCR round-5).
+            // not hold a slot for the 15-minute default.
             .timeout(Duration::from_secs(30));
         let version_outcome = tokio::select! {
             () = token.cancelled() => {
@@ -137,7 +137,7 @@ impl PipelineExecutor {
             outcome = self.process.run(version_spec) => outcome?,
         };
         // Exact token match: "0.14.20" or "0.14.2-rc1" must not pass a
-        // substring check against "0.14.2" (finding m9).
+        // substring check against "0.14.2".
         if !version_outcome
             .stdout
             .split_whitespace()
@@ -159,10 +159,9 @@ impl PipelineExecutor {
     /// from crashed jobs reaped here), tmp siblings swept by age at job
     /// start (a running job's fresh files are never touched; this job's
     /// own tmp is removed by the Drop guard or publish). All fs work runs
-    /// off the async workers (finding M3). The tmp names carry the job's
+    /// off the async workers. The tmp names carry the job's
     /// uuid: two jobs for one worktree (only possible through distinct
-    /// path spellings) cannot stomp each other's in-progress files (OCR
-    /// round-2 finding on pipeline.rs:167).
+    /// path spellings) cannot stomp each other's in-progress files.
     async fn prepare_workspace(
         &self,
         root: &Path,
@@ -187,7 +186,7 @@ impl PipelineExecutor {
             sweep_stale_tmp(&blocking_scip_dir, &blocking_language, sweep_age)?;
             std::fs::create_dir_all(&blocking_scip_dir)?;
             // The targetroot is created LAST: a failure in any earlier
-            // step leaves nothing unguarded behind (finding E).
+            // step leaves nothing unguarded behind.
             std::fs::create_dir_all(&blocking_targetroot)?;
             Ok(())
         })
@@ -197,9 +196,9 @@ impl PipelineExecutor {
         Ok(WorkspacePaths {
             // Head-suffixed: one immutable artifact per (worktree, HEAD,
             // language) key; a concurrent regeneration for another HEAD
-            // publishes a different file (finding M4). The path comes from
+            // publishes a different file. The path comes from
             // the shared helper so the writer cannot drift from the
-            // reader's lookup (OCR round-4 finding).
+            // reader's lookup.
             served: super::served_artifact_path(root, &language, head_sha),
             scip_tmp: scip_dir.join(format!("{language}.tmp.{job_id}.scip")),
             sqlite_tmp: scip_dir.join(format!("{language}.tmp.{job_id}.sqlite")),
@@ -301,7 +300,7 @@ impl PipelineExecutor {
             let sqlite_tmp = paths.sqlite_tmp.clone();
             // `index` is not used after this point: move it into the
             // closure instead of deep-cloning a potentially huge payload
-            // (OCR round-1 finding on pipeline.rs:283).
+            //.
             tokio::task::spawn_blocking(move || ingest::convert(&index, &sqlite_tmp, &options))
                 .await
                 .map_err(|error| ScipError::WorkerFailed(error.to_string()))??
@@ -313,7 +312,7 @@ impl PipelineExecutor {
     /// R6: rename the verified artifact over its head-suffixed served path,
     /// remove the transient .scip, supersede other heads' artifacts, and
     /// disarm the targetroot guard (its Drop still covers failure paths —
-    /// finding M2). All fs work runs off the async workers (finding M3).
+    /// finding M2). All fs work runs off the async workers.
     /// Cancellation after the gates may still publish: the artifact is
     /// fully verified and immutable per key, so serving it is always safe.
     async fn publish(
@@ -339,7 +338,7 @@ impl PipelineExecutor {
             // (R6).
             let _ = std::fs::remove_file(&scip_tmp);
             // Supersede other heads' artifacts: keep exactly one served
-            // file per worktree (finding M4).
+            // file per worktree.
             let keep = served
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -359,7 +358,7 @@ impl PipelineExecutor {
                         continue;
                     };
                     // 40- or 64-hex covers both SHA-1 and SHA-256 git
-                    // object formats (finding B); tmp files never match.
+                    // object formats; tmp files never match.
                     if matches!(stem.len(), 40 | 64) && stem.chars().all(|c| c.is_ascii_hexdigit())
                     {
                         let _ = std::fs::remove_file(entry.path());
@@ -394,9 +393,8 @@ impl PipelineExecutor {
             .cwd(root)
             .timeout(Duration::from_secs(10));
         // Cancellation is observed here, not only at the next checkpoint:
-        // a cancelled job must not block the slot drain on a wedged git
-        // (the same class as the indexer run — OCR round-5, closing the
-        // round-3 sibling-sweep miss).
+        // a cancelled job must not block the slot drain on a wedged git —
+        // every external call is bounded and cancellable.
         let outcome = tokio::select! {
             () = token.cancelled() => {
                 return Err(ScipError::JobCancelled);
@@ -416,8 +414,7 @@ impl PipelineExecutor {
 fn throw_if_cancelled(token: &CancellationToken) -> Result<(), ScipError> {
     if token.is_cancelled() {
         // JobCancelled, never QueueClosed: routine eviction/refresh
-        // cancellation must not read as a shutdown (OCR round-3 finding
-        // on pipeline.rs:387).
+        // cancellation must not read as a shutdown.
         return Err(ScipError::JobCancelled);
     }
     Ok(())
@@ -454,9 +451,9 @@ fn sweep_stale_targetroots(parent: &Path, max_age: Duration) -> Result<(), std::
     Ok(())
 }
 
-/// Reaps `{language}.tmp.*` siblings older than `max_age` (OCR round-2
-/// finding on pipeline.rs:167): a running job's fresh tmp files are never
-/// touched; a crashed job's leftovers age out like its targetroot.
+/// Reaps `{language}.tmp.*` siblings older than `max_age`: a running
+/// job's fresh tmp files are never touched; a crashed job's leftovers
+/// age out like its targetroot.
 fn sweep_stale_tmp(scip_dir: &Path, language: &str, max_age: Duration) -> std::io::Result<()> {
     let entries = match std::fs::read_dir(scip_dir) {
         Ok(entries) => entries,

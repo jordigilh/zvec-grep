@@ -184,12 +184,12 @@ impl ScipJobQueue {
     /// # Panics
     ///
     /// Panics outside a Tokio runtime context: the debounce task is
-    /// `tokio::spawn`ed (OCR round-1 finding on queue.rs:203). Call from
+    /// `tokio::spawn`ed. Call from
     /// within the runtime that owns the runner.
     ///
     /// The root must be canonical (the runner canonicalizes before
     /// queueing): distinct spellings of one worktree serialize
-    /// independently (OCR round-2 finding on pipeline.rs:167).
+    /// independently.
     pub fn request_refresh(&self, root: PathBuf) -> Result<(), ScipError> {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(ScipError::QueueClosed("the scip queue is shut down".into()));
@@ -305,7 +305,7 @@ async fn debounce_window(inner: Arc<QueueInner>, root: PathBuf) {
 /// running job for the same root keeps its slot and the new job waits.
 /// A request landing between the debounce loop's window read and this
 /// lock is subsumed — the job runs the current repo state regardless, so
-/// only up to one quiet-window quantum of delay can be lost (finding n14).
+/// only up to one quiet-window quantum of delay can be lost.
 fn promote(inner: &Arc<QueueInner>, root: &Path) {
     let mut state = lock(&inner.state);
     state.windows.remove(root);
@@ -354,7 +354,7 @@ async fn dispatch_loop(inner: Arc<QueueInner>) {
             // The gate is evaluated on every dispatch attempt (R#F3),
             // OUTSIDE the state lock: the production memory probe is
             // syscall-heavy and must not block refreshes and lookups
-            // waiting on the lock (OCR round-3 finding on queue.rs:363).
+            // waiting on the lock.
             let allowed = allowed_slots(&inner);
             let mut state = lock(&inner.state);
             if inner.closed.load(Ordering::Acquire) {
@@ -376,7 +376,7 @@ async fn dispatch_loop(inner: Arc<QueueInner>) {
             if entry.finished.load(Ordering::Acquire) || entry.job.cancellation.is_cancelled() {
                 // Drop the pending-map entry too: a granted-but-dead
                 // waiter must not leave its Arc in pending_by_root
-                // (ensemble round-1 finding on queue.rs:375).
+                // finding on queue.rs:375).
                 drop_pending(&mut state, &entry);
                 continue;
             }
@@ -389,7 +389,7 @@ async fn dispatch_loop(inner: Arc<QueueInner>) {
             // the gap before this fetch_add and return early. Benign by
             // construction — close's cancel pass covered this entry under
             // the lock, and run_job re-checks the token before executing —
-            // so the entry cannot escape cancellation (finding n12).
+            // so the entry cannot escape cancellation.
             inner.running.fetch_add(1, Ordering::AcqRel);
             inner.grants.notify_waiters();
             tokio::spawn(run_job(Arc::clone(&inner), entry));
@@ -601,8 +601,7 @@ mod tests {
             tokio::task::yield_now().await;
             tokio::time::advance(Duration::from_millis(10)).await;
             // The discriminating observable: exactly one execution ran —
-            // a debounce that never fires also leaves (0, 0) (OCR round-5
-            // finding on queue.rs:596).
+            // a debounce that never fires also leaves (0, 0).
             assert_eq!(executor.roots(), vec!["/wt".to_owned()]);
             assert_eq!(
                 queue_stats(&queue),
@@ -612,9 +611,8 @@ mod tests {
 
             // The cancel-and-replace arm of promote: with jobs deferred by
             // the memory gate, a second promote must cancel the first
-            // pending entry, leaving exactly one waiter (OCR round-2
-            // finding on queue.rs:582 — a promote that pushes without
-            // cancelling leaves two waiters here).
+            // pending entry, leaving exactly one waiter (a promote that
+            // pushes without cancelling leaves two waiters here).
             let memory = Arc::new(FakeMemory(StdMutex::new(0)));
             let (executor_deferred, _release) = RecordingExecutor::new();
             let dyn_deferred: Arc<dyn ScipJobExecutor> = executor_deferred.clone();
@@ -812,12 +810,96 @@ mod tests {
             // The discriminating observables: a no-op cancel_root would
             // let the dispatcher grant the entry once memory recovered —
             // the empty-waiters assertion alone cannot tell those apart
-            // (OCR round-2 finding on queue.rs:770).
+            //.
             assert!(
                 executor.roots().is_empty(),
                 "the cancelled entry must never execute"
             );
             assert!(!queue.is_active(&root));
+        });
+    }
+
+    #[test]
+    fn request_during_close_drain_is_rejected() {
+        // A refresh arriving WHILE close() is parked in its drain loop —
+        // the running job was cancelled but has not finished dying —
+        // must be rejected with QueueClosed: the closed flag swaps
+        // BEFORE the drain loop starts, so a late request can neither
+        // open a window nor strand a job past shutdown. The rejection
+        // must not disturb the drain itself.
+        struct LingeringOnCancel;
+        #[async_trait]
+        impl ScipJobExecutor for LingeringOnCancel {
+            async fn execute(&self, job: &ScipJob) -> JobOutcome {
+                // park until cancelled; then take a moment to die (the
+                // production pipeline parks on an external process)
+                job.cancellation.cancelled().await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                JobOutcome::Cancelled
+            }
+        }
+        let runtime = paused();
+        runtime.block_on(async move {
+            let memory = Arc::new(FakeMemory(StdMutex::new(u64::MAX)));
+            let queue = ScipJobQueue::new(
+                Arc::new(LingeringOnCancel) as Arc<dyn ScipJobExecutor>,
+                memory,
+                fast_config(),
+            );
+            let root = PathBuf::from("/wt");
+            queue.request_refresh(root.clone()).expect("submit");
+            // wait until the job is RUNNING (parked on its token), so
+            // close() has an occupied slot to drain
+            for _ in 0..1_000 {
+                if lock(&queue.inner.state).active_by_root.contains_key(&root) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(
+                lock(&queue.inner.state).active_by_root.contains_key(&root),
+                "the job must be running before close"
+            );
+
+            let closer_queue = queue.clone();
+            let closer = tokio::spawn(async move { closer_queue.close().await });
+            // wait until close() has begun: the closed flag swaps before
+            // the drain loop parks
+            for _ in 0..1_000 {
+                if queue.inner.closed.load(Ordering::Acquire) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            // close is parked in its drain loop right now (the job
+            // lingers 200ms after its cancellation)
+            assert!(
+                lock(&queue.inner.state).active_by_root.contains_key(&root),
+                "the drain is still in progress at the request"
+            );
+            match queue.request_refresh(PathBuf::from("/late")) {
+                Err(ScipError::QueueClosed(_)) => {}
+                other => panic!("expected QueueClosed during the drain, got {other:?}"),
+            }
+            // the rejected request must not open a window or enqueue
+            assert!(!queue.is_active(Path::new("/late")));
+
+            // the drain completes once the lingering job dies; close
+            // returns
+            for _ in 0..1_000 {
+                if closer.is_finished() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(closer.is_finished(), "close must return after the drain");
+            let _ = closer.await;
+            // post-close: still rejected, nothing active
+            assert!(matches!(
+                queue.request_refresh(root),
+                Err(ScipError::QueueClosed(_))
+            ));
+            assert!(!queue.is_active(Path::new("/wt")));
         });
     }
 }

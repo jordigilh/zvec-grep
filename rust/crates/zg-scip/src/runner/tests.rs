@@ -283,8 +283,7 @@ fn runner_head_mismatch_flushing_then_serves() {
 fn runner_rejects_non_hex_head() {
     // A caller-supplied head_sha is interpolated into the served
     // artifact's filename: anything that is not a git object id must be
-    // rejected before the filesystem sees it (OCR round-2 finding on
-    // runner.rs:124).
+    // rejected before the filesystem sees it.
     let runtime = paused();
     runtime.block_on(async move {
         let repo = tmp();
@@ -304,7 +303,7 @@ fn runner_rejects_non_hex_head() {
             // full length, non-hex character
             "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
             // uppercase spelling passes hexdigit but never matches the
-            // lowercase git output — rejected (OCR round-6 finding)
+            // lowercase git output — rejected
             "0123456789ABCDEF0123456789ABCDEF01234567",
         ];
         for bad in bad_heads {
@@ -455,7 +454,7 @@ fn runner_publish_supersedes_other_heads() {
         let scip_dir = repo.path().join(".zvec-grep/scip");
         std::fs::create_dir_all(&scip_dir).expect("create scip dir");
         // leftover artifacts from older HEADs: one SHA-1 (40-hex) and one
-        // SHA-256 (64-hex) repo shape (finding B)
+        // SHA-256 (64-hex) repo shape
         let stale_sha1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let stale_artifact = scip_dir.join(format!("java.{stale_sha1}.sqlite"));
         std::fs::write(&stale_artifact, b"old head artifact").expect("write");
@@ -477,7 +476,7 @@ fn runner_publish_supersedes_other_heads() {
 
         // the new HEAD's artifact exists; the old heads' are superseded, so
         // a served (worktree, HEAD, language) claim can never swap data
-        // under a consumer (finding M4)
+        // under a consumer
         assert!(scip_dir.join(served_file()).exists());
         assert!(
             !stale_artifact.exists(),

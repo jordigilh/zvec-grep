@@ -84,10 +84,9 @@ CREATE TABLE definitions (
     roles INTEGER NOT NULL,
     -- The full range is in the key: a whole-declaration definition and a
     -- name-token definition emitted at the same start are distinct rows,
-    -- and only truly identical rows dedup (OCR round-6 finding on
-    -- ingest.rs:512); roles stays in the key because the axis-1 index
-    -- emits duplicate (symbol, document, range) definition rows with
-    -- DIFFERING roles (R#D-new-1).
+    -- and only truly identical rows dedup; roles stays in the key because
+    -- the real corpus emits duplicate (symbol, document, range)
+    -- definition rows with DIFFERING roles.
     PRIMARY KEY (document_id, start_line, start_character, end_line, end_character, symbol_id, roles)
 ) WITHOUT ROWID;
 CREATE TABLE occurrences (
@@ -156,7 +155,7 @@ pub fn convert(
     // Atomic reservation: create_new fails if the target exists, so the
     // "must not already exist" invariant is enforced, not advisory, and
     // the error cleanup below can only ever delete a file this call
-    // created (OCR round-6 finding on ingest.rs:161).
+    // created.
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -176,10 +175,8 @@ pub fn convert(
         })?;
     let result = convert_into_new_file(index, sqlite_path, options);
     if result.is_err() {
-        // A partially built artifact must not linger: the caller's tmp is
-        // job-unique, but a failed conversion still removes its own
-        // partial output on every error path (OCR round-5 finding on
-        // ingest.rs:161).
+        // A partially built artifact must not linger: a failed conversion
+        // removes its own partial output on every error path.
         let _ = std::fs::remove_file(sqlite_path);
     }
     result
@@ -334,8 +331,7 @@ fn insert_documents<'a>(
 /// for occurrence/relationship symbols that carry no `SymbolInformation`
 /// entry — they get metadata-free rows (R9). A symbol appearing in BOTH a
 /// document's symbols and `external_symbols` keeps its first-seen metadata
-/// and gains the external flag (the two lists are not guaranteed disjoint;
-/// OCR round-1 finding on ingest.rs:310).
+/// and gains the external flag: the two lists are not guaranteed disjoint.
 fn insert_symbol_row(
     statement: &mut rusqlite::Statement,
     interner: &mut Interner,
@@ -397,7 +393,7 @@ fn insert_symbol_information(
     }
     // A symbol in BOTH a document's symbols and external_symbols keeps its
     // document metadata and gains the external flag — the lists are not
-    // guaranteed disjoint (OCR round-1 finding on ingest.rs:310).
+    // guaranteed disjoint.
     let mut flag_statement = transaction
         .prepare("UPDATE symbols SET is_external = 1 WHERE id = ? AND is_external = 0")
         .map_err(ScipError::from)?;
@@ -480,10 +476,10 @@ fn insert_relationships(
         .map_err(ScipError::from)?;
     // scip-java can emit the same (subject, related) pair from several
     // documents with DIFFERING flags: OR-merge them instead of first-wins
-    // dropping the later sets (OCR round-1 finding on ingest.rs:412).
+    // dropping the later sets.
     // External symbols' relationships are collected too — the schema
     // allows relationships on `external_symbols` entries and dropping
-    // them would silently under-serve find-references (ensemble round-1).
+    // them would silently under-serve find-references.
     let mut merged: HashMap<(i64, i64), [bool; 4]> = HashMap::new();
     for document in &index.documents {
         for information in &document.symbols {
@@ -531,11 +527,10 @@ fn insert_relationships(
 }
 
 /// Dedups truly identical definition occurrences so a duplicate emitter
-/// cannot fail the conversion; duplicates are counted and warned (OCR
-/// round-1 finding on ingest.rs:506). The key matches the table's PRIMARY
-/// KEY exactly — the full range plus roles — so near-duplicates (same
-/// start, different end) are preserved as distinct rows, never dropped
-/// (OCR round-6 finding on ingest.rs:512).
+/// cannot fail the conversion; duplicates are counted and warned. The key
+/// matches the table's PRIMARY KEY exactly — the full range plus roles —
+/// so near-duplicates (same start, different end) are preserved as
+/// distinct rows, never dropped.
 struct DefinitionDedup {
     seen: BTreeSet<(i64, i32, i32, i32, i32, i64, i32)>,
     duplicates: usize,
@@ -612,7 +607,7 @@ fn insert_occurrences(
     // method symbol (R9).
     let mut alias_pending: BTreeSet<(i64, String)> = BTreeSet::new();
     // Rangeless occurrences are unsendable; a non-zero count warns so the
-    // silent-drop class is observable (finding n16).
+    // silent-drop class is observable.
     let mut rangeless = 0usize;
     let mut definitions = DefinitionDedup::new();
 
@@ -638,7 +633,7 @@ fn insert_occurrences(
             let Some(range) = occurrence.resolved_range() else {
                 // An occurrence without a usable range cannot be served;
                 // counted and warned below so the drop is never silent
-                // (finding n16).
+                //.
                 rangeless += 1;
                 continue;
             };
@@ -679,10 +674,8 @@ fn insert_occurrences(
                 && let Some(class_symbol) = constructor_class_symbol(&occurrence.symbol)
             {
                 // One alias per constructor method symbol, deduped from
-                // the per-call-site occurrences (R9). The substring
-                // precheck keeps the ~99% non-constructor occurrences out
-                // of the parse's allocations (OCR round-8 finding on
-                // symbol.rs:73).
+                // the per-call-site occurrences
+                // .
                 alias_pending.insert((symbol_id, class_symbol));
             }
         }
@@ -751,15 +744,13 @@ fn joined(values: &[String]) -> Option<String> {
 /// is absent (the caller decides whether that means "not indexed" or
 /// "flushing"). An unreadable-but-present artifact (corrupt, truncated,
 /// wrong schema) is ALSO `None` — regeneration self-heals it — but is
-/// warned first so the class is observable (OCR round-6 finding on
-/// ingest.rs:698). Opens read-only: the read path must never materialize a
-/// placeholder artifact (finding n11).
+/// warned first so the class is observable. Opens read-only: the read
+/// path must never materialize a placeholder artifact.
 #[must_use]
 pub fn read_meta(sqlite_path: &Path, key: &str) -> Option<String> {
     // Open failures are silent: the absent-artifact case is the common
     // "not indexed" path. Corruption surfaces at the query below (SQLite
-    // opens lazily), where it is warned so the class is observable (OCR
-    // round-6 finding on ingest.rs:698).
+    // opens lazily), where it is warned so the class is observable.
     let connection =
         Connection::open_with_flags(sqlite_path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     match connection.query_row("SELECT value FROM meta WHERE key = ?", [key], |row| {
@@ -782,7 +773,7 @@ pub fn read_meta(sqlite_path: &Path, key: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::proto::{
-        Document, Metadata, Occurrence, Relationship, SingleLineRange, ToolInfo,
+        Document, Metadata, MultiLineRange, Occurrence, Relationship, SingleLineRange, ToolInfo,
         occurrence::TypedRange,
     };
     use tempfile::TempDir;
@@ -982,8 +973,7 @@ mod tests {
     #[test]
     fn ingest_relationship_flags_or_merge_across_documents() {
         // The same (subject, related) pair emitted from two documents with
-        // DIFFERING flags merges, not first-wins (OCR round-1 finding on
-        // ingest.rs:412).
+        // DIFFERING flags merges, not first-wins.
         let mut index = fixture_index();
         let mut second = index.documents[0].clone();
         second.relative_path = "src/main/java/com/example/Other.java".into();
@@ -1026,9 +1016,9 @@ mod tests {
     fn ingest_duplicate_identical_definitions_do_not_fail_convert() {
         // An index emitting the same definition occurrence twice must not
         // crash the conversion; the duplicate is dropped and counted
-        // (OCR round-1 finding on ingest.rs:506). A near-duplicate — same
+        //. A near-duplicate — same
         // start and roles, different end — is a distinct row, never
-        // deduped (OCR round-6 finding on ingest.rs:512).
+        // deduped.
         let mut index = fixture_index();
         let duplicate = index.documents[0].occurrences[0].clone();
         index.documents[0].occurrences.push(duplicate);
@@ -1075,8 +1065,7 @@ mod tests {
     #[test]
     fn ingest_overlapping_external_symbol_gains_the_flag() {
         // A symbol in BOTH a document's symbols and external_symbols keeps
-        // its document metadata and gains the external flag (OCR round-1
-        // finding on ingest.rs:310).
+        // its document metadata and gains the external flag.
         let mut index = fixture_index();
         let greet = index.documents[0]
             .symbols
@@ -1230,6 +1219,111 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ingest_degenerate_multi_line_range_and_cross_encoding_dedup() {
+        // A multi_line_range spanning zero lines (start_line == end_line)
+        // is degenerate but valid per the schema's consumer-MUST; the
+        // ingest must land it in occurrences exactly like its
+        // single-line spelling (the proto.rs cell covers only the
+        // DECODE; every other ingest cell uses single-line ranges).
+        // The same definition emitted once in each encoding resolves to
+        // one identical definitions PRIMARY KEY: the dedup must collapse
+        // the pair (a raw-form-based dedup would collide on the PK and
+        // fail the whole conversion), while a genuinely multi-line
+        // definition survives as its own row.
+        let mut index = fixture_index();
+        let class_symbol = format!("{PKG}com/example/Greeter#");
+        let string_symbol = "scip-java maven jdk 25 java/lang/String#".to_owned();
+
+        // zero-line multi-line reference: lands in occurrences verbatim
+        index.documents[0].occurrences.push(Occurrence {
+            range: vec![],
+            symbol: string_symbol,
+            symbol_roles: 0,
+            enclosing_range: vec![],
+            typed_range: Some(TypedRange::MultiLine(MultiLineRange {
+                start_line: 7,
+                start_character: 3,
+                end_line: 7,
+                end_character: 9,
+            })),
+            typed_enclosing_range: None,
+        });
+        // the class definition re-emitted in degenerate multi-line form —
+        // identical resolved range to its single-line spelling above
+        index.documents[0].occurrences.push(Occurrence {
+            range: vec![],
+            symbol: class_symbol.clone(),
+            symbol_roles: proto::SYMBOL_ROLE_DEFINITION,
+            enclosing_range: vec![],
+            typed_range: Some(TypedRange::MultiLine(MultiLineRange {
+                start_line: 2,
+                start_character: 13,
+                end_line: 2,
+                end_character: 20,
+            })),
+            typed_enclosing_range: None,
+        });
+        // a genuinely multi-line whole-declaration definition: its own row
+        index.documents[0].occurrences.push(Occurrence {
+            range: vec![],
+            symbol: class_symbol,
+            symbol_roles: proto::SYMBOL_ROLE_DEFINITION,
+            enclosing_range: vec![],
+            typed_range: Some(TypedRange::MultiLine(MultiLineRange {
+                start_line: 2,
+                start_character: 13,
+                end_line: 4,
+                end_character: 1,
+            })),
+            typed_enclosing_range: None,
+        });
+
+        let dir = TempDir::new().expect("tempdir");
+        let sqlite_path = dir.path().join("java.sqlite");
+        let stats = convert(&index, &sqlite_path, &options()).expect("convert");
+        // 5 baseline occurrences + the 3 added
+        assert_eq!(stats.occurrences, 8);
+        // 4 baseline definitions + the real multi-line declaration; the
+        // degenerate re-emission deduped against its single-line twin
+        assert_eq!(stats.definitions, 5);
+
+        let connection = Connection::open(&sqlite_path).expect("open");
+        // the zero-line multi-line range landed like a single-line row
+        let degenerate: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM occurrences WHERE start_line = 7 \
+                 AND start_character = 3 AND end_line = 7 AND end_character = 9",
+                [],
+                |row| row.get(0),
+            )
+            .expect("degenerate row");
+        assert_eq!(degenerate, 1);
+        // exactly one definition row at the single-line-equivalent range:
+        // the cross-encoding pair collapsed
+        let collapsed: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM definitions d JOIN symbols s ON s.id = d.symbol_id \
+                 WHERE s.symbol LIKE '%com/example/Greeter#' AND d.start_line = 2 \
+                 AND d.start_character = 13 AND d.end_line = 2 AND d.end_character = 20",
+                [],
+                |row| row.get(0),
+            )
+            .expect("collapsed row");
+        assert_eq!(collapsed, 1);
+        // the real multi-line definition survived as its own row
+        let whole_decl: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM definitions d JOIN symbols s ON s.id = d.symbol_id \
+                 WHERE s.symbol LIKE '%com/example/Greeter#' AND d.start_line = 2 \
+                 AND d.end_line = 4",
+                [],
+                |row| row.get(0),
+            )
+            .expect("whole-declaration row");
+        assert_eq!(whole_decl, 1);
+    }
+
     /// P1 (DD D6): real-index perf probe against the spike's 29 MB
     /// `java-analysis-adapter/index.scip`. Not part of CI; run with
     /// `cargo test -p zg-scip -- --ignored probe_real_index_perf` and
@@ -1291,7 +1385,7 @@ mod tests {
     /// deprecated `enclosing_range` field (tag 7) must produce non-NULL
     /// enc_* columns, and the hand-tagged `SymbolInformation` fields must
     /// decode non-default — a wrong tag would silently decode all of these
-    /// to defaults (OCR round-5 refutation; ensemble round-1 extension).
+    /// to defaults.
     fn assert_proto_receipts(sqlite_path: &Path, stats: &ConvertStats) {
         let connection = rusqlite::Connection::open(sqlite_path).expect("open probe artifact");
         let project_root: String = connection

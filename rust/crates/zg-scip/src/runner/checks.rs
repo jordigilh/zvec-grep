@@ -160,11 +160,10 @@ pub fn expected_document_set(root: &Path) -> Result<BTreeSet<String>, std::io::E
         }
         let components: Vec<&str> = path_string.split('/').collect();
         // Resource trees are copied verbatim, never compiled — the
-        // `src/<scope>/resources` window excludes them (the spike's
-        // src/test/resources shape generalized; DD R4 amendment). A
-        // compiled package literally named `resources` under a source
-        // root stays expected; the adversarial package-named-`src`
-        // over-match is the receipted R#N6 residual.
+        // `src/<scope>/resources` window excludes them. A compiled
+        // package literally named `resources` under a source root stays
+        // expected; the adversarial package-named-`src` over-match is a
+        // documented residual.
         if has_embedded_resources(&components) {
             continue;
         }
@@ -189,10 +188,10 @@ fn has_sequence(components: &[&str], sequence: &[&str]) -> bool {
 /// can never appear in the index. The WINDOW shape — not "any resources
 /// after src" — is load-bearing: a compiled Java package literally named
 /// `resources` under a source root (`src/main/java/com/example/resources/`)
-/// must stay in the expected set (rule-11 retry; ensemble round-16 4/4).
-/// A compiled package literally named `src` re-triggering the window is
-/// the owner-dispositioned residual (bounded warning-path consequence;
-/// the complete fix needs pom.xml parsing — issue #181).
+/// must stay in the expected set. A compiled package literally named
+/// `src` re-triggering the window is an owner-dispositioned residual
+/// (bounded warning-path consequence; the complete fix needs pom.xml
+/// parsing, tracked in the design record's residuals section).
 fn has_embedded_resources(components: &[&str]) -> bool {
     components
         .windows(3)
@@ -491,7 +490,7 @@ mod tests {
     fn check_docset_excludes_all_resource_trees() {
         // ANY src/<scope>/resources tree is copied verbatim, never compiled —
         // a .java fixture under src/main/resources must not fail a healthy
-        // index (ensemble round-15; generalizes the test-resources
+        // index; generalizes the test-resources
         // exclusion of the adopted policy).
         let dir = tempfile::TempDir::new().expect("tempdir");
         let root = dir.path().join("repo");
@@ -504,7 +503,7 @@ mod tests {
                 ("module-a/src/main/resources/x/T.java", "// template\n"),
                 // a compiled Java PACKAGE literally named resources stays
                 // in the expected set — the windowed predicate must not
-                // over-match it (rule-11 retry cell)
+                // over-match it
                 (
                     "src/main/java/com/example/resources/Thing.java",
                     "package com.example.resources;\n",
@@ -537,7 +536,7 @@ mod tests {
         );
         // a real git repo whose local exclude ignores target/: with
         // git_exclude left at its default, the walk silently drops the
-        // generated-sources arm (finding M1)
+        // generated-sources arm
         let git = std::process::Command::new("git")
             .arg("init")
             .arg("-q")
@@ -700,5 +699,48 @@ mod tests {
         ]);
         let observed = check_compiler_identity(&index, Some(17), Path::new("/repo")).expect("pass");
         assert_eq!(observed, vec![17, 25]);
+    }
+
+    #[test]
+    fn check_docset_ignores_dot_ignore_and_parent_gitignore() {
+        // Two more of the five ignore doors: a root `.ignore` file and
+        // a PARENT-directory .gitignore would each silently kill the
+        // generated-sources arm if the walk respected them (the
+        // .gitignore and .git/info/exclude doors are covered by the
+        // cells above). The root is a real git repo so the gitignore
+        // machinery is armed; the walk root is `repo`, and `parents`
+        // must stop it from ever consulting the parent's ignore file.
+        let dir = TempDir::new().expect("tempdir");
+        let parent = dir.path().join("parent");
+        let root = parent.join("repo");
+        write_tree(&parent, &[(".gitignore", "target/\n")]);
+        write_tree(
+            &root,
+            &[
+                (".ignore", "target/\n"),
+                ("src/main/java/com/example/App.java", "class App {}\n"),
+                (
+                    "target/generated-sources/annotations/com/example/Gen.java",
+                    "// generated\n",
+                ),
+            ],
+        );
+        let git = std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .current_dir(&root)
+            .output()
+            .expect("git init");
+        assert!(git.status.success(), "git init failed: {git:?}");
+
+        let expected = expected_document_set(&root).expect("walk");
+        assert_eq!(
+            expected,
+            BTreeSet::from([
+                "src/main/java/com/example/App.java".to_owned(),
+                "target/generated-sources/annotations/com/example/Gen.java".to_owned(),
+            ]),
+            "the root .ignore and the parent .gitignore must not kill the generated-sources arm"
+        );
     }
 }

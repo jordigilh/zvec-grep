@@ -145,9 +145,8 @@ impl ProcessRunner for GroupProcessRunner {
             // Pipes are owned handles taken from the child: both read
             // CONCURRENTLY with the wait — a sequential drain deadlocks
             // when the child fills one pipe before exiting (a verbose
-            // Maven run writes >64 KiB to stderr; OCR round-3 finding on
-            // process.rs:148), and the buffers fill even when the timeout
-            // drops this future mid-read.
+            // Maven run writes >64 KiB to stderr), and the buffers fill
+            // even when the timeout drops this future mid-read.
             let stdout_read = async {
                 if let Some(mut pipe) = stdout_pipe {
                     let _ = pipe.read_to_end(&mut stdout_buffer).await;
@@ -165,9 +164,8 @@ impl ProcessRunner for GroupProcessRunner {
                 // threads) keeps the pipes open past the direct child's
                 // exit — read_to_end would block until the timeout and a
                 // successful run would be misreported as timed_out, and
-                // the survivors would orphan (D3 covers success too;
-                // ensemble round-13 HIGH). After the kill the pipes close
-                // and the reads complete at EOF.
+                // the survivors would orphan. After the kill the pipes
+                // close and the reads complete at EOF.
                 let _ = guard.child.as_mut().expect("child present").kill();
                 status
             };
@@ -213,8 +211,7 @@ mod tests {
     async fn captures_large_stderr_without_deadlock() {
         // A verbose Maven run writes more than the OS pipe buffer to
         // stderr before exiting; a sequential drain deadlocks (the child
-        // blocks on the full pipe, stdout never EOFs, the run times out)
-        // (OCR round-3 finding on process.rs:148).
+        // blocks on the full pipe, stdout never EOFs, the run times out).
         let runner = GroupProcessRunner;
         let spec = ProcessSpec::new("sh")
             .arg("-c")
@@ -236,7 +233,7 @@ mod tests {
         // inherits stdout and sleeps. Without the post-reap group-kill the
         // pipes stay open, read_to_end blocks, and the timeout fires — a
         // successful run misreported as timed_out, with the grandchild
-        // orphaned (ensemble round-13 HIGH on process.rs:150).
+        // orphaned.
         let marker = "sleep 987655";
         let _ = tokio::process::Command::new("pkill")
             .arg("-f")
@@ -345,5 +342,36 @@ mod tests {
             .expect("run");
         assert_eq!(outcome.exit_code, Some(0));
         assert_eq!(outcome.stdout.lines().next(), Some("42"));
+    }
+
+    #[tokio::test]
+    async fn captures_large_stdout_without_deadlock() {
+        // The stderr-side cell (captures_large_stderr_without_deadlock)
+        // covers a verbose Maven run's stderr; the STDOUT arm is a
+        // separate surface of the same drain. A child interleaving
+        // >64 KiB writes on BOTH pipes deadlocks a sequential drain in
+        // either read order: stdout-first deadlocks when the child
+        // blocks on the full stderr pipe mid-stream, stderr-first
+        // deadlocks on the full stdout pipe. Only a concurrent drain
+        // completes. (The writer is the direct child on purpose: a
+        // grandchild writer would race the post-reap group-kill, which
+        // truncates its output nondeterministically.)
+        let runner = GroupProcessRunner;
+        let spec = ProcessSpec::new("sh")
+            .arg("-c")
+            .arg(
+                "head -c 200000 /dev/zero; head -c 200000 /dev/zero >&2; \
+                 head -c 100000 /dev/zero; echo done",
+            )
+            .timeout(Duration::from_secs(5));
+        let outcome = runner.run(spec).await.expect("run");
+        assert!(
+            !outcome.timed_out,
+            "the concurrent drain must hold on the stdout arm too: {outcome:?}"
+        );
+        assert_eq!(outcome.exit_code, Some(0));
+        assert_eq!(outcome.stderr.len(), 200_000);
+        assert_eq!(outcome.stdout.len(), 300_005);
+        assert!(outcome.stdout.ends_with("done\n"));
     }
 }
