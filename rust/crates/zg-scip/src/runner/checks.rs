@@ -159,10 +159,12 @@ pub fn expected_document_set(root: &Path) -> Result<BTreeSet<String>, std::io::E
             continue;
         }
         let components: Vec<&str> = path_string.split('/').collect();
-        // Resource trees are copied verbatim, never compiled — ANY
-        // `src/<...>/resources` sequence is excluded, not just the
-        // spike's src/test/resources shape (ensemble round-15; DD R4
-        // amendment posted to the ratifying issue).
+        // Resource trees are copied verbatim, never compiled — the
+        // `src/<scope>/resources` window excludes them (the spike's
+        // src/test/resources shape generalized; DD R4 amendment). A
+        // compiled package literally named `resources` under a source
+        // root stays expected; the adversarial package-named-`src`
+        // over-match is the receipted R#N6 residual.
         if has_embedded_resources(&components) {
             continue;
         }
@@ -188,6 +190,9 @@ fn has_sequence(components: &[&str], sequence: &[&str]) -> bool {
 /// after src" — is load-bearing: a compiled Java package literally named
 /// `resources` under a source root (`src/main/java/com/example/resources/`)
 /// must stay in the expected set (rule-11 retry; ensemble round-16 4/4).
+/// A compiled package literally named `src` re-triggering the window is
+/// the owner-dispositioned residual (bounded warning-path consequence;
+/// the complete fix needs pom.xml parsing — issue #181).
 fn has_embedded_resources(components: &[&str]) -> bool {
     components
         .windows(3)

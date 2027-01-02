@@ -398,6 +398,11 @@ Discriminating tests; each names the line-level defect it catches.
   atomic (a TOCTOU window in the same class): a slow holder can remove a
   successor's freshly recreated lock in one narrow interleaving — same
   bounded consequence.
+- The doc-set walk's component predicates over-match adversarial package
+  names: a compiled package literally named `src` re-triggers the
+  `src/<scope>/resources` exclusion window (owner-dispositioned residual —
+  bounded warning-path consequence; registered as
+  jordigilh/zvec-grep#181).
 - `ensure_installed` has no overall deadline; the `Downloader` seam carries
   no timeout parameter. The production downloader (3.3.3/3.3.4 wiring)
   must enforce its own deadline.
