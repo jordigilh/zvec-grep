@@ -190,8 +190,17 @@ fn ensure_installed_locked(
             reason: format!("installing {}: {error}", artifact.url),
         });
     }
-    make_executable(&temp_path)?;
-    std::fs::rename(&temp_path, &binary_path).map_err(ScipError::Io)?;
+    if let Err(error) = make_executable(&temp_path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&temp_path, &binary_path) {
+        // The post-verify steps can fail (permissions, a Windows rename
+        // over an existing target); the temp must not survive them
+        // (ensemble round-14 cleanup asymmetry).
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(ScipError::Io(error));
+    }
     Ok(binary_path)
 }
 
