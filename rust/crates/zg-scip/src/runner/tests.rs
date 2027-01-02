@@ -271,7 +271,7 @@ fn scripted_git_drift(
     let rev_parse_counted = Arc::clone(&rev_parse_calls);
     let fake = FakeRunner::new(Arc::new(move |spec: &ProcessSpec| {
         if spec.program == "git" {
-            if spec.args == ["reflog".to_owned(), "-1".to_owned()] {
+            if spec.args == ["reflog".to_owned()] {
                 Box::pin(async {
                     ProcessOutcome {
                         exit_code: Some(0),
@@ -415,22 +415,63 @@ fn tmp() -> tempfile::TempDir {
 }
 
 #[test]
-fn runner_head_mismatch_flushing_then_serves() {
+fn runner_stale_head_declines_then_serves() {
+    // The request-consistency contract: a lookup for a HEAD the checkout
+    // has left is never scheduled (a build captures the checkout and
+    // could not serve the request) — it returns the typed CheckoutMoved
+    // error for the caller to re-read HEAD. A lookup for the CHECKED-OUT
+    // sha flushes while regeneration runs and then serves.
     let runtime = paused();
     runtime.block_on(async move {
         let repo = tmp();
         worktree(repo.path());
         let cache = tmp();
+        let index_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let index_counted = Arc::clone(&index_calls);
+        let behavior = move |spec: &ProcessSpec| -> BoxFuture {
+            let output = argument_after(spec, "--output").expect("--output");
+            index_counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                std::fs::write(&output, fixture_scip_bytes()).expect("write fixture");
+                ProcessOutcome {
+                    exit_code: Some(0),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }
+            })
+        };
         let runner = ScipJavaRunner::new(
             fast_runner_config(cache.path()),
-            scripted_runner(default_index_behavior()),
+            scripted_runner(behavior),
             downloader(),
             memory(),
         );
 
-        // no artifact: first lookup flushes while regeneration runs
+        // a request for a HEAD that is not the checkout declines without
+        // scheduling anything
         match runner
             .lookup(repo.path(), "1111111111111111111111111111111111111111")
+            .await
+        {
+            Err(ScipError::CheckoutMoved {
+                requested, current, ..
+            }) => {
+                assert_eq!(requested, "1111111111111111111111111111111111111111");
+                assert_eq!(current, "0123456789abcdef0123456789abcdef01234567");
+            }
+            other => panic!("expected CheckoutMoved, got {other:?}"),
+        }
+        assert_eq!(
+            index_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a stale request schedules nothing"
+        );
+
+        // a request for the CHECKED-OUT sha flushes while the
+        // regeneration runs
+        match runner
+            .lookup(repo.path(), "0123456789abcdef0123456789abcdef01234567")
             .await
         {
             Err(ScipError::WorkspaceFlushing { .. }) => {}
@@ -439,7 +480,7 @@ fn runner_head_mismatch_flushing_then_serves() {
         wait_until_idle(&runner, repo.path()).await;
 
         // the regenerated artifact is keyed to the HEAD captured at run
-        // start (the scripted git sha), not the sha the caller asked for
+        // start (the scripted git sha), and serves
         let served = runner
             .lookup(repo.path(), "0123456789abcdef0123456789abcdef01234567")
             .await
@@ -447,14 +488,19 @@ fn runner_head_mismatch_flushing_then_serves() {
         assert_eq!(served.head_sha, "0123456789abcdef0123456789abcdef01234567");
         assert!(served.sqlite_path.exists());
 
-        // a stale HEAD is still flushing (and triggers a new regeneration)
+        // a second stale request still declines without scheduling
         match runner
             .lookup(repo.path(), "2222222222222222222222222222222222222222")
             .await
         {
-            Err(ScipError::WorkspaceFlushing { .. }) => {}
-            other => panic!("expected WorkspaceFlushing, got {other:?}"),
+            Err(ScipError::CheckoutMoved { .. }) => {}
+            other => panic!("expected CheckoutMoved, got {other:?}"),
         }
+        assert_eq!(
+            index_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "only the checked-out request ever built"
+        );
     });
 }
 
@@ -471,7 +517,7 @@ fn runner_rejects_non_hex_head() {
         let runner = ScipJavaRunner::new(
             fast_runner_config(cache.path()),
             scripted_runner(|spec: &ProcessSpec| {
-                panic!("no process call may happen for an invalid head: {spec:?}");
+                panic!("no index call may happen for a lookup-only cell: {spec:?}");
             }),
             downloader(),
             memory(),
@@ -743,7 +789,7 @@ fn runner_publish_refuses_leave_and_return_checkout() {
             fast_runner_config(cache.path()),
             FakeRunner::new(Arc::new(move |spec: &ProcessSpec| {
                 if spec.program == "git" {
-                    if spec.args == ["reflog".to_owned(), "-1".to_owned()] {
+                    if spec.args == ["reflog".to_owned()] {
                         let calls =
                             reflog_counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         // the worktree left and returned: HEAD is the
@@ -835,6 +881,279 @@ fn runner_publish_refuses_leave_and_return_checkout() {
             reflog_calls.load(std::sync::atomic::Ordering::SeqCst),
             2,
             "the marker was captured at job start and re-read at publish"
+        );
+    });
+}
+
+/// The repeated-arrival fake: `git reflog` grows between reads while its
+/// TOP entry stays byte-identical; `git reflog -1` (the pre-fix marker's
+/// command) always returns the collision line; rev-parse is the fixture
+/// sha; `--version` and the index run are scripted.
+fn repeated_arrival_fake(
+    reflog_counted: Arc<std::sync::atomic::AtomicUsize>,
+    index_counted: Arc<std::sync::atomic::AtomicUsize>,
+) -> Arc<FakeRunner> {
+    FakeRunner::new(Arc::new(move |spec: &ProcessSpec| {
+        if spec.program == "git" {
+            if spec.args == ["reflog".to_owned()] {
+                let calls = reflog_counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let stdout = if calls == 0 {
+                    "aaaa HEAD@{0}: checkout: moving from main to abc\n".to_owned()
+                } else {
+                    // the SAME top entry with two more entries appended:
+                    // the worktree left and returned via the same branch
+                    "aaaa HEAD@{0}: checkout: moving from main to abc\n\
+                     bbbb HEAD@{1}: checkout: moving from abc to def\n\
+                     aaaa HEAD@{2}: checkout: moving from def to abc\n"
+                        .to_owned()
+                };
+                Box::pin(async move {
+                    ProcessOutcome {
+                        exit_code: Some(0),
+                        timed_out: false,
+                        stdout,
+                        stderr: String::new(),
+                    }
+                })
+            } else if spec.args == ["reflog".to_owned(), "-1".to_owned()] {
+                // the pre-fix marker's command: the collision line,
+                // byte-identical on both reads
+                Box::pin(async {
+                    ProcessOutcome {
+                        exit_code: Some(0),
+                        timed_out: false,
+                        stdout: "aaaa HEAD@{0}: checkout: moving from main to abc\n".into(),
+                        stderr: String::new(),
+                    }
+                })
+            } else {
+                Box::pin(async {
+                    ProcessOutcome {
+                        exit_code: Some(0),
+                        timed_out: false,
+                        stdout: format!("{GIT_SHA}\n"),
+                        stderr: String::new(),
+                    }
+                })
+            }
+        } else if spec.args == ["--version".to_owned()] {
+            Box::pin(async {
+                ProcessOutcome {
+                    exit_code: Some(0),
+                    timed_out: false,
+                    stdout: "scip-java version 0.14.2-fixture\n".into(),
+                    stderr: String::new(),
+                }
+            })
+        } else if spec.args.first().is_some_and(|arg| arg.as_str() == "index") {
+            index_counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let output = argument_after(spec, "--output").expect("--output");
+            Box::pin(async move {
+                std::fs::write(&output, fixture_scip_bytes()).expect("write fixture");
+                ProcessOutcome {
+                    exit_code: Some(0),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }
+            })
+        } else {
+            let program = spec.program.clone();
+            Box::pin(async move {
+                ProcessOutcome {
+                    exit_code: Some(127),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: format!("unscripted call to {program}"),
+                }
+            })
+        }
+    }))
+}
+
+#[test]
+fn runner_publish_refuses_repeated_checkout_entries() {
+    // The repeated-arrival collision: the reflog's TOP entry renders
+    // byte-identically when the worktree returns to the same HEAD from
+    // the same place (empirically probed with real git), so a top-entry
+    // marker PASSES and publishes wrong-revision content — the
+    // false-pass the full-state marker exists to close. The fake answers
+    // BOTH command shapes, so pre-fix code (reflog -1) sees the constant
+    // collision line and publishes (RED: the no-publish assert fails),
+    // while the full-state compare refuses.
+    let runtime = paused();
+    runtime.block_on(async move {
+        let repo = tmp();
+        worktree(repo.path());
+        let cache = tmp();
+        let reflog_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let index_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let runner = ScipJavaRunner::new(
+            fast_runner_config(cache.path()),
+            repeated_arrival_fake(Arc::clone(&reflog_calls), Arc::clone(&index_calls)),
+            downloader(),
+            memory(),
+        );
+        runner.request_refresh(repo.path()).expect("refresh");
+        wait_until_idle(&runner, repo.path()).await;
+        assert!(
+            served_artifact(repo.path()).is_none(),
+            "nothing is published when the reflog STATE changed, even with a colliding top entry"
+        );
+        assert_eq!(
+            index_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the index ran before the marker re-read"
+        );
+        assert_eq!(
+            reflog_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the full reflog state was captured and re-read"
+        );
+    });
+}
+
+/// The real-git hybrid: git specs run through the PRODUCTION
+/// `GroupProcessRunner` against a real repo; `--version` and the index
+/// call are scripted (the index parks on `release` after signalling
+/// `entry`).
+struct RealGitHybrid {
+    real: crate::runner::process::GroupProcessRunner,
+    entry: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    index_calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl ProcessRunner for RealGitHybrid {
+    async fn run(&self, spec: ProcessSpec) -> Result<ProcessOutcome, ScipError> {
+        if spec.program == "git" {
+            self.real.run(spec).await
+        } else if spec.args == ["--version".to_owned()] {
+            Ok(ProcessOutcome {
+                exit_code: Some(0),
+                timed_out: false,
+                stdout: "scip-java version 0.14.2-fixture\n".into(),
+                stderr: String::new(),
+            })
+        } else if spec.args.first().is_some_and(|arg| arg.as_str() == "index") {
+            let output = argument_after(&spec, "--output").expect("--output");
+            self.index_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.entry.notify_one();
+            let release = Arc::clone(&self.release);
+            Ok(Box::pin(async move {
+                let notified = release.notified();
+                tokio::pin!(notified);
+                notified.await;
+                std::fs::write(&output, fixture_scip_bytes()).expect("write fixture");
+                ProcessOutcome {
+                    exit_code: Some(0),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }
+            })
+            .await)
+        } else {
+            Ok(ProcessOutcome {
+                exit_code: Some(127),
+                timed_out: false,
+                stdout: String::new(),
+                stderr: format!("unscripted call to {}", spec.program),
+            })
+        }
+    }
+}
+
+#[test]
+fn runner_real_git_leave_and_return_is_refused() {
+    // The marker against REAL reflog semantics: a committed temp repo,
+    // the pipeline's git calls delegated to the production process
+    // runner, and a REAL mid-run leave-and-return. Runs on a REAL-TIME
+    // current-thread runtime — start_paused would auto-advance the
+    // clock to the 10 s git timeouts while real git is still running.
+    // B is checked out BY BRANCH NAME so the pre-fix `git reflog -1`
+    // rendering collides (both arrivals from the same branch); the
+    // full-state marker refuses the publish.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("real-time runtime");
+    runtime.block_on(async move {
+        let repo = tmp();
+        worktree(repo.path());
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo.path())
+                // CI runners carry no git identity; the commits need one
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .status()
+                .expect("spawn git");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init", "-q", "-b", "main"]);
+        run_git(&["add", "."]);
+        run_git(&["commit", "-qm", "A"]);
+        run_git(&["checkout", "-q", "-b", "other"]);
+        std::fs::write(
+            repo.path().join("src/main/java/com/example/App.java"),
+            "class App { String t; }\n",
+        )
+        .expect("write B");
+        run_git(&["commit", "-qam", "B"]);
+        // HEAD is A, arrived from `other`
+        run_git(&["checkout", "-q", "main"]);
+
+        let cache = tmp();
+        let entry = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let index_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let runner = ScipJavaRunner::new(
+            fast_runner_config(cache.path()),
+            Arc::new(RealGitHybrid {
+                real: crate::runner::process::GroupProcessRunner,
+                entry: Arc::clone(&entry),
+                release: Arc::clone(&release),
+                index_calls: Arc::clone(&index_calls),
+            }),
+            downloader(),
+            memory(),
+        );
+        runner.request_refresh(repo.path()).expect("refresh");
+        // pin the checkout window INSIDE the run: await the index park
+        // before the real checkouts (the sync git calls block the
+        // runtime thread, so checkouts before the capture would make
+        // the job capture post-checkout state and publish)
+        let entered = entry.notified();
+        tokio::pin!(entered);
+        entered.await;
+        run_git(&["checkout", "-q", "other"]);
+        run_git(&["checkout", "-q", "main"]);
+        release.notify_one();
+        wait_until_idle(&runner, repo.path()).await;
+        assert_eq!(
+            index_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the index ran before the marker re-read"
+        );
+        let scip_dir = repo.path().join(".zvec-grep/scip");
+        let served: Vec<_> = std::fs::read_dir(&scip_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with("java.") && name.ends_with(".sqlite")
+            })
+            .collect();
+        assert!(
+            served.is_empty(),
+            "a real leave-and-return checkout must refuse publication: {served:?}"
         );
     });
 }

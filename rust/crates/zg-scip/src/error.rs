@@ -14,6 +14,19 @@ pub enum ScipError {
         head: String,
     },
 
+    /// The requested HEAD is no longer the checked-out HEAD: a build
+    /// would capture the checkout and could never serve the request, so
+    /// nothing is scheduled and the caller re-reads HEAD (R7,
+    /// request-consistency guard).
+    #[error(
+        "requested HEAD {requested} is not checked out at {worktree:?} (currently {current}); re-read HEAD and retry"
+    )]
+    CheckoutMoved {
+        worktree: PathBuf,
+        requested: String,
+        current: String,
+    },
+
     /// The index was produced by a JDK that does not match the repo
     /// toolchain; the artifact is never served (R5).
     #[error(

@@ -128,17 +128,24 @@ typed `WorkspaceFlushing` error while regeneration runs; a matching HEAD
 whose artifact does not satisfy the CURRENT `expected_jdk` (against the
 persisted observed set) ALSO flushes — a cached artifact cannot serve
 under an expectation it was never verified against. HEAD is re-verified at
-publish, together with a checkout-stability marker (the HEAD reflog's top
-entry, captured at job start and re-read at publish): a checkout mid-job
-fails the run loudly rather than publishing changed-revision contents
-under the captured HEAD — including the leave-and-return shape (A→B→A)
-where the sha comparison alone sees no change. The marker is
+publish, together with a checkout-stability marker (the COMPLETE HEAD
+reflog state, captured at job start and re-read at publish): a checkout
+mid-job fails the run loudly rather than publishing changed-revision
+contents under the captured HEAD — including the leave-and-return shape
+(A→B→A) where the sha comparison alone sees no change, and the
+repeated-arrival shape where even the reflog's top entry renders
+byte-identically (the full state still grows). The marker is
 deliberately conservative and fail-closed: unavailable or empty reflog
 output fails the run (no reflog, no revision-stability proof), and
 same-commit symref touches or reflog pruning also fail it (bounded
 false-fail, never wrong data — see Residuals). Uncommitted working-tree
-edits during a run are not checkouts and stay outside this check. Served
-paths are
+edits during a run are not checkouts and stay outside this check. On
+the REQUEST side, a lookup for a HEAD that is no longer the checked-out
+HEAD is never scheduled — a build captures the checkout and could not
+serve the request — and returns a typed `CheckoutMoved` error so the
+caller re-reads HEAD (the guard declines only on a positive mismatch;
+an indeterminate rev-parse proceeds and the build fails loudly at its
+own capture). Served paths are
 generation-suffixed (`<language>.<head>.<gen>.sqlite`, one immutable file
 per publish): lookup serves the newest generation for the head, and a
 superseded generation goes missing rather than silently changing content
@@ -175,9 +182,10 @@ cells discriminate AT the real value: the install-lock staleness
 threshold and the download-sweep age gate (both 15 minutes — the lock
 cells discriminate via the mtime-anchored steal and the fresh-lock
 observe window, the sweep cells via touch-aging; an injected small
-value would let arrival-anchored code pass green), and the
-checkout-marker git calls' 10-second timeout (their fail-closed shape
-is the contract, not their speed) — OCR round-2 plan review.
+value would let arrival-anchored code pass green), the checkout-marker
+git calls' 10-second timeout, and the request-consistency guard's
+rev-parse bound (their fail-closed shape is the contract, not their
+speed) — OCR round-2 plan review.
 
 R9 — Ingestion. SCIP proto (the scip-code schema as emitted by v0.14.2,
 including BOTH typed-range oneofs — `typed_range` (`single_line_range` /
@@ -379,6 +387,9 @@ Discriminating tests; each names the line-level defect it catches.
 | `runner_rejects_non_hex_head` | caller-supplied head_sha escapes the artifact directory (OCR r2) |
 | `runner_head_drift_fails_before_publish` | a checkout mid-job publishes changed-revision contents under the captured HEAD (the cell asserts the index ran and rev-parse was read twice — CodeRabbit r2) |
 | `runner_publish_refuses_leave_and_return_checkout` | an A→B→A checkout passes the HEAD re-verify and publishes the detour's contents under the returning HEAD (CodeRabbit r2) |
+| `runner_publish_refuses_repeated_checkout_entries` | a repeated-arrival checkout renders a byte-identical reflog TOP entry and publishes under a colliding marker (CodeRabbit r3) |
+| `runner_real_git_leave_and_return_is_refused` | the full-state marker misses a real leave-and-return when the top entry collides (real-git regression, CodeRabbit r3) |
+| `runner_stale_head_declines_then_serves` | a lookup for a HEAD the checkout has left schedules a provably futile rebuild instead of declining (CodeRabbit r3); the checked-out request still flushes then serves |
 | `runner_lookup_poll_does_not_duplicate_work` | a lookup poll during an active build schedules a duplicate full run; a post-failure poll stops submitting (CodeRabbit r2) |
 | `install_lock_wait_honors_cancellation` | a cancelled job waits out the install lock, blocking close()'s slot drain (CodeRabbit r2) |
 | `install_lock_staleness_anchored_to_lock_mtime` | lock staleness anchored to the waiter's arrival: an hours-old leaked lock costs the full wait, and a fresh lock is stolen (CodeRabbit r2) |

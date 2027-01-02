@@ -25,7 +25,7 @@ use crate::{
     runner::{
         install::{Downloader, PinnedArtifact},
         pipeline::PipelineExecutor,
-        process::ProcessRunner,
+        process::{ProcessRunner, ProcessSpec},
         queue::{MemoryProbe, QueueConfig, ScipJobQueue},
     },
 };
@@ -88,6 +88,9 @@ pub struct ServedIndex {
 pub struct ScipJavaRunner {
     config: Arc<ScipRunnerConfig>,
     queue: ScipJobQueue,
+    /// The request-consistency guard's `git rev-parse` runs on the
+    /// lookup path, outside the job executor.
+    process: Arc<dyn ProcessRunner>,
     /// Runner-side activity clock for eviction
     /// .
     activity: Arc<Mutex<HashMap<PathBuf, tokio::time::Instant>>>,
@@ -106,13 +109,14 @@ impl ScipJavaRunner {
         let config = Arc::new(config);
         let executor = Arc::new(PipelineExecutor {
             config: Arc::clone(&config),
-            process,
+            process: Arc::clone(&process),
             downloader,
         });
         let queue = ScipJobQueue::new(executor, memory, config.queue);
         Self {
             config,
             queue,
+            process,
             activity: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -139,7 +143,11 @@ impl ScipJavaRunner {
 
     /// Looks up the served index for `(root, HEAD, language)`. A HEAD
     /// mismatch (or a missing artifact) triggers a regeneration and returns
-    /// a typed [`ScipError::WorkspaceFlushing`] while it runs (R7).
+    /// a typed [`ScipError::WorkspaceFlushing`] while it runs (R7). A
+    /// request for a HEAD that is no longer the CHECKOUT is never
+    /// scheduled — a build captures the checkout and could not serve the
+    /// request — and returns [`ScipError::CheckoutMoved`] so the caller
+    /// re-reads HEAD (request-consistency guard).
     ///
     /// # Errors
     ///
@@ -147,6 +155,8 @@ impl ScipJavaRunner {
     /// 64-hex git object id — caller-supplied strings never reach the
     /// filesystem path;
     /// [`ScipError::WorkspaceFlushing`] while regeneration runs;
+    /// [`ScipError::CheckoutMoved`] when the requested HEAD is not the
+    /// checked-out HEAD (nothing scheduled);
     /// [`ScipError::Io`] when the root cannot be canonicalized;
     /// [`ScipError::QueueClosed`] when the runner was shut down.
     pub async fn lookup(&self, root: &Path, head_sha: &str) -> Result<ServedIndex, ScipError> {
@@ -155,6 +165,11 @@ impl ScipJavaRunner {
         self.record_activity(&root);
         self.evict_idle().await;
         let Some(served_path) = self.served_path(&root, head_sha) else {
+            // Request-consistency guard: a build for a HEAD the checkout
+            // has left is provably futile — it captures the checkout,
+            // publishes it, and supersedes the requested HEAD's
+            // generations. Decline with the typed error; nothing runs.
+            self.decline_stale_request(&root, head_sha).await?;
             // Idempotent submission: a poller during an active build must
             // not schedule a second full run (OCR r2). The flushing
             // contract is unchanged — the in-flight build serves it.
@@ -201,8 +216,13 @@ impl ScipJavaRunner {
             }
         }
         // Mismatch or missing: regenerate, report flushing (R7). The
-        // submission is idempotent — a poller during a regeneration the
-        // mismatch already requested must not schedule a second run.
+        // request-consistency guard applies here too — an artifact
+        // carrying the requested HEAD but failing the CURRENT JDK
+        // expectation is equally unbuildable once the checkout has moved
+        // on. The submission is idempotent — a poller during a
+        // regeneration the mismatch already requested must not schedule a
+        // second run.
+        self.decline_stale_request(&root, head_sha).await?;
         self.queue.request_refresh_if_idle(root.clone())?;
         Err(ScipError::WorkspaceFlushing {
             worktree: root,
@@ -302,6 +322,36 @@ impl ScipJavaRunner {
             .cache_dir
             .join("scip-targetroots")
             .join(worktree_slug(root))
+    }
+
+    /// The request-consistency guard: declines (with a typed error) when
+    /// the requested HEAD is POSITIVELY not the checked-out HEAD — a
+    /// build captures the checkout, so scheduling would be futile. An
+    /// indeterminate read (rev-parse failure or timeout) PROCEEDS: the
+    /// scheduled build then fails loudly at its own head capture if the
+    /// root is not a usable repo, so indeterminate-then-schedule never
+    /// publishes wrong data.
+    async fn decline_stale_request(&self, root: &Path, requested: &str) -> Result<(), ScipError> {
+        let spec = ProcessSpec::new("git")
+            .arg("rev-parse")
+            .arg("HEAD")
+            .cwd(root)
+            .timeout(Duration::from_secs(10));
+        let Ok(outcome) = self.process.run(spec).await else {
+            return Ok(());
+        };
+        if !outcome.exited_zero() {
+            return Ok(());
+        }
+        let current = outcome.stdout.trim();
+        if current != requested {
+            return Err(ScipError::CheckoutMoved {
+                worktree: root.to_owned(),
+                requested: requested.to_owned(),
+                current: current.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     fn record_activity(&self, root: &Path) {

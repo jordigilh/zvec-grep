@@ -460,14 +460,17 @@ impl PipelineExecutor {
         Ok(outcome.stdout.trim().to_owned())
     }
 
-    /// The checkout-stability marker: the HEAD reflog's top entry. Every
-    /// HEAD movement (checkout, commit, reset, branch switch) appends a
-    /// distinct entry, so the marker differs after a mid-job checkout —
-    /// including the leave-and-return shape where HEAD ends where it
-    /// started. Deliberately conservative: same-commit symref touches and
-    /// `git gc` reflog pruning also change it and fail the run (bounded
-    /// false-fail, never wrong data — DD residuals). Unavailable or empty
-    /// output fails the run: no reflog means no revision-stability proof.
+    /// The checkout-stability marker: the COMPLETE HEAD reflog state.
+    /// Every HEAD movement (checkout, commit, reset, branch switch)
+    /// appends an entry, so the full text differs after any mid-job
+    /// checkout — including the repeated-arrival shape where the top
+    /// entry renders byte-identically (empirically probed: arriving at A
+    /// from the same branch twice leaves `git reflog -1` unchanged while
+    /// the full reflog grows). Deliberately conservative: same-commit
+    /// symref touches and `git gc` reflog pruning also change it and
+    /// fail the run (bounded false-fail, never wrong data — DD
+    /// residuals). Unavailable or empty output fails the run: no reflog
+    /// means no revision-stability proof.
     async fn head_marker(
         &self,
         root: &Path,
@@ -475,7 +478,6 @@ impl PipelineExecutor {
     ) -> Result<String, ScipError> {
         let spec = ProcessSpec::new("git")
             .arg("reflog")
-            .arg("-1")
             .cwd(root)
             .timeout(Duration::from_secs(10));
         // Select-guarded like head_sha: a cancelled job must not block the
