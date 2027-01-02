@@ -122,8 +122,7 @@ pub fn verify_pinned(path: &Path) -> Result<(), ScipError> {
 /// every call — a corrupt cache cannot silently serve, a corrupt cached
 /// copy self-heals through the verified re-download, a failed download
 /// leaves no partial file behind, crash-leaked `.download-*` temps are
-/// swept on entry, and a per-artifact lock serializes concurrent installs
-/// (OCR round-2 findings).
+/// swept on entry, and a per-artifact lock serializes concurrent installs.
 ///
 /// # Errors
 ///
@@ -135,11 +134,10 @@ pub fn ensure_installed(
 ) -> Result<PathBuf, ScipError> {
     std::fs::create_dir_all(cache_dir).map_err(ScipError::Io)?;
     // Serialize installs of the same artifact: two concurrent jobs must
-    // not both download 84 MB and race the rename (OCR round-2 finding on
-    // install.rs:128). The holder writes its uuid into the lock; the
-    // release removes the file only when the uuid still matches, so a
-    // slow holder never deletes a successor's live lock (OCR round-3
-    // finding on install.rs:211). A crash-leaked lock ages out inside
+    // not both download 84 MB and race the rename. The holder writes its
+    // uuid into the lock; the release removes the file only when the
+    // uuid still matches, so a slow holder never deletes a successor's
+    // live lock. A crash-leaked lock ages out inside
     // acquire_install_lock (bounded residual: a stolen lock means a
     // duplicate verified download, never an unverified binary).
     let holder = uuid::Uuid::new_v4().to_string();
@@ -148,7 +146,7 @@ pub fn ensure_installed(
     // Close the handle BEFORE removing the path: unlinking an open file
     // fails on filesystems without POSIX semantics, and the ownership
     // check makes the late removal safe — a successor's fresh lock holds a
-    // different uuid and is left in place (ensemble round-15).
+    // different uuid and is left in place.
     drop(lock_handle);
     release_install_lock(&lock_path, &holder);
     result
@@ -164,11 +162,10 @@ fn ensure_installed_locked(
         match verify_digest(&binary_path, &artifact.sha256) {
             Ok(()) => return Ok(binary_path),
             // A corrupt cache (truncated write, bit rot) self-heals through
-            // the verified re-download instead of wedging every future job
-            // (OCR round-1 finding on install.rs:134). A failed removal is
-            // logged, not fatal: the fall-through rename surfaces the real
-            // error if the stale file truly cannot be replaced (OCR
-            // round-2 finding on install.rs:137).
+            // the verified re-download instead of wedging every future
+            // job. A failed removal is logged, not fatal: the fall-through
+            // rename surfaces the real error if the stale file truly
+            // cannot be replaced.
             Err(_) => {
                 if let Err(error) = std::fs::remove_file(&binary_path) {
                     tracing::warn!(
@@ -201,7 +198,7 @@ fn ensure_installed_locked(
     if let Err(error) = std::fs::rename(&temp_path, &binary_path) {
         // The post-verify steps can fail (permissions, a Windows rename
         // over an existing target); the temp must not survive them
-        // (ensemble round-14 cleanup asymmetry).
+        //.
         let _ = std::fs::remove_file(&temp_path);
         return Err(ScipError::Io(error));
     }
@@ -243,7 +240,7 @@ fn acquire_install_lock(
                     // another complete stale period — without the reset,
                     // every later iteration would delete each fresh lock
                     // every 100 ms and mutual exclusion would collapse
-                    // (OCR round-7 finding on install.rs:225).
+                    //.
                     started = std::time::Instant::now();
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -258,11 +255,10 @@ fn acquire_install_lock(
 /// exceeded the 15-minute stale threshold can read its own uuid, lose the
 /// lock to a successor's steal-and-recreate, and remove the successor's
 /// live file — a narrow interleaving whose consequence is bounded (a
-/// duplicate sha256-verified download, never an unverified binary;
-/// receipted as a DD residual). Short of that interleaving, a successor's
+/// duplicate sha256-verified download, never an unverified binary; a
+/// documented residual). Short of that interleaving, a successor's
 /// freshly created lock is never deleted by a slow predecessor's exit
-/// path (OCR round-3 finding; TOCTOU bound narrowed per the round-4
-/// finding).
+/// path.
 fn release_install_lock(lock_path: &Path, holder: &str) {
     let owned = std::fs::read_to_string(lock_path).is_ok_and(|content| content.trim() == holder);
     if owned {
@@ -271,8 +267,7 @@ fn release_install_lock(lock_path: &Path, holder: &str) {
 }
 
 /// Removes crash-leaked partial downloads for this artifact: the uuid
-/// suffix makes them uniquely attributable and safe to remove (OCR
-/// round-2 finding on install.rs:146).
+/// suffix makes them uniquely attributable and safe to remove.
 fn sweep_stale_downloads(cache_dir: &Path, file_stem: &str) {
     let prefix = format!("{file_stem}.download-");
     let Ok(entries) = std::fs::read_dir(cache_dir) else {
@@ -401,8 +396,7 @@ mod tests {
     fn release_install_lock_owns_only_its_own_lock() {
         // The release must never delete a successor's live lock: a slow
         // holder finishing after a stale-steal only removes the file when
-        // its own uuid still names it (OCR round-3 finding on
-        // install.rs:211).
+        // its own uuid still names it.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let ours = dir.path().join("our.lock");
         std::fs::write(&ours, "holder-a").expect("write");
@@ -418,8 +412,7 @@ mod tests {
     #[test]
     fn ensure_installed_sweeps_crash_leaked_downloads() {
         // A crash between the download and the rename leaks a
-        // `.download-<uuid>` temp; the next install sweeps it (OCR
-        // round-2 finding on install.rs:146).
+        // `.download-<uuid>` temp; the next install sweeps it.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let pin = pin_for(b"pinned bytes");
         let leaked = dir.path().join(format!(
@@ -463,8 +456,7 @@ mod tests {
     #[test]
     fn ensure_installed_heals_a_corrupt_cache() {
         // A corrupt cached binary must self-heal through the verified
-        // re-download instead of wedging every future job (OCR round-1
-        // finding on install.rs:134).
+        // re-download instead of wedging every future job.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let pin = pin_for(b"pinned bytes");
         let binary_path = dir.path().join(pin.file_stem());
@@ -483,5 +475,32 @@ mod tests {
         let again = ensure_installed(dir.path(), &pin, &downloader).expect("install again");
         assert_eq!(again, binary_path);
         assert_eq!(downloader.calls(), 1);
+    }
+
+    #[test]
+    fn release_install_lock_degrades_safely_on_unreadable_content() {
+        // The release's ownership check READS the lock file; a holder
+        // that crashed mid-write, or a foreign tool, can leave non-UTF8
+        // garbage — or a directory — at the lock path. The check must
+        // degrade to "not mine": never panic, never remove a file whose
+        // content it could not verify. (The mismatched-uuid shape is
+        // covered by release_install_lock_owns_only_its_own_lock; this
+        // cell covers the read-FAILURE arm.)
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let garbage = dir.path().join("scip-java-vtest.lock");
+        std::fs::write(&garbage, [0xff, 0xfe, 0x00, 0xd8]).expect("write garbage");
+        release_install_lock(&garbage, "holder-a");
+        assert!(
+            garbage.exists(),
+            "an unreadable lock is left in place, not removed"
+        );
+
+        let as_dir = dir.path().join("scip-java-vother.lock");
+        std::fs::create_dir(&as_dir).expect("mkdir at the lock path");
+        release_install_lock(&as_dir, "holder-a");
+        assert!(
+            as_dir.is_dir(),
+            "a lock path that cannot be read is left untouched"
+        );
     }
 }

@@ -43,7 +43,7 @@ pub enum ScipError {
 
     /// A blocking worker panicked or the runtime shut down mid-task.
     /// Distinct from [`ScipError::Decode`]: nothing is wrong with the
-    /// index payload (OCR round-1 finding on runner.rs:145).
+    /// index payload.
     #[error("scip background task failed: {0}")]
     WorkerFailed(String),
 
@@ -57,7 +57,7 @@ pub enum ScipError {
 
     /// The job was cancelled (eviction, close, or an explicit cancel) —
     /// distinct from [`ScipError::QueueClosed`], which is only for real
-    /// shutdown rejections (OCR round-3 finding on pipeline.rs:387).
+    /// shutdown rejections.
     #[error("the scip-java indexing job was cancelled")]
     JobCancelled,
 
@@ -65,9 +65,8 @@ pub enum ScipError {
     #[error("scip-java run exceeded its timeout and was killed")]
     RunTimedOut { worktree: PathBuf },
 
-    /// A caller-supplied argument has an invalid shape (OCR round-2
-    /// finding on runner.rs:124: a non-hex `head_sha` must not reach the
-    /// filesystem path).
+    /// A caller-supplied argument has an invalid shape: a non-hex
+    /// `head_sha` must never reach the filesystem path.
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
 }

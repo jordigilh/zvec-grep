@@ -88,8 +88,8 @@ pub struct ServedIndex {
 pub struct ScipJavaRunner {
     config: Arc<ScipRunnerConfig>,
     queue: ScipJobQueue,
-    /// Runner-side activity clock for eviction (R#F18): a restart resets it
-    /// (eviction is delayed, never violated — R#N3).
+    /// Runner-side activity clock for eviction
+    /// .
     activity: Arc<Mutex<HashMap<PathBuf, tokio::time::Instant>>>,
 }
 
@@ -120,9 +120,9 @@ impl ScipJavaRunner {
     /// The served artifact path for one `(root, HEAD, language)` key:
     /// head-suffixed, so one immutable file per key. A concurrent
     /// regeneration for a different HEAD publishes its own file and cannot
-    /// swap data under a served claim (finding M4). Built ONLY through
+    /// swap data under a served claim. Built ONLY through
     /// [`served_artifact_path`] so the reader (lookup) and the writer
-    /// (pipeline publish) cannot drift apart (OCR round-4 finding).
+    /// (pipeline publish) cannot drift apart.
     fn served_path(&self, root: &Path, head_sha: &str) -> PathBuf {
         served_artifact_path(root, &self.config.language, head_sha)
     }
@@ -135,7 +135,7 @@ impl ScipJavaRunner {
     ///
     /// [`ScipError::InvalidArgument`] when `head_sha` is not a 40- or
     /// 64-hex git object id — caller-supplied strings never reach the
-    /// filesystem path (OCR round-2 finding on runner.rs:124);
+    /// filesystem path;
     /// [`ScipError::WorkspaceFlushing`] while regeneration runs;
     /// [`ScipError::Io`] when the root cannot be canonicalized;
     /// [`ScipError::QueueClosed`] when the runner was shut down.
@@ -178,7 +178,7 @@ impl ScipJavaRunner {
     /// # Panics
     ///
     /// Panics outside a Tokio runtime context (the queue spawns its
-    /// debounce task; OCR round-1 finding on queue.rs:203).
+    /// debounce task).
     pub fn request_refresh(&self, root: &Path) -> Result<(), ScipError> {
         let root = root.canonicalize().map_err(ScipError::Io)?;
         self.record_activity(&root);
@@ -186,11 +186,8 @@ impl ScipJavaRunner {
     }
 
     /// Evicts served artifacts, cached targetroots and runner state for
-    /// worktrees idle past `idle_ttl` (R8). Called opportunistically from
-    /// [`Self::lookup`]. Idleness is re-validated under the activity lock
-    /// immediately before the cancel/delete: a concurrent lookup that
-    /// re-activated a snapshotted root in the gap is skipped (OCR
-    /// round-1 finding on runner.rs:192). A residual micro-window between
+    /// worktrees idle past `idle_ttl`
+    /// . A residual micro-window between
     /// the re-validation and `cancel_root` remains; its consequence is
     /// bounded (the cancelled job's next lookup regenerates).
     pub async fn evict_idle(&self) {
@@ -207,8 +204,7 @@ impl ScipJavaRunner {
         }
         for root in idle {
             // Re-validate under the lock: a concurrent lookup may have
-            // re-activated this root since the snapshot above (OCR
-            // round-1 finding on runner.rs:192).
+            // re-activated this root since the snapshot above.
             let still_idle = {
                 let mut activity = lock_activity(&self.activity);
                 let still = activity
@@ -229,7 +225,7 @@ impl ScipJavaRunner {
             // Language-scoped deletion: only this runner's `{language}.`
             // artifacts are removed, so a future multi-language deployment
             // running one runner per language against a shared worktree
-            // cannot cross-evict (ensemble round-14; retires the DD
+            // cannot cross-evict
             // residual note). The targetroot cache is runner-scoped by
             // its cache_dir config.
             let language = self.config.language.clone();
@@ -277,7 +273,7 @@ fn scip_artifact_dir(root: &Path) -> PathBuf {
 /// The single construction point for the served artifact's filename —
 /// `<scip dir>/<language>.<head_sha>.sqlite` — shared by the reader
 /// (`ScipJavaRunner::lookup`) and the writer (`pipeline::publish`) so the
-/// two sides cannot drift apart (OCR round-4 finding on runner.rs:124).
+/// two sides cannot drift apart.
 /// `head_sha` must already be validated as a 40/64-hex git object id.
 pub(crate) fn served_artifact_path(root: &Path, language: &str, head_sha: &str) -> PathBuf {
     scip_artifact_dir(root).join(format!("{language}.{head_sha}.sqlite"))
@@ -300,10 +296,10 @@ pub(crate) fn worktree_slug(root: &Path) -> String {
 
 /// Rejects caller-supplied HEAD shas that are not git object ids: the sha
 /// is interpolated into the served artifact's filename, so a non-hex value
-/// must never reach the filesystem (OCR round-2 finding on runner.rs:124).
+/// must never reach the filesystem.
 /// Lowercase only: `git rev-parse HEAD` emits lowercase, and the served
 /// comparison is byte-exact — an uppercase spelling would pass validation
-/// yet never match, regenerating forever (OCR round-6 finding).
+/// yet never match, regenerating forever.
 fn validate_head_sha(head_sha: &str) -> Result<(), ScipError> {
     let valid = matches!(head_sha.len(), 40 | 64)
         && head_sha
