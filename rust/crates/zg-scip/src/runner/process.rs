@@ -158,14 +158,26 @@ impl ProcessRunner for GroupProcessRunner {
                     let _ = pipe.read_to_end(&mut stderr_buffer).await;
                 }
             };
-            let wait = guard.child.as_mut().expect("child present").wait();
-            tokio::pin!(wait);
-            tokio::join!(stdout_read, stderr_read, wait.as_mut()).2
+            let wait_and_cleanup = async {
+                let status = guard.child.as_mut().expect("child present").wait().await;
+                // Direct child reaped: group-kill the remainder. Without
+                // this, a lingering grandchild (forked javac, daemon JVM
+                // threads) keeps the pipes open past the direct child's
+                // exit — read_to_end would block until the timeout and a
+                // successful run would be misreported as timed_out, and
+                // the survivors would orphan (D3 covers success too;
+                // ensemble round-13 HIGH). After the kill the pipes close
+                // and the reads complete at EOF.
+                let _ = guard.child.as_mut().expect("child present").kill();
+                status
+            };
+            tokio::join!(stdout_read, stderr_read, wait_and_cleanup).2
         })
         .await;
         match waited {
             Ok(Ok(status)) => {
-                // reaped: dropping the guard's kill hits a dead group
+                // reaped and the group was killed inside the wait arm;
+                // disarming the guard avoids a second kill of a dead group
                 let _ = guard.child.take();
                 Ok(ProcessOutcome {
                     exit_code: status.code(),
@@ -216,6 +228,50 @@ mod tests {
         assert_eq!(outcome.exit_code, Some(0));
         assert_eq!(outcome.stdout.trim(), "done");
         assert_eq!(outcome.stderr.len(), 200_000);
+    }
+
+    #[tokio::test]
+    async fn grandchild_holding_the_pipe_cannot_misreport_success() {
+        // The direct child exits 0 immediately; a backgrounded grandchild
+        // inherits stdout and sleeps. Without the post-reap group-kill the
+        // pipes stay open, read_to_end blocks, and the timeout fires — a
+        // successful run misreported as timed_out, with the grandchild
+        // orphaned (ensemble round-13 HIGH on process.rs:150).
+        let marker = "sleep 987655";
+        let _ = tokio::process::Command::new("pkill")
+            .arg("-f")
+            .arg(marker)
+            .output()
+            .await;
+        let runner = GroupProcessRunner;
+        let spec = ProcessSpec::new("sh")
+            .arg("-c")
+            .arg("echo done; sleep 987655 & exit 0")
+            .timeout(Duration::from_secs(2));
+        let start = std::time::Instant::now();
+        let outcome = runner.run(spec).await.expect("run");
+        assert!(
+            !outcome.timed_out,
+            "the direct child exited 0; the lingering grandchild must not turn it into a timeout: {outcome:?}"
+        );
+        assert_eq!(outcome.exit_code, Some(0));
+        assert_eq!(outcome.stdout.trim(), "done");
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "the group-kill after reap closes the pipes promptly"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let check = tokio::process::Command::new("pgrep")
+            .arg("-f")
+            .arg(marker)
+            .output()
+            .await
+            .expect("pgrep");
+        assert!(
+            check.stdout.is_empty(),
+            "the success path must not orphan the grandchild: {}",
+            String::from_utf8_lossy(&check.stdout)
+        );
     }
 
     #[tokio::test]
