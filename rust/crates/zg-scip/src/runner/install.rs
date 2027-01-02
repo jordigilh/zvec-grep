@@ -145,8 +145,12 @@ pub fn ensure_installed(
     let holder = uuid::Uuid::new_v4().to_string();
     let (lock_handle, lock_path) = acquire_install_lock(cache_dir, &artifact.file_stem(), &holder)?;
     let result = ensure_installed_locked(cache_dir, artifact, downloader);
-    release_install_lock(&lock_path, &holder);
+    // Close the handle BEFORE removing the path: unlinking an open file
+    // fails on filesystems without POSIX semantics, and the ownership
+    // check makes the late removal safe — a successor's fresh lock holds a
+    // different uuid and is left in place (ensemble round-15).
     drop(lock_handle);
+    release_install_lock(&lock_path, &holder);
     result
 }
 
