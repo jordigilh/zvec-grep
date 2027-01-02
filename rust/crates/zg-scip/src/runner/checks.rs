@@ -181,17 +181,17 @@ fn has_sequence(components: &[&str], sequence: &[&str]) -> bool {
         .any(|window| window == sequence)
 }
 
-/// True when the path contains a `src/<…>/resources` component sequence:
-/// Maven copies resource trees verbatim without compiling, so their
-/// `.java` files can never appear in the index (ensemble round-15).
+/// True when the path contains a `src/<scope>/resources` component window:
+/// Maven's resource trees are DIRECT children of the src scope (siblings
+/// of `java`), copied verbatim without compiling, so their `.java` files
+/// can never appear in the index. The WINDOW shape — not "any resources
+/// after src" — is load-bearing: a compiled Java package literally named
+/// `resources` under a source root (`src/main/java/com/example/resources/`)
+/// must stay in the expected set (rule-11 retry; ensemble round-16 4/4).
 fn has_embedded_resources(components: &[&str]) -> bool {
-    let Some(src_position) = components.iter().position(|c| *c == "src") else {
-        return false;
-    };
     components
-        .iter()
-        .skip(src_position + 1)
-        .any(|component| *component == "resources")
+        .windows(3)
+        .any(|window| window[0] == "src" && window[2] == "resources")
 }
 
 /// Compares the index's documents against the expected set.
@@ -484,7 +484,7 @@ mod tests {
 
     #[test]
     fn check_docset_excludes_all_resource_trees() {
-        // ANY src/<...>/resources tree is copied verbatim, never compiled —
+        // ANY src/<scope>/resources tree is copied verbatim, never compiled —
         // a .java fixture under src/main/resources must not fail a healthy
         // index (ensemble round-15; generalizes the test-resources
         // exclusion of the adopted policy).
@@ -497,12 +497,22 @@ mod tests {
                 ("src/main/resources/templates/Sample.java", "// template\n"),
                 ("src/it/resources/it/Sample.java", "// integration\n"),
                 ("module-a/src/main/resources/x/T.java", "// template\n"),
+                // a compiled Java PACKAGE literally named resources stays
+                // in the expected set — the windowed predicate must not
+                // over-match it (rule-11 retry cell)
+                (
+                    "src/main/java/com/example/resources/Thing.java",
+                    "package com.example.resources;\n",
+                ),
             ],
         );
         let expected = expected_document_set(&root).expect("walk");
         assert_eq!(
             expected,
-            BTreeSet::from(["src/main/java/com/example/App.java".to_owned()])
+            BTreeSet::from([
+                "src/main/java/com/example/App.java".to_owned(),
+                "src/main/java/com/example/resources/Thing.java".to_owned(),
+            ])
         );
     }
 
