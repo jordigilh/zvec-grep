@@ -308,7 +308,12 @@ async fn debounce_window(inner: Arc<QueueInner>, root: PathBuf) {
 /// only up to one quiet-window quantum of delay can be lost.
 fn promote(inner: &Arc<QueueInner>, root: &Path) {
     let mut state = lock(&inner.state);
-    state.windows.remove(root);
+    // The window must still exist: cancel_root (or close) may have removed
+    // it between the debounce loop's read and this lock — promoting then
+    // would start one extra indexing run after cancellation.
+    if state.windows.remove(root).is_none() {
+        return;
+    }
     if inner.closed.load(Ordering::Acquire) {
         return;
     }

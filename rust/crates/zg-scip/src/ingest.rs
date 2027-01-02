@@ -27,6 +27,10 @@ pub const META_KEY_CREATED_AT: &str = "created_at_unix";
 pub const META_KEY_TOOL_NAME: &str = "tool_name";
 pub const META_KEY_TOOL_VERSION: &str = "tool_version";
 pub const META_KEY_PROJECT_ROOT: &str = "project_root";
+/// The JDK majors observed in the indexed artifact (comma-joined), so a
+/// later lookup can enforce the CURRENT toolchain expectation against a
+/// cached artifact.
+pub const META_KEY_OBSERVED_JDK: &str = "observed_jdk";
 
 /// Options for one conversion.
 #[derive(Clone, Debug)]
@@ -39,6 +43,10 @@ pub struct ConvertOptions {
     pub language: String,
     /// Unix seconds; recorded for eviction and diagnostics.
     pub created_at_unix: u64,
+    /// The JDK majors observed in the index (R5's compiler-identity
+    /// receipt), persisted so a later lookup can enforce the CURRENT
+    /// toolchain expectation against this cached artifact.
+    pub observed_jdk: Vec<u32>,
 }
 
 /// Row counts of a completed conversion.
@@ -61,7 +69,6 @@ CREATE TABLE symbols (
     display_name TEXT,
     kind INTEGER,
     documentation TEXT,
-    enclosing_symbol TEXT,
     is_local INTEGER NOT NULL DEFAULT 0,
     is_external INTEGER NOT NULL DEFAULT 0,
     manager TEXT,
@@ -254,8 +261,20 @@ fn write_index(
     let mut interner = Interner::new();
 
     let document_ids = insert_documents(&transaction, index, &mut stats)?;
-    insert_symbol_information(&transaction, index, &mut interner, &mut stats)?;
-    insert_relationships(&transaction, index, &mut interner, &mut stats)?;
+    insert_symbol_information(
+        &transaction,
+        index,
+        &document_ids,
+        &mut interner,
+        &mut stats,
+    )?;
+    insert_relationships(
+        &transaction,
+        index,
+        &document_ids,
+        &mut interner,
+        &mut stats,
+    )?;
     insert_occurrences(
         &transaction,
         index,
@@ -288,6 +307,10 @@ fn insert_meta(
     }
     if let Some(metadata) = &index.metadata {
         rows.push((META_KEY_PROJECT_ROOT, metadata.project_root.clone()));
+    }
+    if !options.observed_jdk.is_empty() {
+        let majors: Vec<String> = options.observed_jdk.iter().map(u32::to_string).collect();
+        rows.push((META_KEY_OBSERVED_JDK, majors.join(",")));
     }
     let mut statement = transaction
         .prepare("INSERT INTO meta (key, value) VALUES (?, ?)")
@@ -332,27 +355,33 @@ fn insert_documents<'a>(
 /// entry — they get metadata-free rows (R9). A symbol appearing in BOTH a
 /// document's symbols and `external_symbols` keeps its first-seen metadata
 /// and gains the external flag: the two lists are not guaranteed disjoint.
+/// `scope` is the containing document's id: `local <id>`
+/// symbols are only meaningful inside one document (scip-java restarts the
+/// counter per file), so locals intern and store document-scoped —
+/// `local 0#<document id>` and `local 0#<other document id>` are distinct
+/// rows.
 fn insert_symbol_row(
     statement: &mut rusqlite::Statement,
     interner: &mut Interner,
-    symbol: &str,
+    raw_symbol: &str,
+    scope: Option<i64>,
     information: Option<&SymbolInformation>,
     is_external: bool,
     stats: &mut ConvertStats,
 ) -> Result<(), ScipError> {
-    if !interner.is_new(symbol) {
+    let stored = scope_local(raw_symbol, scope);
+    if !interner.is_new(&stored) {
         return Ok(());
     }
-    let id = interner.intern(symbol);
-    let parsed = ParsedSymbol::parse(symbol);
+    let id = interner.intern(&stored);
+    let parsed = ParsedSymbol::parse(raw_symbol);
     statement
         .execute(rusqlite::params![
             id,
-            symbol,
+            stored,
             information.and_then(|info| non_empty(&info.display_name)),
             information.map(|info| info.kind),
             information.and_then(|info| joined(&info.documentation)),
-            information.and_then(|info| non_empty(&info.enclosing_symbol)),
             i64::from(parsed.is_local),
             i64::from(is_external),
             parsed.manager,
@@ -367,24 +396,39 @@ fn insert_symbol_row(
     Ok(())
 }
 
+/// Locals are document-scoped (`local <id>#<document id>`); every other
+/// symbol is stored verbatim. `None` means no document scope (external
+/// symbols, relationship class targets). The scope is the compact
+/// document id, not the path — the P1 ceiling rejects path-suffixed
+/// locals (each document's locals would repeat the full path per row).
+fn scope_local(symbol: &str, scope: Option<i64>) -> String {
+    match (symbol.starts_with("local "), scope) {
+        (true, Some(document_id)) => format!("{symbol}#{document_id}"),
+        _ => symbol.to_owned(),
+    }
+}
+
 fn insert_symbol_information(
     transaction: &Transaction<'_>,
     index: &Index,
+    document_ids: &HashMap<&str, i64>,
     interner: &mut Interner,
     stats: &mut ConvertStats,
 ) -> Result<(), ScipError> {
     let mut statement = transaction
         .prepare(
-            "INSERT INTO symbols (id, symbol, display_name, kind, documentation, enclosing_symbol, is_local, is_external, manager, package_name, version) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO symbols (id, symbol, display_name, kind, documentation, is_local, is_external, manager, package_name, version) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .map_err(ScipError::from)?;
     for document in &index.documents {
+        let scope = document_ids.get(document.relative_path.as_str()).copied();
         for information in &document.symbols {
             insert_symbol_row(
                 &mut statement,
                 interner,
                 &information.symbol,
+                scope,
                 Some(information),
                 false,
                 stats,
@@ -398,9 +442,12 @@ fn insert_symbol_information(
         .prepare("UPDATE symbols SET is_external = 1 WHERE id = ? AND is_external = 0")
         .map_err(ScipError::from)?;
     for information in &index.external_symbols {
-        if !interner.is_new(&information.symbol) {
+        // Locals are never external; external symbols carry no document
+        // scope.
+        let stored = scope_local(&information.symbol, None);
+        if !interner.is_new(&stored) {
             let id = interner
-                .get(&information.symbol)
+                .get(&stored)
                 .unwrap_or_else(|| unreachable!("a non-new symbol is interned"));
             if flag_statement
                 .execute(rusqlite::params![id])
@@ -415,6 +462,7 @@ fn insert_symbol_information(
             &mut statement,
             interner,
             &information.symbol,
+            None,
             Some(information),
             true,
             stats,
@@ -425,27 +473,31 @@ fn insert_symbol_information(
 
 /// Collects one `SymbolInformation`'s relationships into the OR-merge map,
 /// interning metadata-free rows for targets that lack their own entries.
+/// `scope` is the containing document's path: local subjects and targets
+/// intern document-scoped.
 fn collect_relationship(
     information: &SymbolInformation,
+    scope: Option<i64>,
     interner: &mut Interner,
     symbol_statement: &mut rusqlite::Statement,
     merged: &mut HashMap<(i64, i64), [bool; 4]>,
     stats: &mut ConvertStats,
 ) -> Result<(), ScipError> {
     let subject = interner
-        .get(&information.symbol)
+        .get(&scope_local(&information.symbol, scope))
         .unwrap_or_else(|| unreachable!("document and external symbols are interned above"));
     for relationship in &information.relationships {
         insert_symbol_row(
             symbol_statement,
             interner,
             &relationship.symbol,
+            scope,
             None,
             false,
             stats,
         )?;
         let related = interner
-            .get(&relationship.symbol)
+            .get(&scope_local(&relationship.symbol, scope))
             .unwrap_or_else(|| unreachable!("just interned"));
         let entry = merged.entry((subject, related)).or_insert([false; 4]);
         entry[0] |= relationship.is_reference;
@@ -459,13 +511,14 @@ fn collect_relationship(
 fn insert_relationships(
     transaction: &Transaction<'_>,
     index: &Index,
+    document_ids: &HashMap<&str, i64>,
     interner: &mut Interner,
     stats: &mut ConvertStats,
 ) -> Result<(), ScipError> {
     let mut symbol_statement = transaction
         .prepare(
-            "INSERT INTO symbols (id, symbol, display_name, kind, documentation, enclosing_symbol, is_local, is_external, manager, package_name, version) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO symbols (id, symbol, display_name, kind, documentation, is_local, is_external, manager, package_name, version) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .map_err(ScipError::from)?;
     let mut relationship_statement = transaction
@@ -482,9 +535,11 @@ fn insert_relationships(
     // them would silently under-serve find-references.
     let mut merged: HashMap<(i64, i64), [bool; 4]> = HashMap::new();
     for document in &index.documents {
+        let scope = document_ids.get(document.relative_path.as_str()).copied();
         for information in &document.symbols {
             collect_relationship(
                 information,
+                scope,
                 interner,
                 &mut symbol_statement,
                 &mut merged,
@@ -495,6 +550,7 @@ fn insert_relationships(
     for information in &index.external_symbols {
         collect_relationship(
             information,
+            None,
             interner,
             &mut symbol_statement,
             &mut merged,
@@ -587,8 +643,8 @@ fn insert_occurrences(
 ) -> Result<(), ScipError> {
     let mut symbol_statement = transaction
         .prepare(
-            "INSERT INTO symbols (id, symbol, display_name, kind, documentation, enclosing_symbol, is_local, is_external, manager, package_name, version) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO symbols (id, symbol, display_name, kind, documentation, is_local, is_external, manager, package_name, version) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .map_err(ScipError::from)?;
     let mut occurrence_statement = transaction
@@ -616,19 +672,23 @@ fn insert_occurrences(
             .get(document.relative_path.as_str())
             .copied()
             .unwrap_or_else(|| unreachable!("every document has an id"));
+        let scope = Some(document_id);
         for occurrence in &document.occurrences {
             // Occurrence symbols may lack SymbolInformation entries; they
-            // are interned with metadata-free rows.
+            // are interned with metadata-free rows. Locals intern
+            // document-scoped (the counter restarts per file).
+            let stored = scope_local(&occurrence.symbol, scope);
             insert_symbol_row(
                 &mut symbol_statement,
                 interner,
                 &occurrence.symbol,
+                scope,
                 None,
                 false,
                 stats,
             )?;
             let symbol_id = interner
-                .get(&occurrence.symbol)
+                .get(&stored)
                 .unwrap_or_else(|| unreachable!("occurrence symbols are interned"));
             let Some(range) = occurrence.resolved_range() else {
                 // An occurrence without a usable range cannot be served;
@@ -702,8 +762,8 @@ fn insert_constructor_aliases(
 ) -> Result<(), ScipError> {
     let mut symbol_statement = transaction
         .prepare(
-            "INSERT INTO symbols (id, symbol, display_name, kind, documentation, enclosing_symbol, is_local, is_external, manager, package_name, version) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO symbols (id, symbol, display_name, kind, documentation, is_local, is_external, manager, package_name, version) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .map_err(ScipError::from)?;
     let mut alias_statement = transaction
@@ -714,6 +774,7 @@ fn insert_constructor_aliases(
             &mut symbol_statement,
             interner,
             class_symbol,
+            None,
             None,
             false,
             stats,
@@ -875,6 +936,7 @@ mod tests {
             head_sha: "abc123".into(),
             language: "java".into(),
             created_at_unix: 1_800_000_000,
+            observed_jdk: vec![],
         }
     }
 
@@ -889,6 +951,73 @@ mod tests {
         connection
             .query_row(sql, [], |row| row.get::<_, i64>(0))
             .expect("scalar")
+    }
+
+    #[test]
+    fn ingest_locals_are_document_scoped() {
+        // scip-java restarts the local counter per document: two files can
+        // both emit `local 0`. Locals intern and store document-scoped so
+        // the second file's rows are distinct, not merged into the first
+        // file's symbol.
+        let mut index = fixture_index();
+        let mut doc_a = index.documents[0].clone();
+        doc_a.relative_path = "src/main/java/com/example/A.java".into();
+        doc_a.symbols = vec![SymbolInformation {
+            symbol: "local 0".into(),
+            documentation: vec![],
+            relationships: vec![],
+            kind: 61,
+            display_name: "args".into(),
+            enclosing_symbol: String::new(),
+        }];
+        doc_a.occurrences = vec![Occurrence {
+            range: vec![],
+            symbol: "local 0".into(),
+            symbol_roles: proto::SYMBOL_ROLE_DEFINITION,
+            enclosing_range: vec![],
+            typed_range: Some(single_line(3, 37, 41)),
+            typed_enclosing_range: None,
+        }];
+        let mut doc_b = doc_a.clone();
+        doc_b.relative_path = "src/main/java/com/example/B.java".into();
+        index.documents = vec![doc_a, doc_b];
+        index.external_symbols.clear();
+
+        let dir = TempDir::new().expect("tempdir");
+        let sqlite_path = dir.path().join("java.sqlite");
+        let stats = convert(&index, &sqlite_path, &options()).expect("convert");
+        assert_eq!(stats.symbols, 2, "two documents' locals are two rows");
+        let connection = Connection::open(&sqlite_path).expect("open");
+        let rows: Vec<(String, i64)> = connection
+            .prepare("SELECT symbol, is_local FROM symbols ORDER BY symbol")
+            .expect("prepare")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        assert_eq!(
+            rows,
+            vec![("local 0#1".to_owned(), 1), ("local 0#2".to_owned(), 1),]
+        );
+        // each document's definition points at its own local
+        let def_counts: Vec<(String, i64)> = connection
+            .prepare(
+                "SELECT d.relative_path, COUNT(*) FROM definitions \
+                 JOIN documents d ON d.id = definitions.document_id \
+                 GROUP BY d.relative_path ORDER BY d.relative_path",
+            )
+            .expect("prepare")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        assert_eq!(
+            def_counts,
+            vec![
+                ("src/main/java/com/example/A.java".to_owned(), 1),
+                ("src/main/java/com/example/B.java".to_owned(), 1),
+            ]
+        );
     }
 
     #[test]
@@ -1353,6 +1482,7 @@ mod tests {
                 head_sha: "probe".into(),
                 language: "java".into(),
                 created_at_unix: 0,
+                observed_jdk: vec![],
             },
         )
         .expect("convert");
@@ -1417,8 +1547,8 @@ mod tests {
             "the deprecated enclosing_range field (tag 7) must decode on the real index"
         );
         assert!(
-            count("SELECT COUNT(*) FROM symbols WHERE enclosing_symbol IS NOT NULL") > 0,
-            "SymbolInformation.enclosing_symbol (tag 8) must decode on the real index"
+            count("SELECT COUNT(*) FROM symbols WHERE is_local = 1") > 0,
+            "local symbols (tag 8 enclosing + the local scheme) must decode on the real index"
         );
         assert!(
             count("SELECT COUNT(*) FROM symbols WHERE display_name IS NOT NULL") > 0,
@@ -1427,6 +1557,11 @@ mod tests {
         assert!(
             count("SELECT COUNT(*) FROM symbols WHERE kind IS NOT NULL") > 0,
             "kind (tag 5) must decode"
+        );
+        assert!(
+            count("SELECT COUNT(*) FROM symbols WHERE kind = 7") > 0,
+            "kind must decode non-default values (Class = 7 on the real corpus) — \
+             a wrong tag decodes silently to the default 0"
         );
         assert_eq!(
             count("SELECT COUNT(*) FROM documents"),

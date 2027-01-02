@@ -18,7 +18,7 @@ use crate::{
     runner::{
         checks,
         checks::DocSetReport,
-        install,
+        generation_suffix, install,
         install::Downloader,
         process::{ProcessRunner, ProcessSpec},
         queue::{JobOutcome, ScipJob, ScipJobExecutor},
@@ -104,6 +104,20 @@ impl PipelineExecutor {
         let stats = self
             .verify_and_convert(&root, token, &paths, &head_sha)
             .await?;
+        // Re-verify HEAD before publishing: the worktree is mutable, and
+        // scip-java read it after this job captured HEAD — a checkout
+        // mid-job must fail loudly rather than publish changed-revision
+        // contents under the captured HEAD.
+        let current_head = self.head_sha(&root, token).await?;
+        if current_head != head_sha {
+            return Err(ScipError::RunFailed {
+                worktree: root.clone(),
+                reason: format!(
+                    "HEAD moved from {head_sha} to {current_head} during indexing; \
+                     refusing to publish changed-revision contents under the captured HEAD"
+                ),
+            });
+        }
         self.publish(&root, paths, &head_sha, &stats).await?;
         Ok(())
     }
@@ -136,17 +150,21 @@ impl PipelineExecutor {
             }
             outcome = self.process.run(version_spec) => outcome?,
         };
-        // Exact token match: "0.14.20" or "0.14.2-rc1" must not pass a
-        // substring check against "0.14.2".
-        if !version_outcome
-            .stdout
-            .split_whitespace()
-            .any(|token| token == pin.version)
+        // Exact token match on a clean exit: "0.14.20" or "0.14.2-rc1"
+        // must not pass a substring check against "0.14.2", and a wedged
+        // `--version` that times out reports `timed_out` — only a clean
+        // exit with the exact version token passes.
+        if !version_outcome.exited_zero()
+            || !version_outcome
+                .stdout
+                .split_whitespace()
+                .any(|token| token == pin.version)
         {
             return Err(ScipError::InstallFailed {
                 reason: format!(
-                    "scip-java --version reported {:?}, expected {}",
+                    "scip-java --version reported {:?} (exit {:?}), expected {}",
                     version_outcome.stdout.trim(),
+                    version_outcome.exit_code,
                     pin.version
                 ),
             });
@@ -194,12 +212,14 @@ impl PipelineExecutor {
         .map_err(|error| ScipError::WorkerFailed(error.to_string()))?
         .map_err(ScipError::Io)?;
         Ok(WorkspacePaths {
-            // Head-suffixed: one immutable artifact per (worktree, HEAD,
-            // language) key; a concurrent regeneration for another HEAD
-            // publishes a different file. The path comes from
-            // the shared helper so the writer cannot drift from the
-            // reader's lookup.
-            served: super::served_artifact_path(root, &language, head_sha),
+            // Generation-suffixed: one immutable artifact per publish.
+            // A same-HEAD refresh lands at a NEW generation path and the
+            // supersede removes the old one, so a retained path keeps
+            // its snapshot or goes missing — never different content.
+            served: scip_dir.join(format!(
+                "{language}.{head_sha}.{}.sqlite",
+                generation_suffix()
+            )),
             scip_tmp: scip_dir.join(format!("{language}.tmp.{job_id}.scip")),
             sqlite_tmp: scip_dir.join(format!("{language}.tmp.{job_id}.sqlite")),
             targetroot: Some(targetroot),
@@ -295,6 +315,7 @@ impl PipelineExecutor {
             head_sha: head_sha.to_owned(),
             language: self.config.language.clone(),
             created_at_unix: unix_now(),
+            observed_jdk: observed.clone(),
         };
         let stats = {
             let sqlite_tmp = paths.sqlite_tmp.clone();
@@ -337,8 +358,11 @@ impl PipelineExecutor {
             // it on failure paths and the age sweep heals crash leftovers
             // (R6).
             let _ = std::fs::remove_file(&scip_tmp);
-            // Supersede other heads' artifacts: keep exactly one served
-            // file per worktree.
+            // Supersede: keep exactly one served file per (worktree,
+            // language) — every OTHER `{language}.*.sqlite` artifact (old
+            // generations of this head, and other heads' files) is
+            // removed. Tmp files carry a `.tmp.` infix and never match
+            // the `<language>.<40/64-hex>.<gen>` shape.
             let keep = served
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -357,10 +381,14 @@ impl PipelineExecutor {
                     else {
                         continue;
                     };
-                    // 40- or 64-hex covers both SHA-1 and SHA-256 git
-                    // object formats; tmp files never match.
-                    if matches!(stem.len(), 40 | 64) && stem.chars().all(|c| c.is_ascii_hexdigit())
-                    {
+                    let mut head_and_gen = stem.splitn(2, '.');
+                    let head = head_and_gen.next().unwrap_or_default();
+                    let generation = head_and_gen.next().unwrap_or_default();
+                    let valid_head = matches!(head.len(), 40 | 64)
+                        && head.chars().all(|c| c.is_ascii_hexdigit());
+                    let valid_generation =
+                        !generation.is_empty() && generation.chars().all(|c| c.is_ascii_digit());
+                    if valid_head && valid_generation {
                         let _ = std::fs::remove_file(entry.path());
                     }
                 }

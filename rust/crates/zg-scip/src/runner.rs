@@ -117,14 +117,24 @@ impl ScipJavaRunner {
         }
     }
 
-    /// The served artifact path for one `(root, HEAD, language)` key:
-    /// head-suffixed, so one immutable file per key. A concurrent
-    /// regeneration for a different HEAD publishes its own file and cannot
-    /// swap data under a served claim. Built ONLY through
-    /// [`served_artifact_path`] so the reader (lookup) and the writer
-    /// (pipeline publish) cannot drift apart.
-    fn served_path(&self, root: &Path, head_sha: &str) -> PathBuf {
-        served_artifact_path(root, &self.config.language, head_sha)
+    /// The newest served artifact for one `(root, HEAD, language)` key.
+    /// Artifacts are generation-suffixed (`<language>.<head>.<gen>.sqlite`)
+    /// and immutable per generation: a same-HEAD refresh publishes a NEW
+    /// generation and supersedes the old file, so a retained path either
+    /// keeps its snapshot (open handle) or goes missing — it never
+    /// silently reads different content. Superseded-HEAD artifacts age out
+    /// the same way.
+    fn served_path(&self, root: &Path, head_sha: &str) -> Option<PathBuf> {
+        let dir = scip_artifact_dir(root);
+        let prefix = format!("{}.{head_sha}.", self.config.language);
+        let entries = std::fs::read_dir(&dir).ok()?;
+        let newest = entries
+            .flatten()
+            .map(|entry| entry.file_name())
+            .filter_map(|name| name.to_str().map(str::to_owned))
+            .filter(|name| name.starts_with(&prefix) && name.ends_with(".sqlite"))
+            .max()?;
+        Some(dir.join(newest))
     }
 
     /// Looks up the served index for `(root, HEAD, language)`. A HEAD
@@ -144,7 +154,14 @@ impl ScipJavaRunner {
         let root = root.canonicalize().map_err(ScipError::Io)?;
         self.record_activity(&root);
         self.evict_idle().await;
-        let served_path = self.served_path(&root, head_sha);
+        let Some(served_path) = self.served_path(&root, head_sha) else {
+            self.queue.request_refresh(root.clone())?;
+            return Err(ScipError::WorkspaceFlushing {
+                worktree: root,
+                language: self.config.language.clone(),
+                head: head_sha.to_owned(),
+            });
+        };
         let served_head = {
             let path = served_path.clone();
             tokio::task::spawn_blocking(move || ingest::read_meta(&path, ingest::META_KEY_HEAD_SHA))
@@ -152,11 +169,33 @@ impl ScipJavaRunner {
                 .map_err(|error| ScipError::WorkerFailed(error.to_string()))?
         };
         if served_head.as_deref() == Some(head_sha) {
-            return Ok(ServedIndex {
-                sqlite_path: served_path,
-                head_sha: head_sha.to_owned(),
-                language: self.config.language.clone(),
-            });
+            // The compiler-identity gate ran at conversion time against
+            // the THEN-current expectation; a cached artifact must also
+            // satisfy the CURRENT expectation, or it is regenerated
+            // rather than served.
+            let expected = self.config.expected_jdk;
+            let path = served_path.clone();
+            let jdk_ok = tokio::task::spawn_blocking(move || {
+                let observed = ingest::read_meta(&path, ingest::META_KEY_OBSERVED_JDK);
+                match expected {
+                    Some(expected) => observed.as_deref().is_some_and(|stored| {
+                        stored
+                            .split(',')
+                            .filter_map(|major| major.parse::<u32>().ok())
+                            .any(|major| major == expected)
+                    }),
+                    None => true,
+                }
+            })
+            .await
+            .map_err(|error| ScipError::WorkerFailed(error.to_string()))?;
+            if jdk_ok {
+                return Ok(ServedIndex {
+                    sqlite_path: served_path,
+                    head_sha: head_sha.to_owned(),
+                    language: self.config.language.clone(),
+                });
+            }
         }
         // Mismatch or missing: regenerate, report flushing (R7).
         self.queue.request_refresh(root.clone())?;
@@ -265,18 +304,20 @@ impl ScipJavaRunner {
     }
 }
 
+/// A zero-padded unix-nanoseconds generation: fixed-width so filenames
+/// sort chronologically (the lookup picks the newest generation for a
+/// head by max filename).
+pub(crate) fn generation_suffix() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    format!("{nanos:019}")
+}
+
 /// The `.zvec-grep/scip` directory holding a worktree's artifacts.
 fn scip_artifact_dir(root: &Path) -> PathBuf {
     root.join(".zvec-grep").join("scip")
-}
-
-/// The single construction point for the served artifact's filename —
-/// `<scip dir>/<language>.<head_sha>.sqlite` — shared by the reader
-/// (`ScipJavaRunner::lookup`) and the writer (`pipeline::publish`) so the
-/// two sides cannot drift apart.
-/// `head_sha` must already be validated as a 40/64-hex git object id.
-pub(crate) fn served_artifact_path(root: &Path, language: &str, head_sha: &str) -> PathBuf {
-    scip_artifact_dir(root).join(format!("{language}.{head_sha}.sqlite"))
 }
 
 fn lock_activity(

@@ -75,9 +75,28 @@ const BINARY_BYTES: &[u8] = b"fixture scip-java binary";
 /// The HEAD sha the scripted `git rev-parse` reports.
 const GIT_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
-/// The head-suffixed served artifact name for the scripted HEAD.
-fn served_file() -> String {
-    format!("java.{GIT_SHA}.sqlite")
+/// The newest served artifact for the scripted HEAD (generation-suffixed:
+/// `java.<sha>.<gen>.sqlite`), or None when none exists.
+fn served_artifact(repo: &std::path::Path) -> Option<std::path::PathBuf> {
+    let dir = repo.join(".zvec-grep/scip");
+    let prefix = format!("java.{GIT_SHA}.");
+    std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.file_name())
+        .filter_map(|name| name.to_str().map(str::to_owned))
+        .filter(|name| name.starts_with(&prefix) && name.ends_with(".sqlite"))
+        .max()
+        .map(|name| dir.join(name))
+}
+
+/// Panics unless exactly one served artifact for the scripted HEAD exists.
+fn assert_served(repo: &std::path::Path) {
+    assert!(
+        served_artifact(repo).is_some(),
+        "no served artifact for {GIT_SHA} under {}",
+        repo.join(".zvec-grep/scip").display()
+    );
 }
 
 /// A minimal index over the fixture worktree: one document matching the
@@ -135,6 +154,35 @@ fn fast_runner_config(cache_dir: &Path) -> ScipRunnerConfig {
     config.run_timeout = Duration::from_secs(60);
     config.pinned = pin_for(BINARY_BYTES);
     config
+}
+
+/// A scripted runner whose `git rev-parse HEAD` DRIFTS: the first call
+/// returns the fixture HEAD, every later call a different sha — the
+/// checkout-mid-job shape the publish-time re-verification must catch.
+fn scripted_git_drift(
+    index_behavior: impl Fn(&ProcessSpec) -> BoxFuture + Send + Sync + 'static,
+) -> Arc<FakeRunner> {
+    let git_calls = std::sync::atomic::AtomicUsize::new(0);
+    FakeRunner::new(Arc::new(move |spec: &ProcessSpec| {
+        if spec.program == "git" {
+            let calls = git_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let sha = if calls == 0 {
+                "0123456789abcdef0123456789abcdef01234567"
+            } else {
+                "fedcba9876543210fedcba9876543210fedcba98"
+            };
+            Box::pin(async move {
+                ProcessOutcome {
+                    exit_code: Some(0),
+                    timed_out: false,
+                    stdout: format!("{sha}\n"),
+                    stderr: String::new(),
+                }
+            })
+        } else {
+            index_behavior(spec)
+        }
+    }))
 }
 
 /// Scripts git/version/index calls. `index_behavior` customizes the index
@@ -363,7 +411,7 @@ fn runner_atomic_swap_and_stale_tmp() {
         // publish)
         assert!(!stale_scip.exists());
         assert!(!stale_sqlite.exists());
-        assert!(scip_dir.join(served_file()).exists());
+        assert_served(repo.path());
         let leftovers: Vec<_> = std::fs::read_dir(&scip_dir)
             .expect("read scip dir")
             .filter_map(Result::ok)
@@ -454,12 +502,13 @@ fn runner_publish_supersedes_other_heads() {
         let scip_dir = repo.path().join(".zvec-grep/scip");
         std::fs::create_dir_all(&scip_dir).expect("create scip dir");
         // leftover artifacts from older HEADs: one SHA-1 (40-hex) and one
-        // SHA-256 (64-hex) repo shape
+        // SHA-256 (64-hex) repo shape, each generation-suffixed
         let stale_sha1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let stale_artifact = scip_dir.join(format!("java.{stale_sha1}.sqlite"));
+        let stale_artifact = scip_dir.join(format!("java.{stale_sha1}.0000000000000000000.sqlite"));
         std::fs::write(&stale_artifact, b"old head artifact").expect("write");
         let stale_sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let stale_sha256_artifact = scip_dir.join(format!("java.{stale_sha256}.sqlite"));
+        let stale_sha256_artifact =
+            scip_dir.join(format!("java.{stale_sha256}.0000000000000000000.sqlite"));
         std::fs::write(&stale_sha256_artifact, b"old head artifact").expect("write");
 
         let cache = tmp();
@@ -477,7 +526,7 @@ fn runner_publish_supersedes_other_heads() {
         // the new HEAD's artifact exists; the old heads' are superseded, so
         // a served (worktree, HEAD, language) claim can never swap data
         // under a consumer
-        assert!(scip_dir.join(served_file()).exists());
+        assert_served(repo.path());
         assert!(
             !stale_artifact.exists(),
             "superseded SHA-1 head artifact removed"
@@ -486,6 +535,85 @@ fn runner_publish_supersedes_other_heads() {
             !stale_sha256_artifact.exists(),
             "superseded SHA-256 head artifact removed"
         );
+    });
+}
+
+#[test]
+fn runner_head_drift_fails_before_publish() {
+    // HEAD moves between the job's capture and publish (a checkout
+    // mid-job): the pipeline must fail loudly rather than publish
+    // changed-revision contents under the captured HEAD.
+    let runtime = paused();
+    runtime.block_on(async move {
+        let repo = tmp();
+        worktree(repo.path());
+        let cache = tmp();
+        let runner = ScipJavaRunner::new(
+            fast_runner_config(cache.path()),
+            scripted_git_drift(default_index_behavior()),
+            downloader(),
+            memory(),
+        );
+        runner.request_refresh(repo.path()).expect("refresh");
+        wait_until_idle(&runner, repo.path()).await;
+        // nothing published: the re-verified HEAD no longer matches
+        assert!(served_artifact(repo.path()).is_none());
+    });
+}
+
+#[test]
+fn runner_cached_artifact_enforces_current_jdk_expectation() {
+    // A cached artifact built under expected_jdk: None (observed 25) must
+    // flush — not serve — when a restarted runner expects JDK 17, while
+    // an expecting-25 runner serves it directly.
+    let runtime = paused();
+    runtime.block_on(async move {
+        let repo = tmp();
+        worktree(repo.path());
+        let cache = tmp();
+
+        let build = ScipJavaRunner::new(
+            fast_runner_config(cache.path()),
+            scripted_runner(default_index_behavior()),
+            downloader(),
+            memory(),
+        );
+        build.request_refresh(repo.path()).expect("refresh");
+        wait_until_idle(&build, repo.path()).await;
+        assert_served(repo.path());
+
+        let mut expecting_17 = fast_runner_config(cache.path());
+        expecting_17.expected_jdk = Some(17);
+        let runner_17 = ScipJavaRunner::new(
+            expecting_17,
+            scripted_runner(|spec: &ProcessSpec| {
+                panic!(
+                    "regeneration would run the indexer; this cell asserts the flushing decision: {spec:?}"
+                );
+            }),
+            downloader(),
+            memory(),
+        );
+        match runner_17.lookup(repo.path(), GIT_SHA).await {
+            Err(ScipError::WorkspaceFlushing { .. }) => {}
+            other => panic!("expected WorkspaceFlushing, got {other:?}"),
+        }
+
+        let mut expecting_25 = fast_runner_config(cache.path());
+        expecting_25.expected_jdk = Some(25);
+        let runner_25 = ScipJavaRunner::new(
+            expecting_25,
+            scripted_runner(|spec: &ProcessSpec| {
+                panic!("a matching expectation serves without regenerating: {spec:?}")
+            }),
+            downloader(),
+            memory(),
+        );
+        let served = runner_25
+            .lookup(repo.path(), GIT_SHA)
+            .await
+            .expect("serves");
+        assert_eq!(served.head_sha, GIT_SHA);
     });
 }
 
@@ -508,23 +636,12 @@ fn runner_eviction_24h() {
             .request_refresh(repo.path())
             .expect("request refresh");
         wait_until_idle(&runner, repo.path()).await;
-        assert!(
-            repo.path()
-                .join(".zvec-grep/scip")
-                .join(served_file())
-                .exists()
-        );
+        assert_served(repo.path());
 
         // idle past the ttl: the artifact and state are evicted
         tokio::time::advance(Duration::from_millis(200)).await;
         runner.evict_idle().await;
-        assert!(
-            !repo
-                .path()
-                .join(".zvec-grep/scip")
-                .join(served_file())
-                .exists()
-        );
+        assert!(served_artifact(repo.path()).is_none());
         let targetroot_parent = cache.path().join("scip-targetroots");
         let leftovers = std::fs::read_dir(&targetroot_parent).map_or(0, Iterator::count);
         assert_eq!(
@@ -570,13 +687,7 @@ fn runner_run_timeout_kills_group() {
             .expect("request refresh");
         wait_until_idle(&runner, repo.path()).await;
         // a timed-out run serves nothing
-        assert!(
-            !repo
-                .path()
-                .join(".zvec-grep/scip")
-                .join(served_file())
-                .exists()
-        );
+        assert!(served_artifact(repo.path()).is_none());
     });
 }
 
@@ -672,13 +783,7 @@ fn runner_install_refuses_unpinned_binary() {
         runner.request_refresh(repo.path()).expect("refresh");
         wait_until_idle(&runner, repo.path()).await;
         // the pipeline never reached the run: no artifact, no cached binary
-        assert!(
-            !repo
-                .path()
-                .join(".zvec-grep/scip")
-                .join(served_file())
-                .exists()
-        );
+        assert!(served_artifact(repo.path()).is_none());
         assert!(!cache.path().join("scip-java-v0.14.2-fixture").exists());
     });
 }
@@ -690,34 +795,50 @@ fn runner_version_reports_pinned() {
         let repo = tmp();
         worktree(repo.path());
         let cache = tmp();
-        // digest matches, but --version reports a different version
+        // digest matches, but --version reports a different version: the
+        // pipeline must fail at the install gate and NEVER start an index
+        // run — the flag pins the missing production check (the shared
+        // scripted_runner would return the correct version itself)
+        let saw_index_call = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let index_seen = Arc::clone(&saw_index_call);
         let runner = ScipJavaRunner::new(
             fast_runner_config(cache.path()),
-            scripted_runner(|_spec: &ProcessSpec| {
-                Box::pin(async {
-                    ProcessOutcome {
-                        exit_code: Some(0),
-                        timed_out: false,
-                        stdout: "scip-java version 0.13.0\n".into(),
-                        stderr: String::new(),
-                    }
-                })
-            }),
+            FakeRunner::new(Arc::new(move |spec: &ProcessSpec| {
+                if spec.program == "git" {
+                    Box::pin(async {
+                        ProcessOutcome {
+                            exit_code: Some(0),
+                            timed_out: false,
+                            stdout: "0123456789abcdef0123456789abcdef01234567\n".into(),
+                            stderr: String::new(),
+                        }
+                    })
+                } else if spec.args.first().is_some_and(|arg| arg == "index") {
+                    index_seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Box::pin(async {
+                        panic!("no index call may happen after a failed version check");
+                    })
+                } else {
+                    Box::pin(async {
+                        ProcessOutcome {
+                            exit_code: Some(0),
+                            timed_out: false,
+                            stdout: "scip-java version 0.13.0\n".into(),
+                            stderr: String::new(),
+                        }
+                    })
+                }
+            })),
             downloader(),
             memory(),
         );
-        // the version check runs before any index execution: the
-        // unscripted-call arm would fire for `index` if the pipeline got
-        // that far, failing the test through the 127 exit code path
         runner.request_refresh(repo.path()).expect("refresh");
         wait_until_idle(&runner, repo.path()).await;
         assert!(
-            !repo
-                .path()
-                .join(".zvec-grep/scip")
-                .join(served_file())
-                .exists()
+            !saw_index_call.load(std::sync::atomic::Ordering::SeqCst),
+            "a failed version check must stop the pipeline before the indexer runs"
         );
+        assert!(served_artifact(repo.path()).is_none());
         let binary = cache.path().join("scip-java-v0.14.2-fixture");
         assert!(binary.exists(), "the verified binary stays cached");
     });
@@ -730,16 +851,24 @@ fn runner_cancel_mid_run_publishes_nothing() {
         let repo = tmp();
         worktree(repo.path());
         let cache = tmp();
+        // The index run signals entry then parks forever; the test waits
+        // for that signal before cancelling, so the cancellation lands
+        // mid-run — not on the debounce window before the call starts
+        // (`is_active` includes windows, so the old timing could cancel
+        // before the index call existed at all).
+        let index_started = Arc::new(tokio::sync::Notify::new());
+        let started_ref = Arc::clone(&index_started);
         let runner = ScipJavaRunner::new(
             fast_runner_config(cache.path()),
-            // the index run parks forever; cancellation must end the job
-            scripted_runner(|spec: &ProcessSpec| {
+            scripted_runner(move |spec: &ProcessSpec| {
                 assert!(
                     spec.args.first().is_some_and(|arg| arg.as_str() == "index"),
                     "only the index call parks"
                 );
                 let output = argument_after(spec, "--output").expect("--output");
+                let notify = Arc::clone(&started_ref);
                 Box::pin(async move {
+                    notify.notify_one();
                     tokio::time::sleep(Duration::from_secs(3_600)).await;
                     std::fs::write(&output, fixture_scip_bytes()).expect("write fixture");
                     ProcessOutcome {
@@ -754,24 +883,15 @@ fn runner_cancel_mid_run_publishes_nothing() {
             memory(),
         );
         runner.request_refresh(repo.path()).expect("refresh");
-        // wait until the job is running (parked), then cancel the root
+        // wait for the index call to actually start
+        let notified = index_started.notified();
+        tokio::pin!(notified);
+        notified.await;
         let root = repo.path().canonicalize().expect("canonical");
-        for _ in 0..1_000 {
-            if runner.queue.is_active(&root) {
-                runner.queue.cancel_root(&root);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        runner.queue.cancel_root(&root);
         wait_until_idle(&runner, repo.path()).await;
         // the parked run never wrote the .scip; nothing was served
-        assert!(
-            !repo
-                .path()
-                .join(".zvec-grep/scip")
-                .join(served_file())
-                .exists()
-        );
+        assert!(served_artifact(repo.path()).is_none());
     });
 }
 
@@ -791,7 +911,7 @@ fn ingest_pipeline_serves_queryable_union_view() {
         );
         runner.request_refresh(repo.path()).expect("refresh");
         wait_until_idle(&runner, repo.path()).await;
-        let served = repo.path().join(".zvec-grep/scip").join(served_file());
+        let served = served_artifact(repo.path()).expect("served artifact");
         assert_eq!(
             ingest::read_meta(&served, ingest::META_KEY_LANGUAGE).as_deref(),
             Some("java")

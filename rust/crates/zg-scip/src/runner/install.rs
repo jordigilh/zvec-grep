@@ -176,7 +176,11 @@ fn ensure_installed_locked(
             }
         }
     }
-    sweep_stale_downloads(cache_dir, &artifact.file_stem());
+    sweep_stale_downloads(
+        cache_dir,
+        &artifact.file_stem(),
+        std::time::Duration::from_mins(15),
+    );
     let temp_path = cache_dir.join(format!(
         "{}.download-{}",
         artifact.file_stem(),
@@ -266,10 +270,16 @@ fn release_install_lock(lock_path: &Path, holder: &str) {
     }
 }
 
-/// Removes crash-leaked partial downloads for this artifact: the uuid
-/// suffix makes them uniquely attributable and safe to remove.
-fn sweep_stale_downloads(cache_dir: &Path, file_stem: &str) {
+/// Removes crash-leaked partial downloads for this artifact — but only
+/// ones older than `max_age`: a live installer's active `.download-*` temp
+/// is fresh, and removing its pathname would break the writer's rename
+/// even though the open handle keeps working. Crash leftovers age out like
+/// the targetroot and tmp sweeps.
+fn sweep_stale_downloads(cache_dir: &Path, file_stem: &str, max_age: std::time::Duration) {
     let prefix = format!("{file_stem}.download-");
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(max_age)
+        .unwrap_or(std::time::UNIX_EPOCH);
     let Ok(entries) = std::fs::read_dir(cache_dir) else {
         return;
     };
@@ -278,6 +288,10 @@ fn sweep_stale_downloads(cache_dir: &Path, file_stem: &str) {
             .file_name()
             .to_str()
             .is_some_and(|name| name.starts_with(&prefix))
+            && entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| modified < cutoff)
         {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -421,12 +435,33 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         std::fs::write(&leaked, b"partial download").expect("write leaked temp");
+        // age the leaked temp past the sweep threshold (the sweep is
+        // age-gated so a live installer's fresh download is never removed)
+        let touched = std::process::Command::new("touch")
+            .arg("-t")
+            .arg("202001010000")
+            .arg(&leaked)
+            .status()
+            .expect("touch");
+        assert!(touched.success(), "touching the leaked temp failed");
+        // a fresh sibling must survive the sweep — a live installer's
+        // active download is never removed
+        let fresh = dir.path().join(format!(
+            "{}.download-{}",
+            pin.file_stem(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&fresh, b"active download").expect("write fresh temp");
         let downloader = BytesDownloader::new(b"pinned bytes");
         let path = ensure_installed(dir.path(), &pin, &downloader).expect("install");
         assert!(path.exists());
         assert!(
             !leaked.exists(),
-            "the crash-leaked partial download is swept on entry"
+            "the aged crash-leaked partial download is swept on entry"
+        );
+        assert!(
+            fresh.exists(),
+            "a live installer's fresh download survives the sweep"
         );
     }
 

@@ -4620,7 +4620,7 @@ dependencies = [
 
 [[package]]
 name = "zg-scip"
-version = "0.0.1"
+version = "0.5.2"
 dependencies = [
  "async-trait",
  "command-group",

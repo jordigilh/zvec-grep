@@ -93,12 +93,16 @@ supplied fails the run fail-closed (identity unverifiable → not served)
 (R#F7). No expected value supplied = the observed set is recorded in the
 job's log line and the check passes (finding m5).
 
-R6 — Atomic swap. Work happens on `<served>.tmp.scip` and `<served>.tmp.sqlite`;
-the SQLite result is renamed into its HEAD-suffixed served path only after
-R3–R5 pass, and the rename superseded-cleans other heads' artifacts so one
-immutable file exists per `(worktree, HEAD, language)` key — a served claim
-can never have data swapped under it; the failure mode degrades to a loud
-missing-file error, never wrong data (finding M4).
+R6 — Atomic swap. Work happens on `<language>.tmp.<job>.scip` and
+`<language>.tmp.<job>.sqlite` siblings; the SQLite result is renamed into
+its GENERATION-suffixed served path (`<language>.<head>.<gen>.sqlite`, one
+immutable file per publish) only after R3–R5 pass, and the supersede
+removes every other served artifact for the language — older generations
+of the same head and other heads' files — so a served claim can never
+have data swapped under it: a retained path either keeps its snapshot
+(open handle) or goes missing; the failure mode degrades to a loud
+missing-file error, never wrong data (finding M4; generation paths
+strengthen the same-HEAD refresh case).
 Cancellation, timeout, panic and abort kill the scip-java process group (the
 shim spawns a forked `javac` and an `mvn` child that a direct-child kill
 would orphan) via the `command-group` crate's `AsyncGroupChild::kill` —
@@ -113,14 +117,23 @@ persists); the read path must open it read-only (`SQLITE_OPEN_READ_ONLY`,
 finding n11).
 
 R7 — Keying. The served index is keyed by `(worktree, HEAD sha, language)`.
-The HEAD sha is caller-supplied and must be a 40- or 64-hex git object id —
-anything else is rejected with a typed error before the value reaches the
-filesystem (OCR round-2 finding on runner.rs:124).
+The HEAD sha is caller-supplied and must be a lowercase 40- or 64-hex git
+object id — anything else is rejected with a typed error before the value
+reaches the filesystem.
 The key is durable: the served SQLite's `meta` table records the canonical
 worktree path, the HEAD sha captured when the job starts executing (not at
-submit), the language, and the creation time (R#F8). A lookup whose HEAD
-does not match the served artifact's returns a typed `WorkspaceFlushing`
-error while regeneration runs. Runner queue state is memory-only; a restart
+submit), the language, the creation time (R#F8), and the observed JDK
+majors. A lookup whose HEAD does not match the served artifact's returns a
+typed `WorkspaceFlushing` error while regeneration runs; a matching HEAD
+whose artifact does not satisfy the CURRENT `expected_jdk` (against the
+persisted observed set) ALSO flushes — a cached artifact cannot serve
+under an expectation it was never verified against. HEAD is re-verified at
+publish: a checkout mid-job fails the run loudly rather than publishing
+changed-revision contents under the captured HEAD. Served paths are
+generation-suffixed (`<language>.<head>.<gen>.sqlite`, one immutable file
+per publish): lookup serves the newest generation for the head, and a
+superseded generation goes missing rather than silently changing content
+under a retained path. Runner queue state is memory-only; a restart
 re-reads keys from the served artifacts, so a matching HEAD serves without
 reindexing, and the memory-only idle clock resets on restart (eviction is
 delayed, never violated) (R#N3).
@@ -174,7 +187,15 @@ their key layout (R#N2):
   the subtraction — 3.3.3 derives it by parsing (R#N2, applied at P1). A
   symbol appearing in both a document's `symbols` and `external_symbols`
   keeps its first-seen metadata and gains the external flag — the lists are
-  not guaranteed disjoint (OCR round-1 finding on ingest.rs:310).
+  not guaranteed disjoint. `local <id>` symbols are document-scoped
+  (`local 0#<document id>`, the compact id — the P1 ceiling rejects
+  path-suffixed locals): scip-java restarts the local counter per file,
+  so same-id locals from different files are distinct rows, never merged.
+  The `enclosing_symbol` field is not stored as a column: it exists only
+  for locals in the wire schema, and the enclosing definition is derived
+  from the occurrence rows' `enc_*` ranges (which overlap the parent's
+  definition range) — a ~3.9 MB saving on the real corpus that the
+  ceiling demanded.
 - `documents` (rowid; `UNIQUE(relative_path)`).
 - `definitions` — `WITHOUT ROWID`, PK
   `(document_id, start_line, start_character, symbol_id, roles)`:
