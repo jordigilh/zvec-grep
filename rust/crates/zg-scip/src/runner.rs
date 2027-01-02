@@ -226,8 +226,26 @@ impl ScipJavaRunner {
             self.queue.cancel_root(&root);
             let scip_dir = scip_artifact_dir(&root);
             let targetroots = self.targetroot_dir(&root);
+            // Language-scoped deletion: only this runner's `{language}.`
+            // artifacts are removed, so a future multi-language deployment
+            // running one runner per language against a shared worktree
+            // cannot cross-evict (ensemble round-14; retires the DD
+            // residual note). The targetroot cache is runner-scoped by
+            // its cache_dir config.
+            let language = self.config.language.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                let _ = std::fs::remove_dir_all(&scip_dir);
+                if let Ok(entries) = std::fs::read_dir(&scip_dir) {
+                    let prefix = format!("{language}.");
+                    for entry in entries.flatten() {
+                        if entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|name| name.starts_with(&prefix))
+                        {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
                 let _ = std::fs::remove_dir_all(&targetroots);
             })
             .await;
