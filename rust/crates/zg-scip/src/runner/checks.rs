@@ -159,7 +159,11 @@ pub fn expected_document_set(root: &Path) -> Result<BTreeSet<String>, std::io::E
             continue;
         }
         let components: Vec<&str> = path_string.split('/').collect();
-        if has_sequence(&components, &["src", "test", "resources"]) {
+        // Resource trees are copied verbatim, never compiled — ANY
+        // `src/<...>/resources` sequence is excluded, not just the
+        // spike's src/test/resources shape (ensemble round-15; DD R4
+        // amendment posted to the ratifying issue).
+        if has_embedded_resources(&components) {
             continue;
         }
         let under_src = components.contains(&"src");
@@ -175,6 +179,19 @@ fn has_sequence(components: &[&str], sequence: &[&str]) -> bool {
     components
         .windows(sequence.len())
         .any(|window| window == sequence)
+}
+
+/// True when the path contains a `src/<…>/resources` component sequence:
+/// Maven copies resource trees verbatim without compiling, so their
+/// `.java` files can never appear in the index (ensemble round-15).
+fn has_embedded_resources(components: &[&str]) -> bool {
+    let Some(src_position) = components.iter().position(|c| *c == "src") else {
+        return false;
+    };
+    components
+        .iter()
+        .skip(src_position + 1)
+        .any(|component| *component == "resources")
 }
 
 /// Compares the index's documents against the expected set.
@@ -462,6 +479,30 @@ mod tests {
         assert_eq!(
             report.missing,
             vec!["target/generated-sources/annotations/com/example/Generated.java".to_owned()]
+        );
+    }
+
+    #[test]
+    fn check_docset_excludes_all_resource_trees() {
+        // ANY src/<...>/resources tree is copied verbatim, never compiled —
+        // a .java fixture under src/main/resources must not fail a healthy
+        // index (ensemble round-15; generalizes the test-resources
+        // exclusion of the adopted policy).
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = dir.path().join("repo");
+        write_tree(
+            &root,
+            &[
+                ("src/main/java/com/example/App.java", "class App {}\n"),
+                ("src/main/resources/templates/Sample.java", "// template\n"),
+                ("src/it/resources/it/Sample.java", "// integration\n"),
+                ("module-a/src/main/resources/x/T.java", "// template\n"),
+            ],
+        );
+        let expected = expected_document_set(&root).expect("walk");
+        assert_eq!(
+            expected,
+            BTreeSet::from(["src/main/java/com/example/App.java".to_owned()])
         );
     }
 

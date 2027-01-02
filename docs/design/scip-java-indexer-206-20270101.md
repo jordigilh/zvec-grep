@@ -63,8 +63,11 @@ gitignored everywhere AND excluded via machine-global config and
 kill the generated-sources arm of this check (R#N1; post-implementation
 finding M1). Symlinks are not followed,
 matching the schema's regular-file constraint. Every `*.java` file whose
-path contains a `src` component is expected, minus files under a
-`src/test/resources` component sequence; plus every `*.java` under a
+path contains a `src` component is expected, minus files under any
+`src/<…>/resources` component sequence (resource trees are copied verbatim
+and never compiled — the spike's `src/test/resources` exclusion generalized
+to every resources tree; DD amendment posted to the ratifying issue,
+ensemble round-15); plus every `*.java` under a
 `target/generated-sources` component sequence. Component predicates (not
 literal prefixes) make nested modules (`module-a/src/…`,
 `module-a/target/generated-sources/…`) work from the reactor root. Stated
