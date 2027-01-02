@@ -67,10 +67,15 @@ impl ParsedSymbol {
 
 /// The constructor-union rule: the class symbol of a constructor method
 /// symbol, when the tail is `` #`<init>`(). `` or a disambiguated
-/// `` #`<init>`(...). ``. The disambiguator is implementation-defined by
-/// the SCIP spec (not guaranteed numeric), so any parenthesized content is
-/// accepted — the union's semantics do not depend on its shape. Returns
-/// the FULL class symbol string
+/// Maps a constructor method symbol to its class symbol for the
+/// constructor-union: `` #`<init>`(...). `` must be the symbol's LAST
+/// descriptor — the first `)` after the marker must be followed by
+/// exactly `.`. A method of a named class declared inside a constructor
+/// body (`` #`<init>`().Local#run(). ``) is REJECTED: it unions to its
+/// own class, never the enclosing one. The disambiguator is
+/// implementation-defined by the SCIP spec, but scip-java v0.14.2 emits
+/// `+N` shapes only, so a disambiguator containing `)` is rejected
+/// without losing anything real. Returns the FULL class symbol string
 /// (`scheme manager name version ` + class descriptor tail).
 #[must_use]
 pub fn constructor_class_symbol(symbol: &str) -> Option<String> {
@@ -82,8 +87,10 @@ pub fn constructor_class_symbol(symbol: &str) -> Option<String> {
     let init_marker = "#`<init>`(";
     let position = tail.rfind(init_marker)?;
     let after = &tail[position + init_marker.len()..];
-    // "()." or "(<disambiguator>)." with nothing following
-    if !after.ends_with(").") {
+    // The constructor descriptor must TERMINATE the symbol: the first
+    // ')' after the marker is followed by exactly '.' — nothing may be
+    // nested under it.
+    if after.split_once(')').is_none_or(|(_, rest)| rest != ".") {
         return None;
     }
     let class_tail = &tail[..=position]; // keep the trailing '#'
@@ -178,6 +185,14 @@ mod tests {
         // (malformed tail) must not union
         assert_eq!(
             constructor_class_symbol(&format!("{PKG}com/example/App#`<init>`().foo.")),
+            None
+        );
+        // a method of a named class declared INSIDE a constructor body:
+        // the constructor descriptor is followed by
+        // further descriptors — the method unions to its OWN class,
+        // never the enclosing one
+        assert_eq!(
+            constructor_class_symbol(&format!("{PKG}com/example/C#`<init>`().Local#run().")),
             None
         );
         // locals never union

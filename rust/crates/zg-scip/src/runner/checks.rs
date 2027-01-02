@@ -170,10 +170,67 @@ pub fn expected_document_set(root: &Path) -> Result<BTreeSet<String>, std::io::E
         let under_src = components.contains(&"src");
         let under_generated = has_sequence(&components, &["target", "generated-sources"]);
         if under_src || under_generated {
-            expected.insert(path_string);
+            // scip-java writes documents from javac's ANALYZE event; a
+            // .java file with NOTHING outside comments and whitespace
+            // compiles but produces no event, so requiring a document
+            // for it can never be satisfied. Lexical
+            // comment-strip only — no Java parsing; any content at all
+            // keeps the file REQUIRED, fail-closed toward the existing
+            // contract. A leading UTF-8 BOM counts as content.
+            let bytes = std::fs::read(entry.path());
+            let required = match bytes {
+                Ok(bytes) => java_has_code_content(&bytes),
+                // unreadable: fail-closed, keep REQUIRED (the doc-set
+                // gate then fails loudly rather than silently skipping)
+                Err(_) => true,
+            };
+            if required {
+                expected.insert(path_string);
+            } else {
+                tracing::debug!(
+                    path = %path_string,
+                    "excluding declaration-less .java from the expected set"
+                );
+            }
         }
     }
     Ok(expected)
+}
+
+/// True when the bytes contain any character outside whitespace and
+/// Java comments (`//` line, `/* */` block). False means the file is
+/// comments/whitespace-only — the declaration-less class scip-java
+/// writes no document for. Lexical scan only: string literals need no
+/// special handling because a comments-only file cannot contain one
+/// outside a comment; any doubt stays REQUIRED (fail-closed).
+fn java_has_code_content(bytes: &[u8]) -> bool {
+    let mut chars = bytes.iter().copied();
+    while let Some(c) = chars.next() {
+        match c {
+            b'/' => match chars.next() {
+                Some(b'/') => {
+                    for c2 in chars.by_ref() {
+                        if c2 == b'\n' {
+                            break;
+                        }
+                    }
+                }
+                Some(b'*') => {
+                    let mut prev = 0u8;
+                    for c2 in chars.by_ref() {
+                        if prev == b'*' && c2 == b'/' {
+                            break;
+                        }
+                        prev = c2;
+                    }
+                }
+                _ => return true,
+            },
+            c if c.is_ascii_whitespace() => {}
+            _ => return true,
+        }
+    }
+    false
 }
 
 fn has_sequence(components: &[&str], sequence: &[&str]) -> bool {
@@ -426,6 +483,50 @@ mod tests {
     }
 
     #[test]
+    fn check_docset_excludes_declaration_less_java() {
+        // scip-java writes no document for a .java file whose content is
+        // only comments and whitespace (no javac ANALYZE event): the
+        // walk must not require one. Every
+        // content-bearing file stays required (fail-closed), so the
+        // expected set keeps the ordinary class, the package-info and
+        // the import-only file, and drops only the comment-only and
+        // empty files.
+        let dir = TempDir::new().expect("tempdir");
+        let root = dir.path().join("repo");
+        write_tree(
+            &root,
+            &[
+                ("src/main/java/com/example/App.java", "class App {}\n"),
+                (
+                    "src/main/java/com/example/Commented.java",
+                    "// fully commented out\n/* nothing else */\n",
+                ),
+                ("src/main/java/com/example/Empty.java", ""),
+                (
+                    "src/main/java/com/example/package-info.java",
+                    "/** package docs */\npackage com.example;\n",
+                ),
+                (
+                    "src/main/java/com/example/ImportsOnly.java",
+                    "import java.util.List;\n",
+                ),
+            ],
+        );
+        let expected = expected_document_set(&root).expect("walk");
+        assert!(expected.contains("src/main/java/com/example/App.java"));
+        assert!(expected.contains("src/main/java/com/example/package-info.java"));
+        assert!(expected.contains("src/main/java/com/example/ImportsOnly.java"));
+        assert!(
+            !expected.contains("src/main/java/com/example/Commented.java"),
+            "a comments-only file is declaration-less and not required"
+        );
+        assert!(
+            !expected.contains("src/main/java/com/example/Empty.java"),
+            "an empty file is declaration-less and not required"
+        );
+    }
+
+    #[test]
     fn check_docset_generated_sources_and_test_resources() {
         let dir = TempDir::new().expect("tempdir");
         let root = dir.path().join("repo");
@@ -446,7 +547,7 @@ mod tests {
                 ),
                 (
                     "target/generated-sources/annotations/com/example/Generated.java",
-                    "// MapStruct output\n",
+                    "// MapStruct output\nclass Generated {}\n",
                 ),
                 ("README.md", "not java\n"),
             ],
@@ -530,7 +631,7 @@ mod tests {
                 ("src/main/java/com/example/App.java", "class App {}\n"),
                 (
                     "target/generated-sources/annotations/Gen.java",
-                    "// generated\n",
+                    "// generated\nclass Gen {}\n",
                 ),
             ],
         );
@@ -566,7 +667,7 @@ mod tests {
                 ("module-a/src/test/resources/T.java", "// excluded\n"),
                 (
                     "module-a/target/generated-sources/x/B.java",
-                    "// generated\n",
+                    "// generated\nclass Gen {}\n",
                 ),
                 ("module-b/src/main/java/C.java", "class C {}\n"),
             ],
@@ -721,7 +822,7 @@ mod tests {
                 ("src/main/java/com/example/App.java", "class App {}\n"),
                 (
                     "target/generated-sources/annotations/com/example/Gen.java",
-                    "// generated\n",
+                    "// generated\nclass Gen {}\n",
                 ),
             ],
         );

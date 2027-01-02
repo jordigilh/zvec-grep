@@ -1097,6 +1097,10 @@ fn runner_real_git_leave_and_return_is_refused() {
             assert!(status.success(), "git {args:?} failed");
         };
         run_git(&["init", "-q", "-b", "main"]);
+        // the fixture must not inherit a global core.logAllRefUpdates=false
+        // (no reflog → the marker capture fails closed before the entry
+        // signal → the bounded wait below reports it instead of hanging)
+        run_git(&["config", "core.logAllRefUpdates", "true"]);
         run_git(&["add", "."]);
         run_git(&["commit", "-qm", "A"]);
         run_git(&["checkout", "-q", "-b", "other"]);
@@ -1128,10 +1132,18 @@ fn runner_real_git_leave_and_return_is_refused() {
         // pin the checkout window INSIDE the run: await the index park
         // before the real checkouts (the sync git calls block the
         // runtime thread, so checkouts before the capture would make
-        // the job capture post-checkout state and publish)
+        // the job capture post-checkout state and publish). Bounded: an
+        // early pipeline failure (e.g. reflog disabled despite the
+        // fixture config) fails the cell instead of hanging.
         let entered = entry.notified();
         tokio::pin!(entered);
-        entered.await;
+        tokio::time::timeout(Duration::from_secs(60), entered)
+            .await
+            .expect(
+                "the index run never signalled entry within 60s — the \
+                 pipeline failed before the index call (marker capture, \
+                 install gate, or head capture)",
+            );
         run_git(&["checkout", "-q", "other"]);
         run_git(&["checkout", "-q", "main"]);
         release.notify_one();
@@ -1565,10 +1577,16 @@ fn runner_cancel_mid_run_publishes_nothing() {
             memory(),
         );
         runner.request_refresh(repo.path()).expect("refresh");
-        // wait for the index call to actually start
+        // wait for the index call to actually start — bounded so an
+        // early pipeline failure fails the cell instead of hanging;
+        // the paused clock makes the bound virtual
         let notified = index_started.notified();
         tokio::pin!(notified);
-        notified.await;
+        tokio::time::timeout(Duration::from_secs(60), notified)
+            .await
+            .expect(
+                "the index run never signalled entry — the pipeline failed before the index call",
+            );
         let root = repo.path().canonicalize().expect("canonical");
         runner.queue.cancel_root(&root);
         wait_until_idle(&runner, repo.path()).await;

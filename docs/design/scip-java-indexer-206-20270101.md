@@ -70,7 +70,18 @@ to every resources tree; DD amendment posted to the ratifying issue,
 ensemble round-15); plus every `*.java` under a
 `target/generated-sources` component sequence. Component predicates (not
 literal prefixes) make nested modules (`module-a/src/…`,
-`module-a/target/generated-sources/…`) work from the reactor root. Stated
+`module-a/target/generated-sources/…`) work from the reactor root. DD
+amendment (CodeRabbit r4): a file whose content is ONLY comments and
+whitespace is declaration-less — scip-java writes no document for it
+(javac emits no ANALYZE event) — so it is EXCLUDED from the expected
+set by a lexical comment-strip scan (no Java parsing; a leading UTF-8
+BOM counts as content and keeps the file required; any read error also
+keeps it required, fail-closed). Bounded residuals of the lexical scan:
+javac preprocesses `\uXXXX` escapes before comment recognition, so a
+line comment containing `\u000A` followed by real code is a false
+EXCLUSION (the document lands in the extra set → warning, never a
+silent gate pass) and `\u002F\u002A`-escaped delimiters are a false
+REQUIRED (the pre-existing permanent-fail direction). Stated
 assumption: a non-compiled directory literally named `src` that is not
 gitignored (vendored examples) over-reports; accepted because the policy
 walk is deliberately gitignore-blind (R#N6). Receipt: scip-java indexes
@@ -395,6 +406,8 @@ Discriminating tests; each names the line-level defect it catches.
 | `install_lock_staleness_anchored_to_lock_mtime` | lock staleness anchored to the waiter's arrival: an hours-old leaked lock costs the full wait, and a fresh lock is stolen (CodeRabbit r2) |
 | `ensure_installed_sweeps_before_cache_hit` | the crash-leaked temp sweep skips the cache-hit path (CodeRabbit r2) |
 | `ingest_pipeline_serves_queryable_union_view` | the end-to-end pipeline drops constructor occurrences before conversion (CodeRabbit r2) |
+| `symbol_constructor_union_rejects_non_constructors` (nested case) | a method of a named class declared inside a constructor body unions to the WRONG class (`C#`<init>`().Local#run().` accepted by a tail-only check — CodeRabbit r4) |
+| `check_docset_excludes_declaration_less_java` | the doc-set walk requires a document for a comments-only .java file that scip-java never writes → permanent false-fail (CodeRabbit r4) |
 | `ingest_size_under_ceiling` (synthetic corpus, CI) | interning regression → DB over R10 ceiling |
 | `ingest_meta_records_key` | served key not durable → post-restart lookups always flushing |
 | `check_failure_predicate_stderr_only_marker` | exit 0 + `No SCIP shards found` on stderr served as healthy |
